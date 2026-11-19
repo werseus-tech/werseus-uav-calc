@@ -52,7 +52,7 @@ const TAU_RUDDER: f64 = 0.58;
 const TAU_ELEVON: f64 = 0.45;
 /// Thrust coefficient used for the rpm estimate (same value as the hover-rpm estimate in
 /// `calc::evaluate`).
-const CT_STATIC: f64 = 0.10;
+const CT_STATIC: f64 = crate::physics::constants::CT_DEFAULT;
 
 /// Which surfaces share one servo pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +204,7 @@ fn finite_or(x: f64, fallback: f64) -> f64 {
 
 /// Rotor speed at full static thrust from T = CT rho n^2 D^4 [rev/s].
 fn rps_for(t: f64, rho: f64, d: f64) -> f64 {
-    (t / (CT_STATIC * rho * d.powi(4))).max(1.0).sqrt()
+    (crate::physics::rotor::rpm_from_thrust(t, rho, d, CT_STATIC).unwrap_or(60.0) / 60.0).max(1.0)
 }
 
 impl VehicleParams {

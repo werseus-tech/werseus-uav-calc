@@ -86,7 +86,7 @@ pub fn prop_diameter_range(t_static_n: f64) -> (f64, f64) {
 /// hatve ≈ 0.6·çap (referans 10×6), kurulu güç = modelin önerdiği motor gücü 10 W'a yukarı yuvarlı.
 /// Multirotor (ve VTOL kaldırma motorları): motor başına azami itki = T/W · ağırlık / motor sayısı.
 pub fn derive(a: &PropAnswers, launch: Launch, dt: DroneType, ctx: &Ctx) -> Derived {
-    let g = 9.80665;
+    let g = crate::physics::constants::G0;
     let mut v = Vec::new();
     if dt == DroneType::Multirotor {
         if ctx.mtow_kg > 0.0 && ctx.n_motors > 0 {

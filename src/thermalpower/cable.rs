@@ -10,13 +10,13 @@
 //! solved by fixed-point iteration because `r` and `h` depend on wire temperature.
 
 /// Copper resistivity at 20 C, ohm*m.
-pub const RHO_CU_20C: f64 = 1.724e-8;
+pub const RHO_CU_20C: f64 = crate::physics::wire::RHO_CU_20C;
 /// Temperature coefficient of copper resistance, 1/K.
-pub const ALPHA_CU: f64 = 0.00393;
+pub const ALPHA_CU: f64 = crate::physics::wire::ALPHA_CU;
 /// Copper density, kg/m3.
-pub const CU_DENSITY: f64 = 8960.0;
+pub const CU_DENSITY: f64 = crate::physics::wire::CU_DENSITY_KG_M3;
 /// Reference temperature of the resistivity, C.
-pub const T_REF_C: f64 = 20.0;
+pub const T_REF_C: f64 = crate::physics::wire::T_REF_C;
 /// Thickest supported gauge.
 pub const AWG_MIN: u32 = 8;
 /// Thinnest supported gauge.
@@ -31,7 +31,6 @@ pub const MIN_TEMP_C: f64 = -100.0;
 pub const MAX_TEMP_C: f64 = 500.0;
 
 const PR_AIR: f64 = 0.71;
-const G_ACCEL: f64 = 9.81;
 const SIGMA_SB: f64 = 5.670_374_419e-8;
 const EMISSIVITY_INSULATION: f64 = 0.90;
 
@@ -64,7 +63,8 @@ pub fn film_coefficient(d_o_m: f64, ambient_c: f64, rise_k: f64, air_speed_ms: f
     let k_air = 0.02414 * tr.powf(0.81);
     let nu_air = 1.33e-5 * tr.powf(1.7);
 
-    let ra = G_ACCEL * (rise / t_film_k) * d_o.powi(3) * PR_AIR / (nu_air * nu_air);
+    let ra = crate::physics::constants::G0 * (rise / t_film_k) * d_o.powi(3) * PR_AIR
+        / (nu_air * nu_air);
     let nat_denom = (1.0 + (0.559 / PR_AIR).powf(9.0 / 16.0)).powf(8.0 / 27.0);
     let nu_nat = (0.60 + 0.387 * ra.powf(1.0 / 6.0) / nat_denom).powi(2);
     let h_nat = nu_nat * k_air / d_o;
@@ -90,26 +90,22 @@ pub fn film_coefficient(d_o_m: f64, ambient_c: f64, rise_k: f64, air_speed_ms: f
 
 /// Conductor diameter, m (gauge clamped to the supported range).
 pub fn awg_diameter_m(awg: u32) -> f64 {
-    let a = awg.clamp(AWG_MIN, AWG_MAX) as f64;
-    0.127e-3 * 92f64.powf((36.0 - a) / 39.0)
+    crate::physics::wire::awg_diameter_m(awg.clamp(AWG_MIN, AWG_MAX))
 }
 
 /// Conductor cross-section, m2.
 pub fn awg_area_m2(awg: u32) -> f64 {
-    let d = awg_diameter_m(awg);
-    std::f64::consts::FRAC_PI_4 * d * d
+    crate::physics::wire::awg_area_m2(awg.clamp(AWG_MIN, AWG_MAX))
 }
 
 /// Resistance per metre of one conductor at `temp_c`, ohm/m.
 pub fn resistance_per_m(awg: u32, temp_c: f64) -> f64 {
-    let t = if temp_c.is_finite() { temp_c } else { T_REF_C };
-    let f = (1.0 + ALPHA_CU * (t - T_REF_C)).max(0.1);
-    RHO_CU_20C * f / awg_area_m2(awg)
+    crate::physics::wire::resistance_per_m(awg.clamp(AWG_MIN, AWG_MAX), Some(temp_c))
 }
 
 /// Copper mass per metre of one conductor, kg/m.
 pub fn mass_per_m_kg(awg: u32) -> f64 {
-    CU_DENSITY * awg_area_m2(awg)
+    crate::physics::wire::mass_per_m_kg(awg.clamp(AWG_MIN, AWG_MAX))
 }
 
 /// Inputs of one run (two conductors, each `length_m` long, each carrying `current_a`).

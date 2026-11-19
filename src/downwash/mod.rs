@@ -430,7 +430,7 @@ fn vtol_hover(p: &Project, m: &Model, c: &Coeffs, lay: &Layout) -> Option<HoverO
     let fm = if pos(p.fm) { p.fm.clamp(0.1, 1.0) } else { 0.6 };
     let eta = (if pos(p.eta_mot) { p.eta_mot } else { 0.85 })
         * (if pos(p.eta_esc) { p.eta_esc } else { 0.95 });
-    let p_ideal = n as f64 * t_rot.powf(1.5) / (2.0 * rho * a).sqrt();
+    let p_ideal = n as f64 * crate::physics::momentum::ideal_power_hover(t_rot, rho, a);
     let p_hover = p_ideal / (fm * eta.clamp(0.1, 1.0));
     let p_total = p_hover + if pos(p.p_hotel) { p.p_hotel } else { 0.0 };
     Some(finish_hover(

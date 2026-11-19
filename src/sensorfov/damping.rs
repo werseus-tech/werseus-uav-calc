@@ -4,7 +4,7 @@
 use crate::calc::Model;
 use crate::project::{DroneType, Project};
 
-pub const G: f64 = 9.80665;
+pub const G: f64 = crate::physics::constants::G0;
 
 /// Tipik sönümleyici örnekleri: (ad, tek takoz sertliği N/mm, yaklaşık Shore A). Yalnızca tipik
 /// örnek değerlerdir; gerçek takozun veri sayfasındaki değer kullanılmalıdır.

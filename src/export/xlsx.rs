@@ -1476,7 +1476,7 @@ fn populate_calcs_sheet(
             "Hover Thrust per Motor (gram)",
             "T_hover,g",
             "={mr_t_hov}/9.80665*1000",
-            m.mr.t_hover_motor / 9.80665 * 1000.0,
+            m.mr.t_hover_motor / crate::physics::constants::G0 * 1000.0,
             &st.calc_int,
             "g",
             "T[g] = T[N] / g · 1000",

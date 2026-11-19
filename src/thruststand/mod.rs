@@ -13,7 +13,7 @@ use csv::Sample;
 use fit::{CtFit, EffPoint, HoverWhat, Poly, PowerAt};
 
 /// Uygulamanin Ct varsayimi (ucus modeli askida RPM tahmininde kullanir).
-pub const CT_MODEL: f64 = 0.10;
+pub const CT_MODEL: f64 = crate::physics::constants::CT_DEFAULT;
 
 /// Tasarimin motor basina tahmin ettigi degerler (karsilastirma referansi).
 #[derive(Clone, Copy, Debug, Default)]
@@ -36,7 +36,11 @@ pub struct DesignRef {
 
 impl DesignRef {
     pub fn from_model(p: &Project, m: &Model) -> DesignRef {
-        let rho = if m.atmo.rho > 0.1 { m.atmo.rho } else { 1.225 };
+        let rho = if m.atmo.rho > 0.1 {
+            m.atmo.rho
+        } else {
+            crate::physics::constants::RHO0
+        };
         match p.drone_type {
             DroneType::Multirotor | DroneType::VtolQuadplane => DesignRef {
                 t_motor_n: m.mr.t_hover_motor,

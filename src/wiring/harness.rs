@@ -9,64 +9,34 @@ use crate::i18n::t;
 use crate::project::{DroneType, Project};
 use std::fmt::Write;
 
-/// Bakır yoğunluğu (g/cm³).
-const CU_DENSITY: f64 = 8.96;
-/// 20 °C bakır özdirenci (Ω·m) ve sıcaklık katsayısı; kablo 50 °C varsayılır.
-const RHO_20: f64 = 1.724e-8;
-const ALPHA_CU: f64 = 0.00393;
-const T_WIRE_C: f64 = 50.0;
+use crate::physics::wire::{AWG_TABLE, T_HARNESS_DEFAULT_C};
+
 /// Koaksiyel (RG-178 benzeri) tipik kütle (g/m).
 pub const COAX_G_PER_M: f64 = 6.0;
 /// En kısa güzergâh uzunluğu (m): konnektör ve lehim payı.
 const MIN_ROUTE_M: f64 = 0.05;
 
-/// (AWG, tipik sürekli akım A — silikon kısa demet, yalıtım g/m).
-const AWG_TABLE: [(u8, f64, f64); 13] = [
-    (28, 3.0, 0.18),
-    (26, 4.0, 0.25),
-    (24, 6.0, 0.35),
-    (22, 9.0, 0.50),
-    (20, 12.0, 0.70),
-    (18, 20.0, 1.00),
-    (16, 30.0, 1.50),
-    (14, 45.0, 2.10),
-    (12, 65.0, 3.00),
-    (10, 95.0, 4.40),
-    (8, 130.0, 6.50),
-    (6, 180.0, 9.50),
-    (4, 250.0, 14.0),
-];
-
 /// Çıplak bakır çapı (mm).
 pub fn awg_diameter_mm(awg: u8) -> f64 {
-    0.127 * 92f64.powf((36.0 - awg as f64) / 39.0)
+    crate::physics::wire::awg_diameter_m(awg as u32) * 1000.0
 }
 
 pub fn awg_area_mm2(awg: u8) -> f64 {
-    std::f64::consts::FRAC_PI_4 * awg_diameter_mm(awg).powi(2)
+    crate::physics::wire::awg_area_m2(awg as u32) * 1e6
 }
 
 /// Kablo sıcaklığında direnç (Ω/m).
 pub fn resistance_per_m(awg: u8) -> f64 {
-    let rho = RHO_20 * (1.0 + ALPHA_CU * (T_WIRE_C - 20.0));
-    rho / (awg_area_mm2(awg) * 1e-6)
-}
-
-fn table_row(awg: u8) -> (u8, f64, f64) {
-    AWG_TABLE
-        .iter()
-        .copied()
-        .find(|r| r.0 == awg)
-        .unwrap_or(AWG_TABLE[AWG_TABLE.len() - 1])
+    crate::physics::wire::resistance_per_m(awg as u32, Some(T_HARNESS_DEFAULT_C))
 }
 
 pub fn ampacity_a(awg: u8) -> f64 {
-    table_row(awg).1
+    crate::physics::wire::ampacity_a(awg)
 }
 
 /// Metre başına bakır + yalıtım kütlesi (g/m), tek iletken.
 pub fn mass_per_m(awg: u8) -> f64 {
-    awg_area_mm2(awg) * CU_DENSITY + table_row(awg).2
+    crate::physics::wire::insulated_mass_per_m_g(awg)
 }
 
 /// Gerilim düşümü (V): `loop_factor` 2 ise gidiş + dönüş.

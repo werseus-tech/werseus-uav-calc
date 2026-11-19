@@ -463,7 +463,7 @@ pub fn rate_lower(x: f64, target: f64) -> Rating {
 /// Önerilen kanat alanı S = W / (W/S) [m²]; W = m·g.
 pub fn suggest_wing_area(mtow_kg: f64, pref: SizePref) -> f64 {
     if mtow_kg.is_finite() && mtow_kg > 0.0 {
-        mtow_kg * 9.80665 / pref.wing_loading()
+        mtow_kg * crate::physics::constants::G0 / pref.wing_loading()
     } else {
         f64::NAN
     }
