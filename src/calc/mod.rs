@@ -586,17 +586,14 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     // Multirotor askı RPM tahmini / kullanıcı değeri
     let rpm_hover = if p.mr_hover_rpm_override.is_finite() && p.mr_hover_rpm_override > 0.0 {
         p.mr_hover_rpm_override
-    } else if p.mr_d_prop > 0.0 && mr.t_hover_motor > 0.0 && atmo.rho > 0.0 {
-        let ct = 0.10;
-        let d4 = p.mr_d_prop.powi(4);
-        let n_sq = mr.t_hover_motor / (ct * atmo.rho * d4);
-        if n_sq > 0.0 {
-            n_sq.sqrt() * 60.0
-        } else {
-            5000.0
-        }
     } else {
-        5000.0
+        crate::physics::rotor::rpm_from_thrust(
+            mr.t_hover_motor,
+            atmo.rho,
+            p.mr_d_prop,
+            crate::physics::constants::CT_DEFAULT,
+        )
+        .unwrap_or(5000.0)
     };
 
     let mr_struct_in = mr_structure::MrStructureIn {

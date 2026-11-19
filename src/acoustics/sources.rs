@@ -17,7 +17,7 @@ use crate::calc::Model;
 use crate::project::{DroneType, Project};
 
 /// Thrust coefficient used by the project for the hover RPM estimate (`T = Ct rho n^2 D^4`).
-pub const CT_HOVER: f64 = 0.10;
+pub const CT_HOVER: f64 = crate::physics::constants::CT_DEFAULT;
 /// Default blade count of the pusher / single propeller (the project has no input for it).
 pub const DEFAULT_PUSHER_BLADES: u32 = 2;
 
@@ -99,25 +99,8 @@ pub fn hover_rpm(p: &Project, m: &Model) -> f64 {
     if ovr.is_finite() && ovr > 0.0 {
         return ovr;
     }
-    let d4 = p.mr_d_prop.powi(4);
-    let t = m.mr.t_hover_motor;
-    let rho = m.atmo.rho;
-    if p.mr_d_prop.is_finite()
-        && p.mr_d_prop > 0.0
-        && t.is_finite()
-        && t > 0.0
-        && rho.is_finite()
-        && rho > 0.0
-    {
-        let n_sq = t / (CT_HOVER * rho * d4);
-        if n_sq.is_finite() && n_sq > 0.0 {
-            let rpm = n_sq.sqrt() * 60.0;
-            if rpm.is_finite() && rpm > 0.0 {
-                return rpm;
-            }
-        }
-    }
-    0.0
+    crate::physics::rotor::rpm_from_thrust(m.mr.t_hover_motor, m.atmo.rho, p.mr_d_prop, CT_HOVER)
+        .unwrap_or(0.0)
 }
 
 fn lift_source(p: &Project, m: &Model, point: OpPoint) -> Source {

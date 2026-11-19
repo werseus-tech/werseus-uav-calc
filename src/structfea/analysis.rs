@@ -13,7 +13,7 @@ use crate::calc::mr_structure::{MrArmSectionType, arm_section_properties};
 use crate::project::{DroneType, Project};
 use std::f64::consts::PI;
 
-pub const G0: f64 = 9.80665;
+pub const G0: f64 = crate::physics::constants::G0;
 
 /// Section override for the arm.
 #[derive(Clone, Copy, Debug, PartialEq)]

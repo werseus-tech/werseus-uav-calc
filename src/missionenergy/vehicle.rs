@@ -165,8 +165,7 @@ impl Vehicle {
             }
             let kappa = out.coax_kappa.max(1.0);
             let vh = out.p_ideal_total / (w * kappa);
-            let half_vz = 0.5 * vz_up;
-            let vi = -half_vz + (half_vz * half_vz + vh * vh).sqrt();
+            let vi = crate::physics::momentum::induced_velocity_axial_from_vh(vh, vz_up);
             let p_ideal = w * (vz_up + kappa * vi);
             Some(p_ideal / eta_mr + mr_in.p_avionics.max(0.0))
         } else {

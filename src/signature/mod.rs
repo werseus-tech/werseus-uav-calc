@@ -17,7 +17,7 @@ pub mod ir;
 pub mod rcs;
 
 /// Standart yerçekimi ivmesi [m/s²].
-pub const G0: f64 = 9.80665;
+pub const G0: f64 = crate::physics::constants::G0;
 
 /// Doğrusal değeri desibele çevirir (`10·log10(x)`); x ≤ 0 için çok küçük bir taban kullanılır.
 pub fn to_db(x: f64) -> f64 {

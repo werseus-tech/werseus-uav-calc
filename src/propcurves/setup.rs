@@ -137,7 +137,14 @@ fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     let n_m = spec.n_motors.max(1) as f64;
     let eta_mot = spec.eta_mot.clamp(0.3, 0.99);
     let eta_esc = spec.eta_esc.clamp(0.3, 1.0);
-    let n_max = (spec.t_max_n.max(1e-6) / (prop.ct0 * spec.rho * spec.d_prop.powi(4))).sqrt();
+    let n_max = crate::physics::rotor::rpm_from_thrust(
+        spec.t_max_n.max(1e-6),
+        spec.rho,
+        spec.d_prop,
+        prop.ct0,
+    )
+    .unwrap_or(0.0)
+        / 60.0;
     let p_shaft = prop.cp0 * spec.rho * n_max.powi(3) * spec.d_prop.powi(5);
     let p_in = p_shaft / eta_mot;
     let loss = p_in - p_shaft;

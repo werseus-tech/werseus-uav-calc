@@ -133,12 +133,18 @@ impl VehicleSpec {
             cell_crit_v: crit,
             pack_v: fin(m.weight.pack_voltage),
             d_prop_m: fin(d_prop),
-            rho: if m.atmo.rho > 0.1 { m.atmo.rho } else { 1.225 },
+            rho: if m.atmo.rho > 0.1 {
+                m.atmo.rho
+            } else {
+                crate::physics::constants::RHO0
+            },
             rotors,
             motor_mass_kg: fin(p.mr_m_motor),
             r_plate_m: fin(p.mr_r_plate),
             kv: kv.filter(|k| k.is_finite() && *k > 0.0),
-            ct: ct.filter(|c| c.is_finite() && *c > 0.0).unwrap_or(0.10),
+            ct: ct
+                .filter(|c| c.is_finite() && *c > 0.0)
+                .unwrap_or(crate::physics::constants::CT_DEFAULT),
         }
     }
 
@@ -155,16 +161,18 @@ impl VehicleSpec {
 
     /// Azami rotor hizi [rad/s]: KV verildiyse KV*V*2pi/60, yoksa azami itkiden Ct ile.
     pub fn max_rot_velocity(&self) -> f64 {
-        let w = if let Some(kv) = self.kv {
-            kv * self.pack_v * 2.0 * PI / 60.0
-        } else if self.t_max_motor_n > 0.0 && self.d_prop_m > 0.0 {
-            // T = Ct rho n^2 D^4
-            let n = (self.t_max_motor_n / (self.ct * self.rho * self.d_prop_m.powi(4))).sqrt();
-            2.0 * PI * n
+        let rpm = if let Some(kv) = self.kv {
+            crate::physics::rotor::rpm_from_kv(kv, self.pack_v)
         } else {
-            0.0
+            crate::physics::rotor::rpm_from_thrust(
+                self.t_max_motor_n,
+                self.rho,
+                self.d_prop_m,
+                self.ct,
+            )
+            .unwrap_or(0.0)
         };
-        fin(w)
+        fin(rpm * 2.0 * PI / 60.0)
     }
 
     /// Gazebo `motorConstant`: T = k * omega^2 -> k = Ct rho D^4 / (4 pi^2).
@@ -208,14 +216,14 @@ impl VehicleSpec {
         v.rho = if v.rho.is_finite() && v.rho > 0.1 {
             v.rho
         } else {
-            1.225
+            crate::physics::constants::RHO0
         };
         v.motor_mass_kg = fin(v.motor_mass_kg).max(0.0);
         v.r_plate_m = fin(v.r_plate_m).max(0.0);
         v.ct = if v.ct.is_finite() && v.ct > 0.0 {
             v.ct
         } else {
-            0.10
+            crate::physics::constants::CT_DEFAULT
         };
         for r in &mut v.rotors {
             r.x = fin(r.x);

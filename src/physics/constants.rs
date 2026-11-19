@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Fundamental physical and reference constants (SI units).
+
+/// Standard gravitational acceleration at sea level [m/s²] (ISO 80000-3).
+pub const G0: f64 = 9.80665;
+
+/// Standard ISA sea-level air density [kg/m³].
+pub const RHO0: f64 = 1.225;
+
+/// Standard ISA sea-level kinematic viscosity of air [m²/s] (`mu0 / rho0`).
+pub const NU0: f64 = crate::calc::atmosphere::MU0 / RHO0;
+
+/// Default static propeller thrust coefficient (`T = Ct * rho * n^2 * D^4`).
+pub const CT_DEFAULT: f64 = 0.10;

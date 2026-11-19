@@ -76,7 +76,7 @@ pub const MACH_REF: f64 = 0.45;
 /// Reference tip speed for the broadband term (m/s), consistent with `MACH_REF * 340.294`.
 pub const V_REF_MS: f64 = MACH_REF * 340.294;
 /// Reference air density (kg/m^3).
-pub const RHO_REF: f64 = 1.225;
+pub const RHO_REF: f64 = crate::physics::constants::RHO0;
 /// Power exponent coefficient (Hamilton Standard form).
 pub const K_POWER: f64 = 15.3;
 /// Tip Mach coefficient above `MACH_REF` (Hamilton Standard form).

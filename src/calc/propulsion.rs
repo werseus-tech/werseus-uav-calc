@@ -58,7 +58,7 @@ pub fn propulsion(i: &PropIn) -> PropOut {
     let eta_el = i.eta_mot * i.eta_esc;
     let t_static = i.tw_static * i.w;
     let a_disk = PI / 4.0 * i.d_prop * i.d_prop;
-    let p_ideal = t_static.powf(1.5) / (2.0 * i.rho * a_disk).sqrt();
+    let p_ideal = crate::physics::momentum::ideal_power_hover(t_static, i.rho, a_disk);
     let p_shaft_static = p_ideal / i.fm;
     let p_elec_static = p_shaft_static / eta_el;
     let v_tip_max = i.m_tip_max * i.a_sound;

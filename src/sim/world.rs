@@ -733,7 +733,7 @@ impl Sim {
                 m_b += V3::new(0.0, 0.0, r.spin * r.k_q * t);
             }
             let vax_p = v_ax.max(0.0);
-            let v_i = -0.5 * vax_p + (0.25 * vax_p * vax_p + t / (2.0 * rho * r.disk_area)).sqrt();
+            let v_i = crate::physics::momentum::induced_velocity_axial(t, v_ax, rho, r.disk_area);
             // Lift rotors: momentum theory with the figure of merit. Propellers: the cruise
             // efficiency already contains the induced losses, so T V / eta_p, but never below
             // the static (figure of merit) power near zero airspeed.

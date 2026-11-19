@@ -4,7 +4,7 @@
 
 use super::csv::Sample;
 
-pub const G0: f64 = 9.80665;
+pub const G0: f64 = crate::physics::constants::G0;
 
 /// Polinom (artan derece katsayilari); x, olcek `xs`'e bolunerek uydurulur (iyi kosullu).
 #[derive(Clone, Debug, PartialEq)]

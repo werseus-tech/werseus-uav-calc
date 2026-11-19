@@ -11,7 +11,7 @@ use crate::project::{DroneType, Link, Project};
 
 /// Thrust coefficient used by the project's hover-RPM estimate (`calc::evaluate`), reused here so
 /// that RPM values agree with the rest of the program: `T = C_T·ρ·n²·D⁴` (n in rev/s).
-pub const CT_STATIC: f64 = 0.10;
+pub const CT_STATIC: f64 = crate::physics::constants::CT_DEFAULT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VehicleKind {
@@ -113,12 +113,7 @@ pub fn torque_ratio(d_prop_m: f64, fm: f64) -> f64 {
 }
 
 fn rpm_for_thrust(t: f64, rho: f64, d: f64) -> f64 {
-    let n_sq = t / (CT_STATIC * rho * d.powi(4));
-    if n_sq.is_finite() && n_sq > 0.0 {
-        n_sq.sqrt() * 60.0
-    } else {
-        0.0
-    }
+    crate::physics::rotor::rpm_from_thrust(t, rho, d, CT_STATIC).unwrap_or(0.0)
 }
 
 /// Hover rotors with spin directions. Ring rotors alternate spin (PNPN…); a coaxial arm carries
@@ -324,7 +319,7 @@ fn sanitize(i: [f64; 3], mass: f64, r: f64) -> [f64; 3] {
 /// estimate when set (> 0).
 pub fn vehicle_data(p: &Project, m: &Model, tau_override: Option<f64>) -> VehicleData {
     let kind = kind_of(p.drone_type);
-    let rho = finite_pos(m.atmo.rho, 1.225);
+    let rho = finite_pos(m.atmo.rho, crate::physics::constants::RHO0);
     let (mass, cx, cy) = match kind {
         VehicleKind::Multirotor => (finite_pos(m.mr.m_mtow, 0.5), m.mr.cg_x, m.mr.cg_y),
         // Quadplane lift rotors are laid out around the CG (simplification).
