@@ -25,6 +25,14 @@ Küçük, elektrikli sabit kanatlı (klasik ve V-kuyruk), uçan kanat (flying wi
 
 ---
 
+## Linux (x86_64)
+
+Download `werseus-uav-calc-<tag>-linux-x64.tar.gz` from the [release page](https://github.com/werseus-tech/werseus-uav-calc/releases/latest), extract it and run `./werseus-uav-calc`. Built on Ubuntu 22.04 (glibc 2.35 or newer). X11 and Wayland are supported.
+
+Runtime packages (Debian/Ubuntu names): `libssl3 libxkbcommon0 libwayland-client0 libegl1 libgl1`; `xdg-desktop-portal` plus a backend is needed for file dialogs. FreeCAD 1.1 (`freecadcmd`) and Python with build123d stay optional. On Linux, API keys are kept for the current session only and are not stored on disk. Verify the download with `sha256sum -c SHA256SUMS.txt`.
+
+---
+
 ## Öne Çıkan Özellikler
 
 - **Geniş Platform Desteği**: Konvansiyonel sabit kanat, V-kuyruk, uçan kanat (flying wing), döner kanat (multirotor: tricopter, quadcopter, hexacopter, octocopter; X, +, H ve koaksiyel) ve hibrit VTOL Quadplane.

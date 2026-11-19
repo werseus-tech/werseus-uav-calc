@@ -321,7 +321,12 @@ pub fn is_safe_dedicated_program_dir(dir: &Path) -> bool {
     }
 
     // Program klasörü içinde werseus-uav-calc.exe bulunmalı (eski iha_tasarim.exe kaldırıldı)
-    let has_exe = canonical.join("werseus-uav-calc.exe").exists();
+    let exe_name = if cfg!(windows) {
+        "werseus-uav-calc.exe"
+    } else {
+        "werseus-uav-calc"
+    };
+    let has_exe = canonical.join(exe_name).exists();
 
     // Ve klasör adı werseus veya uav veya dist benzeri olmalı
     let folder_name = canonical
