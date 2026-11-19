@@ -521,6 +521,13 @@ pub fn format_size(bytes: u64) -> String {
 mod tests {
     use super::*;
 
+    /// Çalıştırılabilir dosya adı (platforma göre).
+    const TEST_EXE_NAME: &str = if cfg!(windows) {
+        "werseus-uav-calc.exe"
+    } else {
+        "werseus-uav-calc"
+    };
+
     fn temp_dir_named(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("{}_{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -534,7 +541,7 @@ mod tests {
         let d = temp_dir_named("repo_root_sim");
         fs::write(d.join("README.md"), "x").unwrap();
         fs::write(d.join("LICENSE"), "x").unwrap();
-        fs::write(d.join("werseus-uav-calc.exe"), "x").unwrap();
+        fs::write(d.join(TEST_EXE_NAME), "x").unwrap();
         let (deleted, failed) = clean_program_distributed_files_checked(&d);
         assert!(deleted.is_empty() && failed.is_empty());
         assert!(d.join("README.md").exists() && d.join("LICENSE").exists());
@@ -546,7 +553,7 @@ mod tests {
         let d = temp_dir_named("werseus_dedicated_sim");
         fs::write(d.join("README.md"), "x").unwrap();
         fs::write(d.join("my_own_notes.txt"), "x").unwrap();
-        fs::write(d.join("werseus-uav-calc.exe"), "x").unwrap();
+        fs::write(d.join(TEST_EXE_NAME), "x").unwrap();
         let (deleted, failed) = clean_program_distributed_files_checked(&d);
         assert!(failed.is_empty());
         assert_eq!(deleted.len(), 1);
@@ -678,7 +685,7 @@ mod tests {
         let _ = fs::create_dir_all(&base_tmp);
 
         // Standart dağıtılan dosyaları oluştur
-        fs::write(base_tmp.join("werseus-uav-calc.exe"), "dummy exe").unwrap();
+        fs::write(base_tmp.join(TEST_EXE_NAME), "dummy exe").unwrap();
         fs::write(base_tmp.join("README.md"), "# Readme").unwrap();
         fs::write(base_tmp.join("LICENSE"), "License text").unwrap();
         fs::create_dir_all(base_tmp.join("examples")).unwrap();
@@ -735,8 +742,7 @@ mod tests {
         // Kendi kendini silme komutunun rmdir /s veya /q İÇERMEDİĞİNİ doğrula
         #[cfg(windows)]
         {
-            let cmd =
-                build_self_delete_command(&base_tmp.join("werseus-uav-calc.exe"), Some(&base_tmp));
+            let cmd = build_self_delete_command(&base_tmp.join(TEST_EXE_NAME), Some(&base_tmp));
             assert!(
                 !cmd.contains("rmdir /s"),
                 "build_self_delete_command asla rmdir /s içermemeli!"
