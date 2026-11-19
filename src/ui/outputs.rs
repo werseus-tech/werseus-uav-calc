@@ -473,10 +473,7 @@ pub fn show(
         ui.colored_label(tk.warning, format!("{} {}", t("out.failed"), f));
     }
     if ui.button(t("btn_open_folder")).clicked() {
-        #[cfg(windows)]
-        let _ = crate::cad::new_command("explorer")
-            .arg(&sum.out_dir)
-            .spawn();
+        super::settings_page::open_folder(std::path::Path::new(&sum.out_dir));
     }
     if let Some(f) = fc {
         if let Some(gui) = &f.gui_path {
