@@ -3,3 +3,5 @@
 data/*.json text eol=lf
 assets/*.json text eol=lf
 assets/**/*.json text eol=lf
+# Shell scripts must keep LF line endings (run on Linux)
+*.sh text eol=lf
