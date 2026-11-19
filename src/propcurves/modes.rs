@@ -214,6 +214,42 @@ pub(super) fn multirotor_v_max(lift: &PropUnit, weight_n: f64, f_area: f64) -> O
     Some(lo)
 }
 
+/// Hover of the lift group alone: throttle solved so that the static thrust per motor carries
+/// the weight (see the module notes). Much cheaper than [`flight_summary`], which also scans
+/// the maximum speed; used by sweeps that need many evaluations.
+pub fn lift_hover(p: &Project, m: &Model, lift: &PropUnit) -> ModeResult {
+    match lift.throttle_for_thrust(m.mr.t_hover_motor, 0.0) {
+        Some(d) => {
+            let mut r = solved(
+                ModeKind::Hover,
+                lift,
+                d,
+                0.0,
+                p.p_hotel.max(0.0),
+                m.mr.e_usable_wh,
+            );
+            r.reference_time_min = Some(m.mr.hover_endurance_min);
+            r
+        }
+        None => ModeResult::blank(ModeKind::Hover, ModeStatus::Unreachable),
+    }
+}
+
+/// Fixed-wing cruise on the forward propeller alone: throttle solved so that thrust equals the
+/// drag-polar drag at the project's cruise speed. Cheaper than [`flight_summary`].
+pub fn forward_cruise(p: &Project, m: &Model, fwd: &PropUnit) -> ModeResult {
+    let t_req = m.weight.w / performance::at_speed(p.v_cr, &m.perf_in).ld;
+    match fwd.throttle_for_thrust(t_req, p.v_cr) {
+        Some(d) => {
+            let e_fw = m.weight.pack_wh * p.dod;
+            let mut r = solved(ModeKind::Cruise, fwd, d, p.v_cr, p.p_hotel.max(0.0), e_fw);
+            r.reference_time_min = Some(m.perf_cr.endurance_min());
+            r
+        }
+        None => ModeResult::blank(ModeKind::Cruise, ModeStatus::Unreachable),
+    }
+}
+
 /// Compute the three flight modes and the maximum speed for the project's vehicle.
 pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
     let hotel = p.p_hotel.max(0.0);
@@ -227,15 +263,8 @@ pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
     if let (true, Some(lift)) = (p.drone_type.is_multirotor(), setup.lift.as_ref()) {
         let n = lift.n_motors as f64;
         let e_mr = m.mr.e_usable_wh;
-        let d_hover = lift.throttle_for_thrust(m.mr.t_hover_motor, 0.0);
-        hover = match d_hover {
-            Some(d) => {
-                let mut r = solved(ModeKind::Hover, lift, d, 0.0, hotel, e_mr);
-                r.reference_time_min = Some(m.mr.hover_endurance_min);
-                r
-            }
-            None => ModeResult::blank(ModeKind::Hover, ModeStatus::Unreachable),
-        };
+        hover = lift_hover(p, m, lift);
+        let d_hover = hover.throttle;
         if p.drone_type == DroneType::Multirotor {
             if let Some(dh) = d_hover {
                 let d_a = (AGGRESSIVE_HOVER_FACTOR * dh).clamp(AGGRESSIVE_THROTTLE_MR_MIN, 1.0);
@@ -272,11 +301,7 @@ pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
     if let (true, Some(fwd)) = (p.drone_type.is_fixed_wing(), setup.forward.as_ref()) {
         let drag = |v: f64| m.weight.w / performance::at_speed(v, &m.perf_in).ld;
         let v_start = m.cons.v_stall.max(1.0);
-        let t_req = drag(p.v_cr);
-        if let Some(d) = fwd.throttle_for_thrust(t_req, p.v_cr) {
-            cruise = solved(ModeKind::Cruise, fwd, d, p.v_cr, hotel, e_fw);
-            cruise.reference_time_min = Some(m.perf_cr.endurance_min());
-        }
+        cruise = forward_cruise(p, m, fwd);
         let d_cruise = cruise.throttle.unwrap_or(1.0);
         let d_a = (AGGRESSIVE_CRUISE_FACTOR * d_cruise).clamp(AGGRESSIVE_THROTTLE_FW_MIN, 1.0);
         if let Some(v) = level_speed(fwd, d_a, &drag, v_start) {

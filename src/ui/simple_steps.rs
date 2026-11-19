@@ -39,6 +39,7 @@ pub fn step_for_tab(tab: super::Tab, dt: DroneType) -> Option<StepId> {
         | Tab::Schematic
         | Tab::WindTunnel
         | Tab::Signature
+        | Tab::Optimizer
         | Tab::Swarm
         | Tab::ThrustStand
         | Tab::Topology

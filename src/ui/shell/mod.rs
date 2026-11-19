@@ -1019,6 +1019,15 @@ impl App {
             Some(super::steps::CenterSlot::Signature) => {
                 super::signature::show(ui, &self.project, model, &mut self.sig_state);
             }
+            Some(super::steps::CenterSlot::Optimizer) => {
+                super::optimizer::show(
+                    ui,
+                    &mut self.project,
+                    model,
+                    &self.lib,
+                    &mut self.opt_state,
+                );
+            }
             None => {}
         }
     }

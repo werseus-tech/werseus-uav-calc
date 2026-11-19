@@ -17,7 +17,10 @@ pub mod setup;
 
 pub use curves::{Curve, CurvePoint, LimitFlags, N_STEPS, sweep};
 pub use model::{OperatingPoint, PropUnit};
-pub use modes::{FlightSummary, ModeKind, ModeResult, ModeStatus, TimeBasis, flight_summary};
+pub use modes::{
+    FlightSummary, ModeKind, ModeResult, ModeStatus, TimeBasis, flight_summary, forward_cruise,
+    lift_hover,
+};
 pub use setup::{Group, Overrides, Setup, build};
 
 #[cfg(test)]
