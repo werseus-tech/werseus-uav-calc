@@ -19,6 +19,7 @@ pub mod flow_tunnel;
 pub mod formulas;
 pub mod geometry;
 pub mod help;
+pub mod history;
 pub mod library;
 pub mod massprops;
 pub mod math;
@@ -145,6 +146,11 @@ pub struct App {
     // Flight simulator screen state (not saved in the project)
     pub flightsim_state: flightsim::FlightSimState,
     pub library_ui: library::LibraryUi,
+
+    /// Proje düzenlemelerinin geri al / yinele yığını (projeye yazılmaz).
+    pub history: history::History,
+    /// Son karedeki tasarım anahtarı (görünüm alanları hariç; düzenleme tespiti için).
+    prev_design_key: String,
 }
 
 impl App {
@@ -248,6 +254,8 @@ impl App {
             shell: shell::ShellState::with_settings(settings.theme, settings.nav_phases_open, true),
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
+            history: Default::default(),
+            prev_design_key: String::new(),
         };
 
         startup_prefs.apply(&mut app, &cc.egui_ctx);
@@ -328,7 +336,88 @@ impl App {
             shell: shell::ShellState::new(theme::ThemeChoice::Dark),
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
+            history: Default::default(),
+            prev_design_key: String::new(),
         }
+    }
+
+    /// Geri al / yinele geçmişini sıfırlar (yeni proje, proje açma, örnek yükleme).
+    fn reset_history(&mut self) {
+        self.prev_json.clear();
+        self.prev_design_key.clear();
+        self.history.clear();
+    }
+
+    /// Bir anlık görüntüyü geri yükler; sihirbaz konumu ve arayüz seviyesi korunur.
+    fn restore_snapshot(&mut self, json: &str) -> bool {
+        match Project::from_json(json) {
+            Ok(mut p) => {
+                history::keep_view_fields(&mut p, &self.project);
+                self.project = p;
+                self.prev_json = self.project.to_json().unwrap_or_default();
+                self.prev_design_key = history::design_key(&self.project);
+                if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
+                    .contains(&self.tab)
+                {
+                    self.tab = Tab::Mission;
+                }
+                true
+            }
+            Err(e) => {
+                crate::support::log_error(&format!("Geri alma anlık görüntüsü okunamadı: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Son düzenlemeyi geri alır (Ctrl+Z).
+    pub(crate) fn undo(&mut self) {
+        let cur = self.project.to_json().unwrap_or_default();
+        if let Some(prev) = self.history.undo(cur) {
+            if self.restore_snapshot(&prev) {
+                self.status = t("status_undone").into();
+            }
+        }
+    }
+
+    /// Geri alınan düzenlemeyi yineler (Ctrl+Y / Ctrl+Shift+Z).
+    pub(crate) fn redo(&mut self) {
+        let cur = self.project.to_json().unwrap_or_default();
+        if let Some(next) = self.history.redo(cur) {
+            if self.restore_snapshot(&next) {
+                self.status = t("status_redone").into();
+            }
+        }
+    }
+
+    /// Kare başında: proje bir önceki kareden beri değiştiyse ve değişiklik görünüm alanlarının
+    /// dışındaysa geri al yığınına önceki anlık görüntüyü ekler. Yalnız değişiklik olan karelerde
+    /// ek serileştirme yapılır.
+    fn track_history(&mut self, ctx: &egui::Context, current_json: &str) {
+        if self.prev_json.is_empty() {
+            self.prev_design_key = history::design_key(&self.project);
+            return;
+        }
+        if current_json == self.prev_json {
+            return;
+        }
+        let key = history::design_key(&self.project);
+        if key == self.prev_design_key {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        // Süren etkileşim: basılı fare tuşunun basılma anı, yoksa odaktaki metin kutusu.
+        let gesture = ctx
+            .input(|i| {
+                if i.pointer.any_down() {
+                    i.pointer.press_start_time().map(f64::to_bits)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| ctx.memory(|m| m.focused()).map(|id| id.value()));
+        self.history.record(self.prev_json.clone(), now, gesture);
+        self.prev_design_key = key;
     }
 
     fn export_report_markdown(&mut self, model: &Model) {
@@ -395,7 +484,7 @@ impl App {
                 }
                 self.show_type_modal = false;
                 self.path = None;
-                self.prev_json.clear();
+                self.reset_history();
                 crate::support::log_info(&format!("Örnek proje yüklendi: {}", label));
                 self.status = tf("status_example_loaded", &[label]);
             }
@@ -411,7 +500,7 @@ impl App {
         self.show_type_modal = true;
         self.tab = Tab::Mission;
         self.status = t("status_new_project").into();
-        self.prev_json.clear();
+        self.reset_history();
     }
 
     fn open(&mut self) {
@@ -435,7 +524,7 @@ impl App {
                 self.show_type_modal = false;
                 self.status = tf("status_opened", &[path.display().to_string()]);
                 self.path = Some(path);
-                self.prev_json.clear();
+                self.reset_history();
             }
             Err(e) => self.status = tf("status_open_failed", std::slice::from_ref(&e)),
         }
@@ -558,11 +647,29 @@ impl App {
             self.ai_state.is_panel_open = !self.ai_state.is_panel_open;
         }
 
+        // Geri al / yinele. Metin kutusu odaktayken kutunun kendi geri alması çalışır.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (undo, redo) = ui.input_mut(|i| {
+                let redo = i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                let undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+                (undo, redo)
+            });
+            if undo {
+                self.undo();
+            } else if redo {
+                self.redo();
+            }
+        }
+
         self.project.sync_ui_level_fields();
         let model: Model = calc::evaluate(&self.project, &self.lib);
 
         // Dirty tracking: Kullanıcı tamamlanmış adıma dönüp değer değiştirirse, sonraki adımları "NeedsUpdate" yap
         let current_json = self.project.to_json().unwrap_or_default();
+        self.track_history(ui.ctx(), &current_json);
         if !self.prev_json.is_empty() && current_json != self.prev_json {
             let curr = self.project.wizard_step;
             for i in (curr + 1)..self.project.step_states.len() {
@@ -1366,6 +1473,88 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| app.frame_ui(ui));
         out.textures_delta.clear();
         out
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Ctrl+Z / Ctrl+Y through real egui key events undo and redo project edits; idle frames
+    /// and navigation record nothing; loading a new project clears the history.
+    #[test]
+    fn ctrl_z_and_ctrl_y_undo_and_redo_project_edits() {
+        use crate::project::DroneType;
+        let ctx = egui::Context::default();
+        let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+        let mut frame = 0;
+        for _ in 0..5 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo(), "idle frames must not record");
+        // Navigation (wizard step / tab) is not an undo step.
+        app.project.wizard_step = 2;
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo(), "navigation must not record");
+        let b0 = app.project.b;
+        app.project.b = b0 + 0.2;
+        for _ in 0..12 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.project.b = b0 + 0.4;
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert_eq!(app.history.undo_len(), 2);
+        let ctrl = egui::Modifiers::COMMAND;
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl)],
+        );
+        assert!((app.project.b - (b0 + 0.2)).abs() < 1e-12);
+        assert_eq!(app.project.wizard_step, 2, "undo keeps the wizard position");
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl)],
+        );
+        assert!((app.project.b - b0).abs() < 1e-12);
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo());
+        assert_eq!(
+            app.history.redo_len(),
+            2,
+            "restoring must not record a new step"
+        );
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Y, ctrl)],
+        );
+        assert!((app.project.b - (b0 + 0.2)).abs() < 1e-12);
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl | egui::Modifiers::SHIFT)],
+        );
+        assert!((app.project.b - (b0 + 0.4)).abs() < 1e-12);
+        app.load_example_project("quad_250_x.json", "quad");
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(!app.history.can_undo() && !app.history.can_redo());
     }
 
     /// Real mouse clicks on the "Next" button (through egui input, as in the app) move exactly

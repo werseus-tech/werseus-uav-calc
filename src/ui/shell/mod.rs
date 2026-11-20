@@ -292,6 +292,27 @@ impl App {
 
     fn project_menu(&mut self, ui: &mut Ui, model: &Model) {
         ui.menu_button(t("menu_project"), |ui| {
+            if ui
+                .add_enabled(
+                    self.history.can_undo(),
+                    egui::Button::new(t("menu_undo")).shortcut_text("Ctrl+Z"),
+                )
+                .clicked()
+            {
+                self.undo();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.history.can_redo(),
+                    egui::Button::new(t("menu_redo")).shortcut_text("Ctrl+Y"),
+                )
+                .clicked()
+            {
+                self.redo();
+                ui.close();
+            }
+            ui.separator();
             if ui.button(t("menu_new")).clicked() {
                 self.new_project();
                 ui.close();

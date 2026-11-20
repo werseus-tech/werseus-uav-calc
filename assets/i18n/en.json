@@ -5317,5 +5317,9 @@
   "cal.poor_fit": "The measured data fit the model poorly (R² < 0.9 or fewer than 3 points). The suggested factors may be unreliable; check your data before applying.",
   "cal.clamped": "Some factors fell outside their physically plausible range and were limited. Check the measurement setup and column mapping.",
   "cal.tab_thruststand_title": "3. Calibrate model from thrust stand",
-  "cal.tab_flightlog_title": "Model calibration from flight log"
+  "cal.tab_flightlog_title": "Model calibration from flight log",
+  "menu_undo": "Undo",
+  "menu_redo": "Redo",
+  "status_undone": "Last change undone.",
+  "status_redone": "Change redone."
 }
