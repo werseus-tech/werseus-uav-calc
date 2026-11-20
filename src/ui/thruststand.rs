@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Itki tezgahi sekmesi: CSV ice aktarma, Ct / verim / gaz egrisi uydurmasi, tasarimla karsilastirma
 //! ve SITL/HIL parametre dosyasi uretimi. Proje degerlerini DEGISTIRMEZ; durum egui bellegindedir.
+use super::calibration::{self, ConfirmOutcome};
 use super::components::{self, Status, section_header};
 use super::theme::{self, space};
 use super::widgets::{fmt, section};
-use crate::calc::Model;
+use crate::calc::{Library, Model};
+use crate::calibration::thruststand::{apply_thrust_stand_fit, fit_thrust_stand};
+use crate::calibration::{compare_predictions, current_date_utc};
 use crate::i18n::{t, tf};
 use crate::project::Project;
 use crate::thruststand::csv::{
@@ -28,6 +31,8 @@ struct TsState {
     kv: f64,
     use_measured: bool,
     status: Option<String>,
+    confirm_open: bool,
+    cal_status: Option<String>,
 }
 
 impl Default for TsState {
@@ -41,6 +46,8 @@ impl Default for TsState {
             kv: 0.0,
             use_measured: false,
             status: None,
+            confirm_open: false,
+            cal_status: None,
         }
     }
 }
@@ -54,6 +61,8 @@ impl TsState {
         self.recognized = a.recognized;
         self.file = name.to_string();
         self.use_measured = false;
+        self.confirm_open = false;
+        self.cal_status = None;
     }
 }
 
@@ -86,19 +95,26 @@ fn save_text(name: &str, filter: (&str, &[&str]), text: &str) -> Option<String> 
     })
 }
 
-pub fn show(ui: &mut Ui, p: &Project, m: &Model) {
+pub fn show(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library) {
     let id = egui::Id::unique("thruststand_state");
     let mut st: TsState = ui
         .data_mut(|d| d.get_temp::<TsState>(id))
         .unwrap_or_default();
-    body(ui, p, m, &mut st);
+    body(ui, p, m, lib, &mut st);
     ui.data_mut(|d| d.insert_temp(id, st));
 }
 
-fn body(ui: &mut Ui, p: &Project, m: &Model, st: &mut TsState) {
+fn body(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library, st: &mut TsState) {
     let tk = *theme::tokens(ui);
     section_header(ui, t("tab_thruststand"));
     components::banner(ui, Status::Info, t("thruststand.disclaimer"));
+    if calibration::active_banner(ui, &p.calibration, true) {
+        p.calibration.reset_all();
+        st.cal_status = Some(t("cal.reset_ok").to_string());
+    }
+    if let Some(msg) = &st.cal_status {
+        ui.label(RichText::new(msg).color(tk.success));
+    }
     ui.add_space(space::XS);
 
     // --- 1. Ice aktarma
@@ -182,10 +198,204 @@ fn body(ui: &mut Ui, p: &Project, m: &Model, st: &mut TsState) {
     if !report.samples.is_empty() {
         results_ui(ui, &tk, &design, &an, st);
         plots_ui(ui, &tk, &report.samples, &design, &an);
+        calibration_ui(ui, &tk, p, m, lib, &report.samples, st);
     }
 
     sitl_ui(ui, p, m, st, &an);
     hil_ui(ui, &tk);
+}
+
+fn calibration_ui(
+    ui: &mut Ui,
+    tk: &theme::Tokens,
+    p: &mut Project,
+    m: &Model,
+    lib: &Library,
+    samples: &[csv::Sample],
+    st: &mut TsState,
+) {
+    section(ui, t("cal.tab_thruststand_title"));
+    // Fit against the model without the thrust-stand factors so a re-fit replaces them
+    // instead of compounding them.
+    let fit = if p.calibration.thrust_stand_source.is_some() {
+        let p_base = crate::calibration::baseline_for_thrust_stand(p);
+        let m_base = crate::calc::evaluate(&p_base, lib);
+        fit_thrust_stand(samples, &p_base, &m_base)
+    } else {
+        fit_thrust_stand(samples, p, m)
+    };
+    if !fit.can_apply {
+        ui.label(RichText::new(t("cal.not_enough_data")).color(tk.text_weak));
+        return;
+    }
+    calibration::quality_warnings(ui, fit.is_poor(), fit.clamped);
+
+    let mut factor_rows: Vec<(String, String, String)> = Vec::new();
+    if let Some(cs) = fit.ct_scale {
+        let q = fit
+            .ct_stats
+            .map(|s| {
+                tf(
+                    "cal.quality_fmt",
+                    &[
+                        fmt(s.r2, 4),
+                        fmt(s.rms_before, 2),
+                        fmt(s.rms_after, 2),
+                        "N".into(),
+                    ],
+                )
+            })
+            .unwrap_or_else(|| "—".into());
+        factor_rows.push((t("cal.factor_ct").into(), format!("{}×", fmt(cs, 3)), q));
+    }
+    let t_q = fit
+        .thrust_stats
+        .map(|s| {
+            tf(
+                "cal.quality_fmt",
+                &[
+                    fmt(s.r2, 4),
+                    fmt(s.rms_before, 2),
+                    fmt(s.rms_after, 2),
+                    "N".into(),
+                ],
+            )
+        })
+        .unwrap_or_else(|| "—".into());
+    factor_rows.push((
+        t("cal.factor_thrust").into(),
+        format!("{}×", fmt(fit.thrust_scale, 3)),
+        t_q,
+    ));
+    if fit.power_stats.is_some() || fit.current_stats.is_some() {
+        let pq = fit
+            .power_stats
+            .map(|s| {
+                tf(
+                    "cal.quality_fmt",
+                    &[
+                        fmt(s.r2, 4),
+                        fmt(s.rms_before, 1),
+                        fmt(s.rms_after, 1),
+                        "W".into(),
+                    ],
+                )
+            })
+            .or_else(|| {
+                fit.current_stats.map(|s| {
+                    tf(
+                        "cal.quality_fmt",
+                        &[
+                            fmt(s.r2, 4),
+                            fmt(s.rms_before, 2),
+                            fmt(s.rms_after, 2),
+                            "A".into(),
+                        ],
+                    )
+                })
+            })
+            .unwrap_or_else(|| "—".into());
+        factor_rows.push((
+            t("cal.factor_motor_eff").into(),
+            format!("{}×", fmt(fit.motor_eff_scale, 3)),
+            pq,
+        ));
+        factor_rows.push((
+            t("cal.factor_i_offset").into(),
+            format!("{:+.2} A", fit.current_offset_a),
+            String::new(),
+        ));
+    }
+
+    egui::Grid::new("ts_cal_factors")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            for h in ["cal.col_factor", "cal.col_value", "cal.col_quality"] {
+                ui.label(RichText::new(t(h)).strong());
+            }
+            ui.end_row();
+            for (name, val, qual) in &factor_rows {
+                ui.label(name);
+                ui.label(RichText::new(val).strong());
+                ui.label(RichText::new(qual).color(tk.text_weak));
+                ui.end_row();
+            }
+        });
+
+    ui.add_space(space::XS);
+    let mut proposed = p.calibration.clone();
+    let date = current_date_utc();
+    apply_thrust_stand_fit(&mut proposed, &fit, &st.file, &date);
+    let cmp = compare_predictions(p, m, lib, &proposed);
+    calibration::predictions_table(ui, "ts_cal_pred", &cmp);
+
+    ui.add_space(space::XS);
+    egui::CollapsingHeader::new(t("cal.points_header"))
+        .id_salt("ts_cal_points_hdr")
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("ts_cal_pts")
+                        .num_columns(7)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in [
+                                "cal.col_point",
+                                "cal.col_meas_t",
+                                "cal.col_err_t_before",
+                                "cal.col_err_t_after",
+                                "cal.col_meas_p",
+                                "cal.col_err_p_before",
+                                "cal.col_err_p_after",
+                            ] {
+                                ui.label(RichText::new(t(h)).strong());
+                            }
+                            ui.end_row();
+                            for pt in &fit.points {
+                                ui.label((pt.index + 1).to_string());
+                                ui.label(fmt(pt.measured_thrust_n, 2));
+                                ui.label(calibration::fmt_opt(pt.thrust_error_before_n(), 2, ""));
+                                ui.label(calibration::fmt_opt(pt.thrust_error_after_n(), 2, ""));
+                                ui.label(calibration::fmt_opt(pt.measured_power_w, 1, ""));
+                                ui.label(calibration::fmt_opt(pt.power_error_before_w(), 1, ""));
+                                ui.label(calibration::fmt_opt(pt.power_error_after_w(), 1, ""));
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+
+    ui.add_space(space::XS);
+    if ui.button(t("cal.btn_apply")).clicked() {
+        st.confirm_open = true;
+    }
+
+    if st.confirm_open {
+        let dialog_factors: Vec<(String, String)> = factor_rows
+            .iter()
+            .map(|(k, v, _)| (k.clone(), v.clone()))
+            .collect();
+        match calibration::confirm_dialog(
+            ui.ctx(),
+            "ts_cal_confirm",
+            &st.file,
+            &dialog_factors,
+            &cmp,
+        ) {
+            ConfirmOutcome::Confirmed => {
+                apply_thrust_stand_fit(&mut p.calibration, &fit, &st.file, &date);
+                st.confirm_open = false;
+                st.cal_status = Some(t("cal.applied_ok").to_string());
+            }
+            ConfirmOutcome::Cancelled => {
+                st.confirm_open = false;
+            }
+            ConfirmOutcome::None => {}
+        }
+    }
 }
 
 fn mapping_ui(ui: &mut Ui, st: &mut TsState) {
@@ -636,7 +846,8 @@ mod tests {
                 for dt in DroneType::ALL {
                     let mut p = Project::default();
                     p.set_drone_type(dt);
-                    let m = evaluate(&p, &Library::embedded());
+                    let lib = Library::embedded();
+                    let m = evaluate(&p, &lib);
                     for text in ["", rcb, generic, "garbage\u{0}\n1;;;\n,,,"] {
                         let ctx = egui::Context::default();
                         theme::install(&ctx, choice);
@@ -645,7 +856,7 @@ mod tests {
                         st.status = Some("x".into());
                         crate::i18n::with_lang(lang, || {
                             for _ in 0..2 {
-                                run(&ctx, &mut |ui| body(ui, &p, &m, &mut st));
+                                run(&ctx, &mut |ui| body(ui, &mut p, &m, &lib, &mut st));
                             }
                         });
                     }
@@ -656,12 +867,37 @@ mod tests {
 
     #[test]
     fn show_keeps_state_in_memory_without_panic() {
-        let p = Project::default();
-        let m = evaluate(&p, &Library::embedded());
+        let mut p = Project::default();
+        let lib = Library::embedded();
+        let m = evaluate(&p, &lib);
         let ctx = egui::Context::default();
         theme::install(&ctx, ThemeChoice::Dark);
         for _ in 0..3 {
-            run(&ctx, &mut |ui| show(ui, &p, &m));
+            run(&ctx, &mut |ui| show(ui, &mut p, &m, &lib));
+        }
+    }
+
+    #[test]
+    fn calibration_confirm_dialog_and_active_banner_render() {
+        let rcb = include_str!("../../tests/fixtures/thrust_stand_rcbenchmark_sample.csv");
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::Multirotor);
+        p.calibration.applied = true;
+        p.calibration.thrust_stand_source = Some(crate::calibration::CalibrationSource {
+            file_name: "bench.csv".into(),
+            date_utc: "2026-11-20".into(),
+            kind: crate::calibration::CalibrationKind::ThrustStand,
+        });
+        let lib = Library::embedded();
+        let m = evaluate(&p, &lib);
+        let ctx = egui::Context::default();
+        theme::install(&ctx, ThemeChoice::Dark);
+        let mut st = loaded(rcb);
+        st.confirm_open = true;
+        for lang in [Lang::Tr, Lang::En] {
+            crate::i18n::with_lang(lang, || {
+                run(&ctx, &mut |ui| body(ui, &mut p, &m, &lib, &mut st));
+            });
         }
     }
 

@@ -4,4 +4,5 @@
 
 pub mod compare;
 pub mod csv;
+pub mod replay;
 pub mod segments;

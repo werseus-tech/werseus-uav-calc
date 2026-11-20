@@ -420,6 +420,10 @@ pub struct Project {
     // --- Yarışma kuralları ve özelleştirmeleri
     #[serde(default)]
     pub competition: crate::competition::ProjectCompetitionConfig,
+
+    // --- Ölçüm tabanlı kalibrasyon
+    #[serde(default)]
+    pub calibration: crate::calibration::AppliedCalibration,
 }
 
 fn default_fw_blades() -> u32 {
@@ -592,6 +596,7 @@ impl Default for Project {
 
             // Yarışma şablonu varsayılanları
             competition: crate::competition::ProjectCompetitionConfig::default(),
+            calibration: crate::calibration::AppliedCalibration::default(),
         }
     }
 }

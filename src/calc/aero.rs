@@ -225,6 +225,36 @@ pub fn aero(g: &AeroGeom, i: &AeroIn, atmo: &Atmo, v: f64, w: f64) -> AeroOut {
     }
 }
 
+/// Scales `cd0` by `scale` and updates derived polar quantities accordingly.
+pub fn apply_cd0_scale(a: &mut AeroOut, scale: f64) {
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    a.cd0 *= scale;
+    let cd0 = a.cd0;
+    let k = a.k;
+    let ws = a.ws;
+    let rho = a.rho;
+    a.ld_max = 1.0 / (2.0 * (cd0 * k).sqrt());
+    a.cl_range = (cd0 / k).sqrt();
+    a.v_range = (2.0 * ws / (rho * a.cl_range)).sqrt();
+    let cl_end = (3.0 * cd0 / k).sqrt();
+    let v_end_un = (2.0 * ws / (rho * cl_end)).sqrt();
+    let clamp = cl_end > 0.9 * a.cl_max;
+    let v_end = if clamp { a.v_min_loiter } else { v_end_un };
+    let cl_end_eff = if clamp {
+        cl_for(ws, rho, v_end)
+    } else {
+        cl_end
+    };
+    a.cl_end_unclamped = cl_end;
+    a.v_end_unclamped = v_end_un;
+    a.end_clamped = clamp;
+    a.v_end = v_end;
+    a.cl_end = cl_end_eff;
+    a.ld_end = ld_at(cd0, k, cl_end_eff);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

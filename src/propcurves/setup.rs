@@ -279,13 +279,30 @@ pub fn fw_cruise_sized_static_thrust(p: &Project, m: &Model) -> Option<f64> {
 pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
     let pack = pack_from(p, m);
     let rho = m.atmo.rho.max(0.1);
+    let cal_active = p.calibration.is_active();
+    let cal_factors = p.calibration.factors.sanitized();
+    let cal = &cal_factors;
+    let eff_eta_mot = if cal_active {
+        (p.eta_mot * cal.motor_eff_scale).clamp(0.05, 0.999)
+    } else {
+        p.eta_mot
+    };
+    let eff_fm = if cal_active {
+        (p.fm * cal.fm_scale).clamp(0.05, 0.999)
+    } else {
+        p.fm
+    };
     let mut lift = None;
     let mut forward = None;
     if p.drone_type.is_multirotor() {
         let n = m.mr.n_motors.max(1);
         let t_hover = m.mr.t_hover_motor.max(1e-3);
         let t_max = if p.mr_t_max_motor > 0.0 {
-            p.mr_t_max_motor
+            if cal_active {
+                p.mr_t_max_motor * cal.thrust_scale.max(0.05)
+            } else {
+                p.mr_t_max_motor
+            }
         } else {
             FALLBACK_TW * t_hover
         };
@@ -293,18 +310,18 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
         // static power matches the existing coaxial interference factor:
         // existing per-motor power / single-rotor power = kappa * sqrt(2).
         let fm_eff = if p.mr_coaxial {
-            p.fm / (m.mr.coax_kappa.max(1.0) * 2.0_f64.sqrt())
+            eff_fm / (m.mr.coax_kappa.max(1.0) * 2.0_f64.sqrt())
         } else {
-            p.fm
+            eff_fm
         };
         let d = p.mr_d_prop.max(1e-3);
-        lift = Some(build_unit(
+        let mut unit = build_unit(
             UnitSpec {
                 d_prop: d,
                 pitch: p.effective_mr_pitch(),
                 blades: p.mr_prop_blades,
                 fm: fm_eff,
-                eta_mot: p.eta_mot,
+                eta_mot: eff_eta_mot,
                 eta_esc: p.eta_esc,
                 t_max_n: t_max,
                 n_motors: n,
@@ -316,17 +333,21 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 v_cruise: None,
             },
             &ov[0],
-        ));
+        );
+        if cal_active {
+            unit.prop.ct0 *= cal.ct_scale.clamp(0.1, 5.0);
+        }
+        lift = Some(unit);
     }
     if p.drone_type.is_fixed_wing() {
         let d = p.d_prop.max(1e-3);
-        forward = Some(build_unit(
+        let mut unit = build_unit(
             UnitSpec {
                 d_prop: d,
                 pitch: p.prop_pitch,
                 blades: p.effective_prop_blades(),
-                fm: p.fm,
-                eta_mot: p.eta_mot,
+                fm: eff_fm,
+                eta_mot: eff_eta_mot,
                 eta_esc: p.eta_esc,
                 t_max_n: m.prop.t_static.max(1e-3),
                 n_motors: 1,
@@ -338,7 +359,11 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 v_cruise: Some(p.v_cr),
             },
             &ov[1],
-        ));
+        );
+        if cal_active {
+            unit.prop.ct0 *= cal.ct_scale.clamp(0.1, 5.0);
+        }
+        forward = Some(unit);
     }
     Setup {
         drone_type: p.drone_type,

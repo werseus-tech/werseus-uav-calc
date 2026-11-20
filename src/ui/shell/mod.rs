@@ -1010,7 +1010,7 @@ impl App {
                 super::rfemi::show(ui, &self.project, model);
             }
             Some(super::steps::CenterSlot::FlightLog) => {
-                super::flightlog::show(ui, &self.project, model, &self.lib);
+                super::flightlog::show(ui, &mut self.project, model, &self.lib);
             }
             Some(super::steps::CenterSlot::SensorFov) => {
                 super::sensorfov::show(ui, &self.project, model);
@@ -1025,7 +1025,7 @@ impl App {
                 super::topology::show(ui, &self.project, model);
             }
             Some(super::steps::CenterSlot::ThrustStand) => {
-                super::thruststand::show(ui, &self.project, model);
+                super::thruststand::show(ui, &mut self.project, model, &self.lib);
             }
             Some(super::steps::CenterSlot::Swarm) => {
                 super::swarm::show(ui, &self.project, model);
