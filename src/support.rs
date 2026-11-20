@@ -96,8 +96,25 @@ pub fn reports_dir() -> PathBuf {
 }
 
 /// Basit yerel günlükleme: app.log dosyasına yazar; 1 MB'ı aşınca 3 dosyaya kadar döndürür.
+/// Önceki bir panik kilidi zehirlemişse yine de yazar (günlük yalnız ekleme yapar).
 pub fn log_event(level: &str, msg: &str) {
-    let _guard = LOG_MUTEX.lock().unwrap();
+    let _guard = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    write_log_line(level, msg);
+}
+
+/// Bekleme yapmadan günlüğe yazmayı dener (panik kancası için): kilit o an tutuluyorsa (ör. panik
+/// aynı iş parçacığında günlük yazarken olduysa) kilitlenip kalmak yerine satırı atlar.
+fn try_log_event(level: &str, msg: &str) -> bool {
+    let _guard = match LOG_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    write_log_line(level, msg);
+    true
+}
+
+fn write_log_line(level: &str, msg: &str) {
     let dir = logs_dir();
     let _ = fs::create_dir_all(&dir);
     let log_file = dir.join("app.log");
@@ -175,14 +192,11 @@ pub fn setup_panic_hook() {
             backtrace
         );
 
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let masked_report = mask_sensitive_info(&raw_report);
-            let _ = fs::write(&crash_path, &masked_report);
-            log_error(&format!("PANIC kaydedildi: {} -> {}", location, payload));
-        }))
-        .unwrap_or_else(|_| {
-            let _ = fs::write(&crash_path, &raw_report);
-        });
+        write_crash_report(
+            &crash_path,
+            &raw_report,
+            &format!("PANIC kaydedildi: {} -> {}", location, payload),
+        );
 
         // Kullanıcıya basit bir yerel bildirim penceresi göster (mümkünse)
         #[cfg(windows)]
@@ -200,6 +214,28 @@ pub fn setup_panic_hook() {
         }
 
         default_hook(info);
+    }));
+}
+
+/// Çökme raporunu maskeleyip yazar ve günlüğe (maskeli) bir satır ekler. Maskelenmemiş rapor
+/// hiçbir durumda diske yazılmaz: maskeleme paniklerse yalnız sürüm ve zaman içeren kısa bir
+/// rapor yazılır. Günlük kilidi zehirli ya da tutuluyorsa günlük satırı atlanır, rapor kalır.
+fn write_crash_report(crash_path: &Path, raw_report: &str, log_line: &str) {
+    let masked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mask_sensitive_info(raw_report)
+    }))
+    .unwrap_or_else(|_| {
+        format!(
+            "WerSeuS – UAV Calc Çökme Günlüğü (Crash Log)\n\
+             Sürüm: {}\n\
+             (Gizlilik maskelemesi başarısız oldu; ayrıntılar yazılmadı. \
+             Privacy masking failed; details withheld.)\n",
+            env!("CARGO_PKG_VERSION"),
+        )
+    });
+    let _ = fs::write(crash_path, &masked);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        try_log_event("ERROR", &mask_sensitive_info(log_line));
     }));
 }
 
@@ -1270,6 +1306,44 @@ mod tests {
             mask_sensitive_info_with("/usr/share/x and src/home/y", &env),
             "/usr/share/x and src/home/y"
         );
+    }
+
+    /// The crash report is written masked even when the log lock is held by the panicking
+    /// thread or poisoned; the unmasked text never reaches the disk and nothing deadlocks.
+    #[test]
+    fn crash_report_is_masked_with_held_or_poisoned_log_lock() {
+        let dir = std::env::temp_dir().join(format!("werseus_crash_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let raw = "Mesaj: failed at C:\\Users\\ayse\\x.json and /home/ayse/y key sk-abcdef1234567890abcdef123456";
+        let check = |path: &Path| {
+            let txt = fs::read_to_string(path).unwrap();
+            assert!(!txt.contains("ayse"), "{txt}");
+            assert!(!txt.contains("sk-abcdef"), "{txt}");
+            assert!(txt.contains("x.json"), "{txt}");
+        };
+
+        // 1. Lock held by this thread (panic while writing the log): no deadlock.
+        {
+            let _held = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let p = dir.join("held.log");
+            write_crash_report(&p, raw, raw);
+            check(&p);
+        }
+
+        // 2. Poisoned lock (an earlier panic while logging).
+        let _ = std::thread::spawn(|| {
+            let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison the log lock");
+        })
+        .join();
+        assert!(LOG_MUTEX.is_poisoned());
+        let p = dir.join("poisoned.log");
+        write_crash_report(&p, raw, raw);
+        check(&p);
+        // Logging keeps working after the poison.
+        log_info("after poison");
+        LOG_MUTEX.clear_poison();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
