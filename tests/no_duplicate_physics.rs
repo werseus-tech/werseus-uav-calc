@@ -14,6 +14,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "src/ui/formulas.rs",
         "UI formula display text and unit conversion",
     ),
+    (
+        "src/formulas/registry.rs",
+        "formula display text with substituted constants",
+    ),
     ("src/ui/geometry.rs", "UI unit conversion N/m^2 to kg/m^2"),
     ("src/ui/propulsion.rs", "UI unit conversion N to gf"),
     (

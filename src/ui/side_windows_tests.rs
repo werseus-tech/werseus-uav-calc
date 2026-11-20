@@ -427,7 +427,7 @@ fn every_formula_section_renders_in_both_themes() {
             let (p, m) = fixture(dt);
             let ctx = egui::Context::default();
             theme::install(&ctx, choice);
-            let fns: [fn(&mut egui::Ui, &Project, &Model); 14] = [
+            let fns: [fn(&mut egui::Ui, &Project, &Model, crate::formulas::DetailLevel); 14] = [
                 formulas::show_mission_formulas,
                 formulas::show_weight_formulas,
                 formulas::show_geometry_formulas,
@@ -443,12 +443,14 @@ fn every_formula_section_renders_in_both_themes() {
                 formulas::show_mr_cg_formulas,
                 formulas::show_summary_formulas,
             ];
-            for f in fns {
-                // Açık başlıkla da çiz: bütün çerçeveler ve renkler devreye girsin.
-                ctx.data_mut(|d| d.clear());
-                run(&ctx, &mut |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| f(ui, &p, &m));
-                });
+            for level in crate::formulas::DetailLevel::ALL {
+                for f in fns {
+                    // Açık başlıkla da çiz: bütün çerçeveler ve renkler devreye girsin.
+                    ctx.data_mut(|d| d.clear());
+                    run(&ctx, &mut |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| f(ui, &p, &m, level));
+                    });
+                }
             }
         }
     }

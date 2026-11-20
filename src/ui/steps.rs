@@ -371,29 +371,35 @@ pub fn has_formulas(screen: Screen) -> bool {
 
 /// Adımın akademik kaynaklı formülleri ve anlık değerlerle hesapları (`ui::formulas`). Formül
 /// başlıkları uzun olduğundan dar sağ panel yerine merkez görünümde ("Formüller") çizilir.
-pub fn formulas(ui: &mut Ui, screen: Screen, p: &Project, m: &Model) {
+pub fn formulas(
+    ui: &mut Ui,
+    screen: Screen,
+    p: &Project,
+    m: &Model,
+    level: crate::formulas::DetailLevel,
+) {
     use super::formulas as f;
     match screen {
-        Screen::Mission => f::show_mission_formulas(ui, p, m),
-        Screen::Weight | Screen::MrMass => f::show_weight_formulas(ui, p, m),
-        Screen::Geometry => f::show_geometry_formulas(ui, p, m),
-        Screen::Aero => f::show_aero_formulas(ui, p, m),
-        Screen::DesignPoint => f::show_design_point_formulas(ui, p, m),
-        Screen::Endurance => f::show_endurance_formulas(ui, p, m),
-        Screen::Propulsion => f::show_propulsion_formulas(ui, p, m),
-        Screen::Stability => f::show_stability_formulas(ui, p, m),
-        Screen::Structure => f::show_structure_formulas(ui, p, m),
-        Screen::Summary => f::show_summary_formulas(ui, p, m),
-        Screen::MrFrame => f::show_mr_frame_formulas(ui, p, m),
-        Screen::MrPropulsion => f::show_mr_propulsion_formulas(ui, p, m),
-        Screen::MrBattery => f::show_mr_battery_formulas(ui, p, m),
-        Screen::MrCg => f::show_mr_cg_formulas(ui, p, m),
+        Screen::Mission => f::show_mission_formulas(ui, p, m, level),
+        Screen::Weight | Screen::MrMass => f::show_weight_formulas(ui, p, m, level),
+        Screen::Geometry => f::show_geometry_formulas(ui, p, m, level),
+        Screen::Aero => f::show_aero_formulas(ui, p, m, level),
+        Screen::DesignPoint => f::show_design_point_formulas(ui, p, m, level),
+        Screen::Endurance => f::show_endurance_formulas(ui, p, m, level),
+        Screen::Propulsion => f::show_propulsion_formulas(ui, p, m, level),
+        Screen::Stability => f::show_stability_formulas(ui, p, m, level),
+        Screen::Structure => f::show_structure_formulas(ui, p, m, level),
+        Screen::Summary => f::show_summary_formulas(ui, p, m, level),
+        Screen::MrFrame => f::show_mr_frame_formulas(ui, p, m, level),
+        Screen::MrPropulsion => f::show_mr_propulsion_formulas(ui, p, m, level),
+        Screen::MrBattery => f::show_mr_battery_formulas(ui, p, m, level),
+        Screen::MrCg => f::show_mr_cg_formulas(ui, p, m, level),
         Screen::MultirotorAll => {
-            f::show_mr_frame_formulas(ui, p, m);
-            f::show_weight_formulas(ui, p, m);
-            f::show_mr_propulsion_formulas(ui, p, m);
-            f::show_mr_battery_formulas(ui, p, m);
-            f::show_mr_cg_formulas(ui, p, m);
+            f::show_mr_frame_formulas(ui, p, m, level);
+            f::show_weight_formulas(ui, p, m, level);
+            f::show_mr_propulsion_formulas(ui, p, m, level);
+            f::show_mr_battery_formulas(ui, p, m, level);
+            f::show_mr_cg_formulas(ui, p, m, level);
         }
         Screen::MrStructure
         | Screen::Outputs
