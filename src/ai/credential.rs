@@ -149,9 +149,13 @@ pub const CRED_TYPE_GENERIC: u32 = 1;
 #[cfg(windows)]
 pub const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 
+#[cfg(windows)]
 type CredWriteWFn = unsafe extern "system" fn(*const CredentialW, u32) -> i32;
+#[cfg(windows)]
 type CredReadWFn = unsafe extern "system" fn(*const u16, u32, u32, *mut *mut CredentialW) -> i32;
+#[cfg(windows)]
 type CredDeleteWFn = unsafe extern "system" fn(*const u16, u32, u32) -> i32;
+#[cfg(windows)]
 type CredFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void);
 
 /// Windows Credential Manager kullanan depo (mevcut değilse oturum deposuna geri düşer).

@@ -27,7 +27,7 @@
 use std::f64::consts::PI;
 
 /// Static thrust coefficient (thrust = CT n^2 D^4 rho). Same value as the hover RPM estimate.
-pub const CT0: f64 = 0.10;
+pub const CT0: f64 = crate::physics::constants::CT_DEFAULT;
 /// Slope of the power coefficient with the normalised advance ratio.
 pub const CP_SLOPE: f64 = 0.35;
 /// Exponent of the blade-count scaling of `CT0` relative to a two-blade propeller.
@@ -176,7 +176,7 @@ pub struct OperatingPoint {
 impl OperatingPoint {
     /// Thrust in gram-force.
     pub fn thrust_gf(&self) -> f64 {
-        self.thrust_n / 9.806_65 * 1000.0
+        self.thrust_n / crate::physics::constants::G0 * 1000.0
     }
 }
 
@@ -253,7 +253,11 @@ impl PropUnit {
             let i_bat = d * i_m / eta;
             let emf = 60.0 * n / self.motor.kv.max(1.0);
             let p_loss = i_m * i_m * r_hot + self.motor.i0_a * emf;
-            let v_ind = (thrust.max(0.0) / (2.0 * self.rho * self.prop.disk_area())).sqrt();
+            let v_ind = crate::physics::momentum::induced_velocity_hover(
+                thrust,
+                self.rho,
+                self.prop.disk_area(),
+            );
             let rth = self.motor.rth_still / (1.0 + K_FLOW * (v + v_ind));
             let temp_new = (T_AMBIENT_C + p_loss * rth).min(400.0);
             let v_bus_new = (self.pack.v_oc - n_m * i_bat * self.pack.r_ohm).max(0.1);

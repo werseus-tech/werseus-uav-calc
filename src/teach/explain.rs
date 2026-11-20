@@ -518,7 +518,7 @@ pub fn explain_metric(
                 Lang::Tr => vec![
                     format!(
                         "• Uçak Ağırlığı (W = {:.1} N): Kütle arttıkça kanat yükü artar.",
-                        m.weight.m_mtow * 9.81
+                        m.weight.m_mtow * crate::physics::constants::G0
                     ),
                     format!(
                         "• Kanat Alanı (S = {:.3} m²): Alan büyüdükçe yük azalır.",
@@ -528,7 +528,7 @@ pub fn explain_metric(
                 Lang::En => vec![
                     format!(
                         "• Aircraft Weight (W = {:.1} N): Greater weight increases wing loading.",
-                        m.weight.m_mtow * 9.81
+                        m.weight.m_mtow * crate::physics::constants::G0
                     ),
                     format!(
                         "• Wing Area (S = {:.3} m²): Larger wing surface relieves loading.",

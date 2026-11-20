@@ -16,34 +16,19 @@ use std::f64::consts::PI;
 
 /// Disk alanı A = πR².
 pub fn disk_area(r: f64) -> f64 {
-    if r.is_finite() && r > 0.0 {
-        PI * r * r
-    } else {
-        0.0
-    }
+    crate::physics::momentum::disk_area(r)
 }
 
 /// Askıda indüklenmiş hız v_i = √(T / (2ρA)) [m/s] (Leishman 2006, denklem 2.15).
 pub fn induced_velocity_hover(thrust: f64, rho: f64, area: f64) -> f64 {
-    if !(thrust.is_finite() && rho.is_finite() && area.is_finite()) {
-        return 0.0;
-    }
-    if thrust <= 0.0 || rho <= 0.0 || area <= 0.0 {
-        return 0.0;
-    }
-    (thrust / (2.0 * rho * area)).sqrt()
+    crate::physics::momentum::induced_velocity_hover(thrust, rho, area)
 }
 
 /// Eksenel V hızında ilerleyen diskin indüklenmiş hızı:
 /// T = 2ρA(V + v_i)v_i ⇒ v_i = −V/2 + √(V²/4 + T/(2ρA)) (Leishman 2006, §2.14; McCormick 1995, §6).
 /// V = 0'da askı değerine eşittir.
 pub fn induced_velocity_axial(thrust: f64, v: f64, rho: f64, area: f64) -> f64 {
-    let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
-    let vh = induced_velocity_hover(thrust, rho, area);
-    if vh <= 0.0 {
-        return 0.0;
-    }
-    -0.5 * v + (0.25 * v * v + vh * vh).sqrt()
+    crate::physics::momentum::induced_velocity_axial(thrust, v, rho, area)
 }
 
 /// Uzak iz (slipstream) hızı V_s = V + 2v_i (McCormick 1995, §6).
@@ -80,11 +65,7 @@ pub fn slipstream_radius_at(v: f64, v_i: f64, r: f64, z: f64) -> f64 {
 
 /// İdeal (indüklenmiş) güç P_i = T (V + v_i) [W].
 pub fn ideal_power(thrust: f64, v: f64, rho: f64, area: f64) -> f64 {
-    if !(thrust.is_finite() && thrust > 0.0) {
-        return 0.0;
-    }
-    let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
-    thrust * (v + induced_velocity_axial(thrust, v, rho, area))
+    crate::physics::momentum::ideal_power(thrust, v, rho, area)
 }
 
 /// Sabit ideal güçte (tam gaz varsayımı) V hızındaki itki: P_i = T (V + v_i(T)) denklemi ikiye

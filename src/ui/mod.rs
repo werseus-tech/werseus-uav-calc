@@ -950,10 +950,9 @@ impl App {
                             );
                             ui.ctx().open_url(egui::OpenUrl::new_tab(&mailto));
                             if let Some(ref z) = zip_path {
-                                #[cfg(windows)]
-                                let _ = crate::cad::new_command("explorer")
-                                    .arg(format!("/select,{}", z.display()))
-                                    .spawn();
+                                if let Some(parent) = z.parent() {
+                                    settings_page::open_folder(parent);
+                                }
                             }
                             if let Some(ref p) = self.pending_crash_path {
                                 crate::support::mark_crash_processed(p);
@@ -986,8 +985,7 @@ impl App {
 
                         if ui.button(t("btn_open_folder")).clicked() {
                             let dir = crate::support::logs_dir();
-                            #[cfg(windows)]
-                            let _ = crate::cad::new_command("explorer").arg(dir).spawn();
+                            settings_page::open_folder(&dir);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1073,10 +1071,9 @@ impl App {
                             );
                             ui.ctx().open_url(egui::OpenUrl::new_tab(&mailto));
                             if let Some(ref z) = zip_path {
-                                #[cfg(windows)]
-                                let _ = crate::cad::new_command("explorer")
-                                    .arg(format!("/select,{}", z.display()))
-                                    .spawn();
+                                if let Some(parent) = z.parent() {
+                                    settings_page::open_folder(parent);
+                                }
                             }
                             self.show_feedback_modal = false;
                         }
@@ -1103,8 +1100,7 @@ impl App {
 
                         if ui.button(t("btn_open_folder")).clicked() {
                             let dir = crate::support::logs_dir();
-                            #[cfg(windows)]
-                            let _ = crate::cad::new_command("explorer").arg(dir).spawn();
+                            settings_page::open_folder(&dir);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

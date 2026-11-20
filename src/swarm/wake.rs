@@ -324,33 +324,13 @@ pub struct RotorVehicle {
 
 /// Hover induced velocity `√(T / 2ρA)`.
 pub fn hover_induced_velocity(thrust: f64, rho: f64, area: f64) -> f64 {
-    let d = 2.0 * rho * area;
-    if d > 0.0 && thrust > 0.0 {
-        (thrust / d).sqrt()
-    } else {
-        0.0
-    }
+    crate::physics::momentum::induced_velocity_hover(thrust, rho, area)
 }
 
 /// Induced velocity with forward speed `v_fwd` and axial (climb / descending-air) speed `v_c`:
 /// solves `v = v_h² / √(v_fwd² + (v_c + v)²)` (Glauert / momentum theory, `v_c ≥ 0`).
 pub fn induced_velocity(v_h: f64, v_fwd: f64, v_c: f64) -> f64 {
-    if !(v_h.is_finite() && v_h > 0.0 && v_fwd.is_finite() && v_c.is_finite()) {
-        return 0.0;
-    }
-    let vc = v_c.max(0.0);
-    let f = |v: f64| v * (v_fwd * v_fwd + (vc + v).powi(2)).sqrt() - v_h * v_h;
-    // f is increasing in v; bisection on [0, v_h] (the solution never exceeds v_h).
-    let (mut lo, mut hi) = (0.0, v_h);
-    for _ in 0..80 {
-        let mid = 0.5 * (lo + hi);
-        if f(mid) > 0.0 {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    0.5 * (lo + hi)
+    crate::physics::momentum::induced_velocity_forward(v_h, v_fwd, v_c)
 }
 
 impl RotorVehicle {

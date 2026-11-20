@@ -22,7 +22,7 @@ impl ForceUnit {
     }
     /// Birimdeki degeri Newton'a cevirir.
     pub fn to_newton(self, v: f64) -> f64 {
-        const G0: f64 = 9.80665;
+        use crate::physics::constants::G0;
         match self {
             ForceUnit::Gram => v * G0 / 1000.0,
             ForceUnit::Kgf => v * G0,

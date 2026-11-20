@@ -99,13 +99,17 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// std::process::Command icin Windows'ta konsol penceresi acilmasini onleyen sarmalayici.
 pub fn new_command<P: AsRef<std::ffi::OsStr>>(program: P) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(program);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
 }
 
 /// Global FreeCAD algılama önbelleği: (yapılandırılmış yol dizesi, algılanan kurulum).

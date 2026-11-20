@@ -299,11 +299,7 @@ pub fn cell_resistance(p: &Project, m: &Model, user_mohm: f64) -> f64 {
 
 /// Pervane arkasındaki indüklenmiş hız (momentum teorisi): v_i = ½(−V + √(V² + 2T/(ρA))).
 pub fn induced_velocity(thrust: f64, rho: f64, disk_area: f64, v: f64) -> f64 {
-    if !(thrust > 0.0 && rho > 0.0 && disk_area > 0.0) {
-        return 0.0;
-    }
-    let v = v.max(0.0);
-    0.5 * (-v + (v * v + 2.0 * thrust / (rho * disk_area)).sqrt())
+    crate::physics::momentum::induced_velocity_axial(thrust, v, rho, disk_area)
 }
 
 /// Varsayılan evre: multirotor askı, sabit kanat seyir, VTOL ayardan.

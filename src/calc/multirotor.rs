@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-pub const G: f64 = 9.80665;
-pub const RHO0: f64 = 1.2250;
+pub const G: f64 = crate::physics::constants::G0;
+pub const RHO0: f64 = crate::physics::constants::RHO0;
 /// Largest accepted CG offset from the motor centroid, as a fraction of the frame size.
 pub const CG_OFFSET_MAX_FRAC: f64 = 0.03;
 
@@ -258,24 +258,16 @@ pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
     let a_disk_total = (arm_cnt as f64) * a_disk_single;
 
     let rho = if inp.rho > 0.1 { inp.rho } else { RHO0 };
-    let denom_vi = 2.0 * rho * a_disk_single;
 
     // İdeal güç:
     // Koaksiyel olmayan: P_ideal_rotor = T_arm^1.5 / sqrt(2 ρ A)
     // Koaksiyel çift: P_ideal_çift = T_arm^1.5 / sqrt(2 ρ A) * κ_int
-    let p_ideal_arm = if denom_vi > 0.0 && t_arm > 0.0 {
-        (t_arm.powf(1.5) / denom_vi.sqrt()) * (if inp.coaxial { coax_kappa } else { 1.0 })
-    } else {
-        0.0
-    };
+    let p_ideal_arm = crate::physics::momentum::ideal_power_hover(t_arm, rho, a_disk_single)
+        * (if inp.coaxial { coax_kappa } else { 1.0 });
     let p_ideal_total = (arm_cnt as f64) * p_ideal_arm;
     let p_ideal_motor = safe_div(p_ideal_total, n_motors as f64);
 
-    let v_i = if denom_vi > 0.0 && t_hover_motor > 0.0 {
-        (t_hover_motor / denom_vi).sqrt()
-    } else {
-        0.0
-    };
+    let v_i = crate::physics::momentum::induced_velocity_hover(t_hover_motor, rho, a_disk_single);
 
     let fm = inp.fm.clamp(0.1, 1.0);
     let p_shaft_total = safe_div(p_ideal_total, fm);

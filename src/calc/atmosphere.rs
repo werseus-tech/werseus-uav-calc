@@ -3,9 +3,9 @@
 
 pub const T0: f64 = 288.15;
 pub const P0: f64 = 101_325.0;
-pub const RHO0: f64 = 1.2250;
+pub const RHO0: f64 = crate::physics::constants::RHO0;
 pub const LAPSE: f64 = 0.0065;
-pub const G: f64 = 9.80665;
+pub const G: f64 = crate::physics::constants::G0;
 pub const R_AIR: f64 = 287.05287;
 pub const MU0: f64 = 1.7894e-5;
 pub const S_MU: f64 = 110.4;

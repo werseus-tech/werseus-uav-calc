@@ -5,7 +5,6 @@ edition = "2024"
 description = "WerSeuS – UAV Calc"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/werseus-tech/werseus-uav-calc"
-homepage = "https://github.com/werseus-tech/werseus-uav-calc"
 
 build = "build.rs"
 
@@ -18,7 +17,7 @@ name = "werseus-uav-calc"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "x11", "wayland"] }
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 egui_plot = "0.38.0"
 rfd = "0.18.0"
