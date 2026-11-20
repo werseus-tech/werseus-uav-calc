@@ -2,9 +2,10 @@
 //! Adım ekranı dağıtımı: hangi ekranın girdileri sol panele, sonuçları sağ panele,
 //! grafiği merkez görünüme gideceğine buradan karar verilir.
 //!
-//! Sihirbazda ekran `StepId`'den, uzman modunda sekmeden (`Tab`) türetilir. Uzman sekmelerinin
-//! eşlemesi eski çalışma alanıyla birebir aynıdır (ör. multirotorda "Ağırlık" sekmesi eskisi gibi
-//! sabit kanat ağırlık ekranını açar; "Multirotor" sekmesi tüm multirotor adımlarını birlikte).
+//! Ekran sekmeden (`Tab`) ve araç türünden türetilir; her seviyede aynı eşleme kullanılır. Bir
+//! sekme, o araç türünün adımına ait ekranı açar (ör. multirotorda "Ağırlık" multirotor kütle
+//! ekranını, "Stabilite" ağırlık merkezi ekranını açar; "Multirotor" sekmesi çerçeve, itki ve pil
+//! adımlarını birlikte gösterir).
 use super::step_ui;
 use super::wizard::StepId;
 use super::{Tab, help};
@@ -33,6 +34,8 @@ pub enum Screen {
     MrBattery,
     MrCg,
     MrStructure,
+    /// VTOL "Yapı" sekmesi: kanat kirişi ve rotor kolu birlikte (iki yapı adımı tek sekmede).
+    VtolStructure,
     /// Uzman modundaki "Multirotor" sekmesi: çerçeve, kütle, motor, pil, AG birlikte.
     MultirotorAll,
     /// Uzman modundaki "2D Şema" sekmesi (şema merkez görünümün grafiğidir).
@@ -146,25 +149,36 @@ pub fn screen_for_step(step: StepId, dt: DroneType) -> Screen {
     }
 }
 
-/// Uzman sekmesinin ekranı (eski `workspace_body` eşlemesiyle aynı).
+/// Sekmenin ekranı. Adımı olan sekmelerde [`screen_for_step`] ile aynı ekranı verir.
 pub fn screen_for_tab(tab: Tab, dt: DroneType) -> Screen {
+    let mr = dt == DroneType::Multirotor;
     match tab {
         Tab::Summary => Screen::Summary,
         Tab::Mission => Screen::Mission,
-        Tab::Weight => Screen::Weight,
+        Tab::Weight => {
+            if mr {
+                Screen::MrMass
+            } else {
+                Screen::Weight
+            }
+        }
         Tab::Geometry => Screen::Geometry,
         Tab::Aero => Screen::Aero,
         Tab::DesignPoint => Screen::DesignPoint,
         Tab::Endurance => Screen::Endurance,
         Tab::Propulsion => Screen::Propulsion,
-        Tab::Stability => Screen::Stability,
-        Tab::Structure => {
-            if dt == DroneType::Multirotor {
-                Screen::MrStructure
+        Tab::Stability => {
+            if mr {
+                Screen::MrCg
             } else {
-                Screen::Structure
+                Screen::Stability
             }
         }
+        Tab::Structure => match dt {
+            DroneType::Multirotor => Screen::MrStructure,
+            DroneType::VtolQuadplane => Screen::VtolStructure,
+            _ => Screen::Structure,
+        },
         Tab::Multirotor => Screen::MultirotorAll,
         Tab::Schematic => Screen::Schematic,
         Tab::WindTunnel => Screen::WindTunnel,
@@ -287,6 +301,7 @@ pub fn warning_areas(screen: Screen) -> &'static [&'static str] {
         | Screen::MrCg
         | Screen::MultirotorAll => &["area.multirotor"],
         Screen::MrStructure => &["area.mr_structure"],
+        Screen::VtolStructure => &["area.structure", "area.mr_structure"],
         Screen::Summary
         | Screen::Outputs
         | Screen::Schematic
@@ -395,7 +410,7 @@ pub fn formulas(
         Screen::Endurance => f::show_endurance_formulas(ui, p, m, level),
         Screen::Propulsion => f::show_propulsion_formulas(ui, p, m, level),
         Screen::Stability => f::show_stability_formulas(ui, p, m, level),
-        Screen::Structure => f::show_structure_formulas(ui, p, m, level),
+        Screen::Structure | Screen::VtolStructure => f::show_structure_formulas(ui, p, m, level),
         Screen::Summary => f::show_summary_formulas(ui, p, m, level),
         Screen::MrFrame => f::show_mr_frame_formulas(ui, p, m, level),
         Screen::MrPropulsion => f::show_mr_propulsion_formulas(ui, p, m, level),
@@ -459,7 +474,9 @@ pub fn intro(ui: &mut Ui, screen: Screen) {
         Screen::Endurance => (t("end_heading"), t("end_intro"), Some(help::menzil())),
         Screen::Propulsion => (t("prop_heading"), t("prop_intro"), Some(help::itki())),
         Screen::Stability => (t("stab_heading"), t("stab_intro"), Some(help::stabilite())),
-        Screen::Structure => (t("struct_heading"), t("struct_intro"), Some(help::yapi())),
+        Screen::Structure | Screen::VtolStructure => {
+            (t("struct_heading"), t("struct_intro"), Some(help::yapi()))
+        }
         Screen::Summary => (t("summary.title"), t("summary.intro"), Some(help::ozet())),
         Screen::MrFrame => (t("mr.frame.title"), t("mr.frame.intro"), None),
         Screen::MrPropulsion => (t("mr.thrust.title"), t("mr.thrust.intro"), None),
@@ -504,6 +521,27 @@ fn simple_aware(step: StepId) -> bool {
     matches!(step, StepId::Aero | StepId::Geometry | StepId::DesignPoint)
 }
 
+/// Basit modda bu ekranda soruları çizilecek adımlar. "Multirotor" sekmesi (tüm multirotor
+/// alanları) araç türünün çerçeve, itki ve pil adımlarının sorularını sırayla gösterir; VTOL
+/// "Yapı" sekmesi kiriş ve kol adımlarını birlikte gösterir.
+pub fn simple_steps_for(screen: Screen, step: StepId, dt: DroneType) -> Vec<StepId> {
+    if screen == Screen::VtolStructure {
+        vec![StepId::Structure, StepId::MrStructure]
+    } else if screen == Screen::MultirotorAll {
+        super::wizard::steps_for(dt)
+            .into_iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    StepId::MrFrame | StepId::MrPropulsion | StepId::MrBatteryLoiter
+                )
+            })
+            .collect()
+    } else {
+        vec![step]
+    }
+}
+
 fn simple_active(p: &Project, simple_step: Option<StepId>) -> Option<StepId> {
     match simple_step {
         Some(s)
@@ -529,6 +567,13 @@ pub fn inputs(ui: &mut Ui, screen: Screen, p: &mut Project, m: &Model, lib: &Lib
         Screen::Propulsion => super::propulsion::inputs(ui, p, m),
         Screen::Stability => super::stability::inputs(ui, p, m),
         Screen::Structure => super::structure::inputs(ui, p, m),
+        Screen::VtolStructure => {
+            super::structure::inputs(ui, p, m);
+            egui::CollapsingHeader::new(t("mr_struct.title"))
+                .id_salt("vtol_struct_arm_in")
+                .default_open(true)
+                .show(ui, |ui| super::mr_structure::inputs(ui, p, m));
+        }
         Screen::Summary => super::summary::inputs(ui, p, m),
         Screen::MrFrame => super::multirotor::frame_inputs(ui, p, m),
         Screen::MrPropulsion => super::multirotor::motors_inputs(ui, p, m),
@@ -602,7 +647,10 @@ pub fn left_panel(
     intro(ui, screen);
     match simple_active(p, simple_step) {
         Some(step) => {
-            super::simple_steps::inputs(ui, p, m, lib, step);
+            let all = simple_steps_for(screen, step, p.drone_type);
+            for s in &all {
+                super::simple_steps::inputs(ui, p, m, lib, *s);
+            }
             if simple_aware(step) {
                 inputs(ui, screen, p, m, lib);
             } else {
@@ -610,7 +658,7 @@ pub fn left_panel(
                 egui::CollapsingHeader::new(egui::RichText::new(t("simple.raw_values")).strong())
                     .id_salt(("simple_raw", step as u8))
                     // Sorusu olmayan (yalnız sonuç gösteren) adımlarda ham girdiler açık başlar.
-                    .default_open(!super::simple_steps::has_questions(step))
+                    .default_open(!all.iter().any(|s| super::simple_steps::has_questions(*s)))
                     .show(ui, |ui| inputs(ui, screen, p, m, lib));
             }
         }
@@ -642,6 +690,13 @@ pub fn results(
         Screen::Propulsion => super::propulsion::results(ui, p, m),
         Screen::Stability => super::stability::results(ui, p, m),
         Screen::Structure => super::structure::results(ui, p, m),
+        Screen::VtolStructure => {
+            super::structure::results(ui, p, m);
+            egui::CollapsingHeader::new(t("mr_struct.title"))
+                .id_salt("vtol_struct_arm_out")
+                .default_open(true)
+                .show(ui, |ui| super::mr_structure::results(ui, p, m));
+        }
         Screen::Summary => super::summary::results(ui, p, m, teach_why),
         Screen::MrFrame => super::multirotor::frame_results(ui, p, m),
         Screen::MrPropulsion => super::multirotor::motors_results(ui, p, m),
@@ -714,7 +769,9 @@ pub fn right_panel(
 ) {
     match simple_active(p, simple_step) {
         Some(step) => {
-            super::simple_steps::results(ui, p, m, lib, step);
+            for s in simple_steps_for(screen, step, p.drone_type) {
+                super::simple_steps::results(ui, p, m, lib, s);
+            }
             if simple_aware(step) {
                 results(ui, screen, p, m, lib, teach_why);
             } else {
@@ -730,7 +787,7 @@ pub fn right_panel(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -749,15 +806,138 @@ mod tests {
             screen_for_step(StepId::Weight, DroneType::Multirotor),
             Screen::MrMass
         );
-        // Uzman eşlemesi eski çalışma alanıyla aynı.
         assert_eq!(
             screen_for_tab(Tab::Weight, DroneType::Multirotor),
-            Screen::Weight
+            Screen::MrMass
         );
         assert_eq!(
             screen_for_tab(Tab::Structure, DroneType::Multirotor),
             Screen::MrStructure
         );
         assert_eq!(center_slot(Screen::Summary), Some(CenterSlot::Outputs));
+    }
+
+    /// Does `screen` show the inputs of `step` (for that drone type)?
+    pub(crate) fn screen_covers_step(screen: Screen, step: StepId, dt: DroneType) -> bool {
+        let own = screen_for_step(step, dt);
+        screen == own
+            || (screen == Screen::MultirotorAll
+                && matches!(
+                    step,
+                    StepId::MrFrame | StepId::MrPropulsion | StepId::MrBatteryLoiter
+                ))
+            || (screen == Screen::VtolStructure
+                && matches!(step, StepId::Structure | StepId::MrStructure))
+    }
+
+    const FIXED_WING_ONLY: [Screen; 9] = [
+        Screen::Weight,
+        Screen::Geometry,
+        Screen::Aero,
+        Screen::DesignPoint,
+        Screen::Endurance,
+        Screen::Propulsion,
+        Screen::Stability,
+        Screen::Structure,
+        Screen::VtolStructure,
+    ];
+    const MULTIROTOR_ONLY: [Screen; 8] = [
+        Screen::MrMass,
+        Screen::MrFrame,
+        Screen::MrPropulsion,
+        Screen::MrBattery,
+        Screen::MrCg,
+        Screen::MrStructure,
+        Screen::MultirotorAll,
+        Screen::VtolStructure,
+    ];
+
+    /// For every drone type, level and visible tab, the screen that opens belongs to that drone
+    /// type: no fixed-wing screen on a multirotor, no multirotor screen on a fixed wing, and a
+    /// tab with a design step opens that step's screen.
+    #[test]
+    fn every_visible_tab_opens_the_screen_of_its_drone_type() {
+        use crate::project::UiLevel;
+        for dt in DroneType::ALL {
+            let steps = super::super::wizard::steps_for(dt);
+            for level in UiLevel::ALL {
+                let mut p = Project::default();
+                p.set_drone_type(dt);
+                p.set_ui_level(level);
+                for tab in Tab::tabs_for_level(dt, level) {
+                    let screen = current_screen(&p, tab);
+                    if dt == DroneType::Multirotor {
+                        assert!(
+                            !FIXED_WING_ONLY.contains(&screen),
+                            "{dt:?} {level:?} {tab:?} opens fixed-wing screen {screen:?}"
+                        );
+                    } else if dt != DroneType::VtolQuadplane {
+                        assert!(
+                            !MULTIROTOR_ONLY.contains(&screen),
+                            "{dt:?} {level:?} {tab:?} opens multirotor screen {screen:?}"
+                        );
+                    }
+                    if let Some(step) = crate::ui::shell::nav::primary_step_for_tab(tab, dt) {
+                        assert!(steps.contains(&step), "{dt:?} {tab:?} -> {step:?}");
+                        assert!(
+                            screen_covers_step(screen, step, dt),
+                            "{dt:?} {level:?} {tab:?}: {screen:?} does not show {step:?}"
+                        );
+                    }
+                    if let Some(step) = super::super::simple_steps::step_for_tab(tab, dt) {
+                        for s in simple_steps_for(screen, step, dt) {
+                            assert!(steps.contains(&s), "{dt:?} {tab:?}: simple step {s:?}");
+                            assert!(
+                                screen_covers_step(screen, s, dt),
+                                "{dt:?} {tab:?}: {screen:?} does not show simple step {s:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            screen_for_tab(Tab::Stability, DroneType::Multirotor),
+            Screen::MrCg
+        );
+    }
+
+    /// Every design step of every drone type is reachable from some tab (at Expert level).
+    #[test]
+    fn every_design_step_is_shown_by_some_tab() {
+        for dt in DroneType::ALL {
+            let tabs = Tab::tabs_for(dt);
+            for step in super::super::wizard::steps_for(dt) {
+                if step == StepId::Outputs {
+                    continue;
+                }
+                assert!(
+                    tabs.iter()
+                        .any(|t| screen_covers_step(screen_for_tab(*t, dt), step, dt)),
+                    "{dt:?} {step:?} has no tab"
+                );
+            }
+        }
+    }
+
+    /// In Simple mode the multirotor tab asks the frame, propulsion and battery questions.
+    #[test]
+    fn simple_multirotor_tab_asks_its_step_questions() {
+        let dt = DroneType::Multirotor;
+        let step = super::super::simple_steps::step_for_tab(Tab::Multirotor, dt)
+            .expect("multirotor tab has a simple step");
+        assert_eq!(
+            simple_steps_for(screen_for_tab(Tab::Multirotor, dt), step, dt),
+            vec![
+                StepId::MrFrame,
+                StepId::MrPropulsion,
+                StepId::MrBatteryLoiter
+            ]
+        );
+        let vtol = DroneType::VtolQuadplane;
+        assert_eq!(
+            simple_steps_for(screen_for_tab(Tab::Multirotor, vtol), step, vtol),
+            vec![StepId::MrFrame]
+        );
     }
 }

@@ -59,9 +59,9 @@ impl Library {
             updated: manifest.updated,
             cell_count: cells.len(),
             pack_count: packs.len(),
-            motor_count: 0,
-            prop_count: 0,
-            esc_count: 0,
+            motor_count: crate::db::load_embedded_motors().len(),
+            prop_count: crate::db::load_embedded_props().len(),
+            esc_count: crate::db::load_embedded_escs().len(),
         };
         Library {
             materials: weight::load_materials(),
@@ -497,6 +497,9 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
             }
             prop.p_elec_cr = ((prop.p_elec_cr + p_off) * fw_power_scale).max(0.0);
             prop.p_elec_static = ((prop.p_elec_static + p_off) * fw_power_scale).max(0.0);
+            // Tepe akım, C oranı, motor önerisi ve denetimler kalibre güçlerden türer.
+            let p_design = ((prop_in.p_elec_design + p_off) * fw_power_scale).max(0.0);
+            propulsion::apply_peak(&mut prop, &prop_in, p_design);
         }
     }
 
@@ -1447,6 +1450,16 @@ fn build_warnings(p: &Project, m: &mut Model) -> Vec<Warn> {
 #[cfg(test)]
 mod model_tests {
     use super::*;
+
+    /// The embedded library reports the same component counts as the database loader.
+    #[test]
+    fn embedded_library_counts_every_component_file() {
+        let info = Library::embedded().db_info;
+        assert_eq!(info.motor_count, crate::db::load_embedded_motors().len());
+        assert_eq!(info.prop_count, crate::db::load_embedded_props().len());
+        assert_eq!(info.esc_count, crate::db::load_embedded_escs().len());
+        assert!(info.prop_count > 0);
+    }
     #[test]
     fn default_design_is_consistent() {
         let m = evaluate(&Project::default(), &Library::embedded());
