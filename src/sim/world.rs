@@ -9,6 +9,7 @@ use super::math::{Inertia, Quat, V3};
 use super::terrain::EnvironmentKind;
 use super::vehicle::{ContactKind, TakeoffMode, VehicleParams};
 use crate::calc::atmosphere::{Atmo, G, density_altitude, isa_dt};
+use crate::physics::winding;
 
 /// Fixed physics step [s] (400 Hz).
 pub const DT: f64 = 1.0 / 400.0;
@@ -144,6 +145,8 @@ pub struct Telemetry {
     pub current: f64,
     pub power: f64,
     pub energy_used_wh: f64,
+    /// Hottest motor winding temperature [degC].
+    pub winding_c: f64,
     pub motor_avg: f64,
     pub wind: V3,
     /// Total rotor / propeller thrust [N].
@@ -311,6 +314,11 @@ impl Sim {
         let (sx, sy, sh) = self.env.spawn_position();
         self.spawn = (sx, sy);
         self.takeoff_roll = None;
+        // Motors start cold (at the air temperature of the field).
+        let t_field = isa_dt(self.params.field_elevation, self.isa_dt).t - 273.15;
+        for r in &mut self.params.rotors {
+            r.drive.set_winding_c(t_field);
+        }
         match start {
             StartPosition::Ground => {
                 let lowest = self
@@ -359,12 +367,9 @@ impl Sim {
                 self.status = FlightStatus::Airborne;
                 if has_wing {
                     self.phase = VtolPhase::Cruise;
-                    self.trim_level(self.params.v_cruise);
-                    self.input.throttle = self.trim_throttle;
-                } else {
-                    self.settle_hover();
-                    self.input.throttle = 0.5;
                 }
+                self.settle_air_start();
+                self.input.throttle = if has_wing { self.trim_throttle } else { 0.5 };
             }
         }
         // Force-derived values (load factor, CL, power) for the initial state too, so the
@@ -408,6 +413,62 @@ impl Sim {
             }
         }
         h
+    }
+
+    /// Trim (fixed wing in cruise) or hover settle of an airborne start with the motor
+    /// windings at the steady temperature of that flight condition: the trim depends on the
+    /// winding resistance and the temperature on the trim, so both are iterated twice.
+    fn settle_air_start(&mut self) {
+        for _ in 0..2 {
+            if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
+                self.trim_level(self.params.v_cruise);
+            } else {
+                self.settle_hover();
+            }
+            self.update_windings(f64::INFINITY);
+        }
+        if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
+            self.trim_level(self.params.v_cruise);
+        } else {
+            self.settle_hover();
+        }
+    }
+
+    /// Advances every motor's winding temperature by `dt` seconds towards the steady state of
+    /// its present loss and cooling (first order, [`crate::physics::winding`]); an infinite
+    /// `dt` sets the steady state directly.
+    fn update_windings(&mut self, dt: f64) {
+        let rho = self.rho();
+        let t_amb = self.atmosphere().t - 273.15;
+        let v_air_b = self.air_velocity_body(&self.state);
+        let airspeed = v_air_b.norm();
+        for k in 0..self.params.rotors.len() {
+            let (v_ax, v_ip) = self.rotor_inflow(&self.params.rotors[k], v_air_b);
+            let dr = &self.params.rotors[k].drive;
+            let n = if self.motor_failed[k] {
+                0.0
+            } else {
+                self.motor_n[k] * dr.n_ref
+            };
+            let t_ss = dr.steady_winding_c(v_ax, v_ip, n, rho, airspeed, t_amb);
+            let t = winding::step_temp(dr.temp_c, t_ss, dt, winding::WINDING_TAU_S);
+            self.params.rotors[k].drive.set_winding_c(t);
+        }
+    }
+
+    /// Hottest motor winding [degC] (the air temperature without motors).
+    pub fn max_winding_c(&self) -> f64 {
+        let t = self
+            .params
+            .rotors
+            .iter()
+            .map(|r| r.drive.temp_c)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if t.is_finite() {
+            t
+        } else {
+            self.atmosphere().t - 273.15
+        }
     }
 
     /// Sets the lift rotors to the steady hover speed and throttle (airborne multirotor start).
@@ -480,10 +541,10 @@ impl Sim {
         if self.status == FlightStatus::Airborne && self.t == 0.0 {
             // An airborne start is re-trimmed for the new pack voltage.
             if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
-                self.trim_level(self.params.v_cruise);
+                self.settle_air_start();
                 self.input.throttle = self.trim_throttle;
             } else if self.params.wing.is_none() {
-                self.settle_hover();
+                self.settle_air_start();
             }
         }
         self.update_telemetry();
@@ -811,6 +872,7 @@ impl Sim {
             let a = 1.0 - (-dt / r.tau).exp();
             self.motor_n[k] += (n_ss / n_ref - self.motor_n[k]) * a;
         }
+        self.update_windings(dt);
         let airspeed = self.telemetry.airspeed;
         self.wind.update(dt, airspeed);
 
@@ -1172,6 +1234,7 @@ impl Sim {
         };
         let n = self.motor_n.len().max(1) as f64;
         let soc = self.soc();
+        let winding_max = self.max_winding_c();
         let v = self.battery_voltage();
         let atmo = self.atmosphere();
         let gust = self.wind.gust_active();
@@ -1205,6 +1268,7 @@ impl Sim {
         t.beta = beta;
         t.wind = wind;
         t.energy_used_wh = self.energy_used_wh;
+        t.winding_c = winding_max;
         t.motor_avg = self.motor_n.iter().sum::<f64>() / n;
         t.soc = soc;
         t.voltage = v;

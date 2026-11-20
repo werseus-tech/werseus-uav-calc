@@ -20,6 +20,9 @@ Constants and formulas used by more than one analysis tab live in `src/physics/`
   discharge time. Every battery voltage and flight time (Endurance and Multirotor tabs,
   propulsion curves, mission energy, power-system sag, flight-log capacity estimate and the
   simulator) comes from it. See "Battery model" below.
+- `winding`: motor winding temperature — copper resistance `R(T) = R20 (1 + 0.00393 (T − 20))`
+  and a one-node thermal model (steady state for the propulsion curves, first-order lag with
+  a 120 s time constant in the simulator).
 
 `tests/no_duplicate_physics.rs` scans `src/` and fails if a gravity or sea-level density
 literal, the AWG diameter formula, the copper resistivity literal or the thrust-to-RPM formula
@@ -85,6 +88,17 @@ open-circuit voltage is the same curve, and `src/sim/calc_check.rs` measures the
 by flying the same condition at four states of charge over the discharge and integrating
 `Q dSoC / I` from the simulated current. The sim and calculation flight times now agree within
 0.5 % on the examples (tolerance tightened from 10 % to 3 %).
+
+## Motor winding temperature
+
+The propulsion curves already solved the steady winding temperature (loss × thermal
+resistance, cooled by airspeed plus propeller wash). The simulator used a fixed 60 °C. It now
+carries a temperature per motor that approaches the steady state of the present loss with a
+first-order lag, `τ = 120 s`; the winding resistance follows copper's 0.00393 / K. Motors start
+at the air temperature on the ground and at the steady cruise / hover temperature in the air.
+**The time constant is an assumption** (hobby motor makers publish none; industrial brushless
+motors of similar size list winding constants of tens of seconds and whole-motor constants of
+several minutes).
 
 ## What is verified by automated tests
 

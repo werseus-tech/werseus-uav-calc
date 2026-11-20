@@ -6,6 +6,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 ## [Unreleased]
 
 ### Added
+- Simülatörde motor sargı sıcaklığı: her motorun sargısı yüke göre birinci dereceden gecikmeyle ısınır (zaman sabiti 120 s, varsayım), direnç bakırın 0,00393/K katsayısıyla değişir. Simülatör telemetrisine en sıcak sargı sıcaklığı eklendi.
 - Güç sistemi sekmesinde kullanılabilir şarjın sonundaki (1 − DoD) motor gerilimi satırı.
 
 ### Changed
