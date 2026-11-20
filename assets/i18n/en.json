@@ -492,6 +492,7 @@
   "end_point_range": "At best range speed (V_range = {:.1} m/s)",
   "example_fixed_wing_label": "2 kg 1600 mm Fixed-Wing (Reference Design)",
   "example_flying_wing_label": "1200 mm Flying Wing (Long Range)",
+  "example_hexa_550_label": "550 mm X-Hexa (10 inch prop)",
   "example_quad_250_label": "250 mm X-Quad (5 inch prop)",
   "example_quad_275_label": "275 mm X-Quad (6 inch prop)",
   "example_vtol_label": "VTOL Quadplane Hybrid (2.5 kg)",

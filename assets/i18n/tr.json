@@ -492,6 +492,7 @@
   "end_point_range": "En İyi Menzil Hızında (V_range = {:.1} m/s)",
   "example_fixed_wing_label": "2 kg 1600 mm Sabit Kanat (Referans Tasarım)",
   "example_flying_wing_label": "1200 mm Uçan Kanat (Flying Wing)",
+  "example_hexa_550_label": "550 mm X-Hexa (10 inç pervane)",
   "example_quad_250_label": "250 mm X-Quad (5 inç pervane)",
   "example_quad_275_label": "275 mm X-Quad (6 inç pervane)",
   "example_vtol_label": "VTOL Quadplane Hibrit (2.5 kg)",
