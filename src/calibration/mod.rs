@@ -393,18 +393,24 @@ pub fn current_date_utc() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let days = (secs / 86_400) as i64;
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+/// Converts days since 1970-01-01 into a proleptic Gregorian `(year, month, day)`.
+/// Pure integer arithmetic (H. Hinnant's `civil_from_days`), valid for negative days too.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1024 + doe / 1461 - doe / 142_401) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02}", y, m, d)
+    (y, m as u32, d as u32)
 }
 
 #[cfg(test)]
@@ -650,7 +656,60 @@ mod tests {
     }
 
     #[test]
-    fn date_string_looks_valid() {
+    fn civil_from_days_matches_known_dates() {
+        let cases: [(i64, (i64, u32, u32)); 12] = [
+            (0, (1970, 1, 1)),
+            (-1, (1969, 12, 31)),
+            (11_016, (2000, 2, 29)),
+            (19_782, (2024, 2, 29)),
+            (20_777, (2026, 11, 20)),
+            (20_875, (2027, 2, 26)),
+            (20_876, (2027, 2, 27)),
+            (20_877, (2027, 2, 28)),
+            (20_878, (2027, 3, 1)),
+            (47_540, (2100, 2, 28)),
+            (47_541, (2100, 3, 1)),
+            (-719_468, (0, 3, 1)),
+        ];
+        for (days, ymd) in cases {
+            assert_eq!(civil_from_days(days), ymd, "days = {days}");
+        }
+    }
+
+    #[test]
+    fn civil_from_days_agrees_with_day_by_day_calendar() {
+        fn is_leap(y: i64) -> bool {
+            (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+        }
+        fn month_len(y: i64, m: u32) -> u32 {
+            match m {
+                2 if is_leap(y) => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            }
+        }
+        // Walk every day from 1900-01-01 to 2500-12-31 and compare.
+        let mut ymd = (1900_i64, 1_u32, 1_u32);
+        let start = -25_567_i64; // 1900-01-01
+        let mut days = start;
+        while ymd.0 <= 2500 {
+            assert_eq!(civil_from_days(days), ymd, "days = {days}");
+            days += 1;
+            ymd.2 += 1;
+            if ymd.2 > month_len(ymd.0, ymd.1) {
+                ymd.2 = 1;
+                ymd.1 += 1;
+                if ymd.1 > 12 {
+                    ymd.1 = 1;
+                    ymd.0 += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn current_date_string_has_iso_shape() {
         let d = current_date_utc();
         assert_eq!(d.len(), 10);
         assert_eq!(&d[4..5], "-");
