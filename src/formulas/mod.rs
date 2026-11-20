@@ -2,6 +2,7 @@
 //! Central formula registry and detail-level definitions.
 
 pub mod level;
+pub mod markup;
 pub mod registry;
 
 pub use level::{DetailLevel, detail_level_from_settings};
@@ -101,7 +102,7 @@ mod tests {
             p.set_drone_type(dt);
             let m = evaluate(&p, &lib);
             for f in all() {
-                let out = (f.substitute)(&p, &m);
+                let out = f.substitute(&p, &m);
                 assert!(!out.trim().is_empty(), "{} ({dt:?}) empty sub", f.id);
                 assert!(
                     !out.contains("NaN") && !out.contains("inf") && !out.contains("Inf"),
@@ -125,6 +126,29 @@ mod tests {
                         f.id,
                         unit
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_formula_markup_and_substitution_markup_parses() {
+        let lib = Library::embedded();
+        for f in all() {
+            let nodes = markup::parse(f.tex).unwrap_or_else(|e| panic!("{}: {e}", f.id));
+            assert!(!nodes.is_empty(), "{}: empty markup", f.id);
+            assert!(!markup::to_plain(&nodes).is_empty());
+        }
+        for dt in [DroneType::FixedWingConventional, DroneType::Multirotor] {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            let m = evaluate(&p, &lib);
+            for lang in [Lang::Tr, Lang::En] {
+                for f in all() {
+                    let sub = crate::i18n::with_lang(lang, || (f.substitute_markup)(&p, &m));
+                    markup::parse(&sub).unwrap_or_else(|e| panic!("{} ({dt:?}): {e}: {sub}", f.id));
+                    markup::derivation(f.tex, &sub)
+                        .unwrap_or_else(|e| panic!("{} ({dt:?}): {e}", f.id));
                 }
             }
         }
@@ -165,13 +189,13 @@ mod tests {
         p.set_drone_type(DroneType::FixedWingConventional);
         let m = evaluate(&p, &lib);
         let f28 = get("f28").unwrap();
-        let tr = crate::i18n::with_lang(Lang::Tr, || (f28.substitute)(&p, &m));
-        let en = crate::i18n::with_lang(Lang::En, || (f28.substitute)(&p, &m));
+        let tr = crate::i18n::with_lang(Lang::Tr, || f28.substitute(&p, &m));
+        let en = crate::i18n::with_lang(Lang::En, || f28.substitute(&p, &m));
         assert!(tr.contains(" sa ") && tr.contains(" dk)"), "{tr}");
         assert!(en.contains(" h ") && en.contains(" min)"), "{en}");
         let f37 = get("f37").unwrap();
-        let tr = crate::i18n::with_lang(Lang::Tr, || (f37.substitute)(&p, &m));
-        let en = crate::i18n::with_lang(Lang::En, || (f37.substitute)(&p, &m));
+        let tr = crate::i18n::with_lang(Lang::Tr, || f37.substitute(&p, &m));
+        let en = crate::i18n::with_lang(Lang::En, || f37.substitute(&p, &m));
         assert!(tr.contains("= %") && !tr.contains("%)"), "{tr}");
         assert!(en.contains("%)") && !en.contains("= %"), "{en}");
     }

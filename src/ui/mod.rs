@@ -19,6 +19,7 @@ pub mod geometry;
 pub mod help;
 pub mod library;
 pub mod massprops;
+pub mod math;
 pub mod mission;
 pub mod missionenergy;
 pub mod mr_structure;
