@@ -417,6 +417,15 @@ pub struct SurfaceGeom {
     pub sweep_le_deg: f64,
 }
 
+/// Taşıyıcı yüzeyin belirli bir açıklık istasyonundaki kesit yerleşimi.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionPlacement {
+    pub chord: f64,
+    pub base_x: f64,
+    pub base_y: f64,
+    pub yaw_rad: f64,
+}
+
 /// Kiriş (boru) ekseni: yüzey yerel çerçevesinde başlangıç, yön ve boy (mm).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparAxis {
@@ -510,6 +519,27 @@ impl SurfaceGeom {
         })
     }
 
+    /// `z` açıklık istasyonunda dihedral ve dörtte bir kord etrafındaki burulma ile kesit
+    /// yerleşimi. Ara kesitler kök ve uç kesitlerinin doğrusal karışımıdır.
+    pub fn section_at(&self, z: f64, dihedral_deg: f64, twist_deg: f64) -> SectionPlacement {
+        let s = z.abs();
+        let sf = s / self.span.max(1e-9);
+        let a = (1.0 - sf) * self.c_root;
+        let b = sf * self.c_tip;
+        let th = twist_deg.to_radians();
+        let (st, ct) = th.sin_cos();
+        let chord = (a * a + b * b + 2.0 * a * b * ct).max(0.0).sqrt();
+        let base_x = s * self.sweep_le_deg.to_radians().tan() + sf * 0.25 * self.c_tip * (1.0 - ct);
+        let base_y = s * dihedral_deg.to_radians().tan() + sf * 0.25 * self.c_tip * st;
+        let yaw_rad = -(b * st).atan2(a + b * ct);
+        SectionPlacement {
+            chord,
+            base_x,
+            base_y,
+            yaw_rad,
+        }
+    }
+
     /// Kalınlık ortası çizgisinin `frac` kord konumunda, `z` açıklığındaki üst/alt yüzeyi
     /// (yerel Y) [mm].
     pub fn yu_at(&self, z: f64, frac: f64) -> f64 {
@@ -517,6 +547,131 @@ impl SurfaceGeom {
     }
     pub fn yl_at(&self, z: f64, frac: f64) -> f64 {
         self.profile.yl(frac) * self.chord_at(z)
+    }
+}
+
+/// Dairesel cıvata düzeni: `diameter_mm` çapında daire üzerinde `start_angle_deg` açısından
+/// başlayarak eşit aralıklı `count` adet `[x, y]` konumu.
+pub fn bolt_circle_offsets(diameter_mm: f64, count: usize, start_angle_deg: f64) -> Vec<[f64; 2]> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let r = diameter_mm * 0.5;
+    (0..count)
+        .map(|i| {
+            let ang = (start_angle_deg + (i as f64) * 360.0 / (count as f64)).to_radians();
+            let (s, c) = ang.sin_cos();
+            [r * c, r * s]
+        })
+        .collect()
+}
+
+/// Kare cıvata düzeni: kenar aralığı `spacing_mm` olan 4 köşe `[[-h,-h],[-h,h],[h,-h],[h,h]]`.
+pub fn square_pattern_offsets(spacing_mm: f64) -> [[f64; 2]; 4] {
+    let h = spacing_mm * 0.5;
+    [[-h, -h], [-h, h], [h, -h], [h, h]]
+}
+
+/// Dikdörtgen hafifletme / kablo yuvası (2B, alt-sol köşe `(x0, y0)` ve boyutlar).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct RectSlot2d {
+    pub x0: f64,
+    pub y0: f64,
+    pub length: f64,
+    pub width: f64,
+}
+
+/// Multirotor kolundaki delik ve yuva düzeni (kol yerel X-Y düzleminde).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArmHoleLayout {
+    pub motor_center_x: f64,
+    pub motor_bolts: Vec<[f64; 2]>,
+    pub chassis_bolts: Vec<[f64; 2]>,
+    pub lightening_slot: Option<RectSlot2d>,
+}
+
+/// Multirotor merkez plakasındaki delik düzeni (plaka yerel X-Y düzleminde).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlateHoleLayout {
+    pub fc_bolts: Vec<[f64; 2]>,
+    pub arm_bolts: Vec<[f64; 2]>,
+}
+
+/// Motor yuvası plakasındaki delik düzeni (plaka yerel X-Y düzleminde).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotorMountHoleLayout {
+    pub motor_bolts: Vec<[f64; 2]>,
+    pub firewall_bolts: Vec<[f64; 2]>,
+}
+
+/// Multirotor kolundaki motor cıvataları, şasi bağlantı delikleri ve hafifletme yuvasını hesaplar.
+pub fn compute_arm_hole_layout(
+    arm_length_mm: f64,
+    width_mm: f64,
+    motor_mount_pattern_mm: f64,
+    motor_bolt_dia_mm: f64,
+    chassis_hole_x0_mm: f64,
+    chassis_bolt_spacing_mm: f64,
+    chassis_bolt_dia_mm: f64,
+) -> ArmHoleLayout {
+    let motor_center_x = arm_length_mm - width_mm / 2.0;
+    let motor_bolts = bolt_circle_offsets(motor_mount_pattern_mm, 4, 45.0)
+        .into_iter()
+        .map(|[dx, dy]| [motor_center_x + dx, dy])
+        .collect();
+    let mut chassis_bolts = vec![[chassis_hole_x0_mm, 0.0]];
+    if chassis_bolt_spacing_mm > 1e-6 {
+        chassis_bolts.push([chassis_hole_x0_mm + chassis_bolt_spacing_mm, 0.0]);
+    }
+    let x_ch = chassis_hole_x0_mm + chassis_bolt_spacing_mm;
+    let span = (motor_center_x - motor_mount_pattern_mm / 2.0) - x_ch;
+    let min_span = 12.0_f64
+        .max(4.0 * chassis_bolt_dia_mm)
+        .max(4.0 * motor_bolt_dia_mm);
+    let lightening_slot = (span > min_span).then(|| RectSlot2d {
+        x0: x_ch + 0.2 * span,
+        y0: -0.2 * width_mm,
+        length: 0.65 * span,
+        width: 0.4 * width_mm,
+    });
+    ArmHoleLayout {
+        motor_center_x,
+        motor_bolts,
+        chassis_bolts,
+        lightening_slot,
+    }
+}
+
+/// Merkez plakadaki uçuş kontrolcü ve kol bağlantı deliklerinin konumlarını hesaplar.
+pub fn compute_plate_hole_layout(
+    fc_mount_pattern_mm: f64,
+    angles_deg: &[f64],
+    arm_hole_r_mm: [f64; 2],
+) -> PlateHoleLayout {
+    let fc_bolts = square_pattern_offsets(fc_mount_pattern_mm).to_vec();
+    let has_second = (arm_hole_r_mm[1] - arm_hole_r_mm[0]).abs() > 1e-6;
+    let mut arm_bolts = Vec::with_capacity(angles_deg.len() * if has_second { 2 } else { 1 });
+    for &ang_deg in angles_deg {
+        let (sin_a, cos_a) = ang_deg.to_radians().sin_cos();
+        arm_bolts.push([arm_hole_r_mm[0] * cos_a, arm_hole_r_mm[0] * sin_a]);
+        if has_second {
+            arm_bolts.push([arm_hole_r_mm[1] * cos_a, arm_hole_r_mm[1] * sin_a]);
+        }
+    }
+    PlateHoleLayout {
+        fc_bolts,
+        arm_bolts,
+    }
+}
+
+/// Motor yuvasındaki motor ve firewall cıvata konumlarını hesaplar.
+pub fn compute_motor_mount_hole_layout(
+    motor_bolt_pattern_mm: f64,
+    firewall_bolt_spacing_mm: f64,
+) -> MotorMountHoleLayout {
+    MotorMountHoleLayout {
+        motor_bolts: bolt_circle_offsets(motor_bolt_pattern_mm, 4, 0.0),
+        firewall_bolts: square_pattern_offsets(firewall_bolt_spacing_mm).to_vec(),
     }
 }
 
@@ -756,5 +911,121 @@ mod tests {
         near(inner[inner.len() - 1][0], 899.5);
         // Silindirik bölümde iç yarıçap tam wall kadar küçük.
         near(interp(&inner, 400.0), 54.5);
+    }
+
+    #[test]
+    fn surface_section_at_flat_dihedral_and_twist() {
+        let pts = crate::cad::airfoil::generate_naca4_points("2412", 40, true).unwrap();
+        let s = SurfaceGeom {
+            profile: Profile::new(&pts).unwrap(),
+            c_root: 240.0,
+            c_tip: 160.0,
+            span: 800.0,
+            sweep_le_deg: 15.0,
+        };
+        // Düz yüzey (dihedral = 0, burulma = 0)
+        for z in [0.0, 240.0, 800.0, -240.0] {
+            let p = s.section_at(z, 0.0, 0.0);
+            near(p.chord, s.chord_at(z));
+            near(p.base_x, s.le_x_at(z));
+            near(p.base_y, 0.0);
+            near(p.yaw_rad, 0.0);
+        }
+        // Yalnızca dihedral: base_y = |z| * tan(dihedral)
+        for z in [0.0, 400.0, 800.0] {
+            let p = s.section_at(z, 5.0, 0.0);
+            near(p.chord, s.chord_at(z));
+            near(p.base_x, s.le_x_at(z));
+            near(p.base_y, z.abs() * 5.0_f64.to_radians().tan());
+            near(p.yaw_rad, 0.0);
+        }
+        // Dörtte bir kord etrafında burulma + dihedral: ara istasyonda çeyrek kord doğrusu korunur
+        let (dh, tw) = (3.5, -4.0);
+        let tip = s.section_at(s.span, dh, tw);
+        near(tip.chord, s.c_tip);
+        near(tip.yaw_rad, -tw.to_radians());
+        for z in [0.0, 200.0, 400.0, 800.0] {
+            let sf = z / s.span;
+            let sec = s.section_at(z, dh, tw);
+            let qx = sec.base_x + 0.25 * sec.chord * sec.yaw_rad.cos();
+            let qy = sec.base_y + 0.25 * sec.chord * sec.yaw_rad.sin();
+            let qx_line = (1.0 - sf) * 0.25 * s.c_root + sf * (s.le_x_at(s.span) + 0.25 * s.c_tip);
+            let qy_line = z * dh.to_radians().tan();
+            near(qx, qx_line);
+            near(qy, qy_line);
+        }
+    }
+
+    #[test]
+    fn arm_hole_layout_patterns_clearances_and_short_arm() {
+        for (pattern, width) in [(16.0, 24.0), (19.0, 24.0), (25.0, 32.0)] {
+            let l = compute_arm_hole_layout(160.0, width, pattern, 3.0, 7.5, 15.0, 3.0);
+            near(l.motor_center_x, 160.0 - width / 2.0);
+            assert_eq!(l.motor_bolts.len(), 4);
+            for &[x, y] in &l.motor_bolts {
+                let r = (x - l.motor_center_x).hypot(y);
+                near(r, pattern / 2.0);
+                assert!(
+                    r + 1.5 < width / 2.0,
+                    "pattern={pattern}: bolt radius {r} exceeds pad radius {}",
+                    width / 2.0
+                );
+            }
+            assert_eq!(l.chassis_bolts, vec![[7.5, 0.0], [22.5, 0.0]]);
+            let slot = l.lightening_slot.expect("normal arm has slot");
+            let max_ch_edge = l
+                .chassis_bolts
+                .iter()
+                .map(|p| p[0] + 1.5)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let min_motor_edge = l
+                .motor_bolts
+                .iter()
+                .map(|p| p[0] - 1.5)
+                .fold(f64::INFINITY, f64::min);
+            assert!(slot.x0 > max_ch_edge, "slot overlaps chassis bolts");
+            assert!(
+                slot.x0 + slot.length < min_motor_edge,
+                "slot overlaps motor bolts"
+            );
+            assert!(slot.y0 > -width / 2.0 && slot.y0 + slot.width < width / 2.0);
+        }
+
+        // Çok kısa kol: yuva yok
+        let short = compute_arm_hole_layout(45.0, 24.0, 16.0, 3.0, 7.5, 15.0, 3.0);
+        assert!(short.lightening_slot.is_none());
+
+        // Sıfır aralık: tek şasi deliği
+        let one_bolt = compute_arm_hole_layout(120.0, 24.0, 16.0, 3.0, 7.5, 0.0, 3.0);
+        assert_eq!(one_bolt.chassis_bolts, vec![[7.5, 0.0]]);
+    }
+
+    #[test]
+    fn plate_and_motor_mount_hole_layouts() {
+        let angles = [45.0, 135.0, 225.0, 315.0];
+        let p2 = compute_plate_hole_layout(30.5, &angles, [21.5, 31.0]);
+        assert_eq!(p2.fc_bolts.len(), 4);
+        assert_eq!(p2.arm_bolts.len(), 8);
+        assert_eq!(
+            p2.fc_bolts,
+            vec![
+                [-15.25, -15.25],
+                [-15.25, 15.25],
+                [15.25, -15.25],
+                [15.25, 15.25],
+            ]
+        );
+        let p1 = compute_plate_hole_layout(20.0, &angles, [21.5, 21.5]);
+        assert_eq!(p1.arm_bolts.len(), 4);
+
+        let mm = compute_motor_mount_hole_layout(19.0, 40.0);
+        assert_eq!(mm.motor_bolts.len(), 4);
+        for &[x, y] in &mm.motor_bolts {
+            near(x.hypot(y), 9.5);
+        }
+        assert_eq!(
+            mm.firewall_bolts,
+            vec![[-20.0, -20.0], [-20.0, 20.0], [20.0, -20.0], [20.0, 20.0]]
+        );
     }
 }

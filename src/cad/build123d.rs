@@ -11,7 +11,7 @@
 //! is interpolated into code.
 
 use super::build123d_py::PY_LIB;
-use super::freecad::{PlugSpec, mr_arm_angles, py_str_literal, sanitize_ident};
+use super::freecad::{PlugSpec, py_str_literal, sanitize_ident};
 use super::geom::{SurfaceGeom, dot, sub};
 use super::layout::Layout;
 use super::outputs::{
@@ -278,28 +278,9 @@ pub fn detect_python_async(
 /// dihedral and twists about the quarter chord, intermediate sections are the linear blend
 /// of root and tip (chord |a + b e^(-i twist)|).
 pub fn section_place(g: &SurfaceGeom, z: f64, attitude: Option<(f64, f64)>) -> [f64; 4] {
-    let tan_sw = g.sweep_le_deg.to_radians().tan();
-    match attitude {
-        None => [
-            g.c_root + (g.c_tip - g.c_root) * z / g.span.max(1e-9),
-            z * tan_sw,
-            0.0,
-            0.0,
-        ],
-        Some((dihedral, twist)) => {
-            let sf = z / g.span.max(1e-9);
-            let a = (1.0 - sf) * g.c_root;
-            let b = sf * g.c_tip;
-            let th = twist.to_radians();
-            let chord = (a * a + b * b + 2.0 * a * b * th.cos()).max(0.0).sqrt();
-            [
-                chord,
-                z * tan_sw + sf * 0.25 * g.c_tip * (1.0 - th.cos()),
-                z * dihedral.to_radians().tan() + sf * 0.25 * g.c_tip * th.sin(),
-                -(b * th.sin()).atan2(a + b * th.cos()),
-            ]
-        }
-    }
+    let (dh, tw) = attitude.unwrap_or((0.0, 0.0));
+    let s = g.section_at(z, dh, tw);
+    [s.chord, s.base_x, s.base_y, s.yaw_rad]
 }
 
 /// Local plane `{o, x, z}` for a DXF section.
@@ -441,15 +422,16 @@ fn mid_plane(t: f64) -> Vec<Value> {
 }
 
 fn motor_mount_spec(m: &super::freecad::MotorMountCadParams) -> Value {
+    let hl = m.hole_layout();
     json!({
         "kind": "motor_mount",
         "size": m.plate_size_mm,
         "t": m.thickness_mm,
-        "pattern": m.motor_bolt_pattern_mm,
         "bolt": m.motor_bolt_dia_mm,
         "shaft": m.shaft_hole_dia_mm,
-        "fw_spacing": m.firewall_bolt_spacing_mm,
         "fw_bolt": m.firewall_bolt_dia_mm,
+        "motor_bolts": hl.motor_bolts,
+        "fw_bolts": hl.firewall_bolts,
         "dxf": mid_plane(m.thickness_mm),
     })
 }
@@ -528,31 +510,33 @@ pub fn part_spec(id: PartId, p: &Project, lay: &Layout) -> Value {
         }
         PartId::MrArm => {
             let a = &lay.mr_arm;
+            let hl = a.hole_layout();
             json!({
                 "kind": "arm",
                 "length": a.arm_length_mm,
                 "width": a.width_mm,
                 "t": a.thickness_mm,
-                "pattern": a.motor_mount_pattern_mm,
                 "bolt": a.motor_bolt_dia_mm,
                 "shaft": a.motor_shaft_dia_mm,
                 "ch_bolt": a.chassis_bolt_dia_mm,
-                "ch_x0": a.chassis_hole_x0_mm,
-                "ch_spacing": a.chassis_bolt_spacing_mm,
+                "motor_center_x": hl.motor_center_x,
+                "motor_bolts": hl.motor_bolts,
+                "chassis_bolts": hl.chassis_bolts,
+                "slot": hl.lightening_slot,
                 "dxf": mid_plane(a.thickness_mm),
             })
         }
         PartId::MrPlate => {
             let m = &lay.mr_plate;
+            let hl = m.hole_layout();
             json!({
                 "kind": "plate",
                 "r": m.plate_radius_mm,
                 "t": m.thickness_mm,
                 "center": m.center_hole_dia_mm,
-                "fc": m.fc_mount_pattern_mm,
                 "ch_bolt": m.chassis_bolt_dia_mm,
-                "angles": mr_arm_angles(m.layout, m.arm_count),
-                "arm_r": m.arm_hole_r_mm,
+                "fc_bolts": hl.fc_bolts,
+                "arm_bolts": hl.arm_bolts,
                 "dxf": mid_plane(m.thickness_mm),
             })
         }
@@ -1232,7 +1216,15 @@ mod tests {
 
     /// Nulls only where a value is optional; no NaN/inf can hide as null.
     fn assert_no_bad_nulls(v: &Value, key: &str, ctx: &str) {
-        const OPTIONAL: [&str; 6] = ["spar", "saddle", "pad", "inner", "assembly", "mirror_axis"];
+        const OPTIONAL: [&str; 7] = [
+            "spar",
+            "saddle",
+            "pad",
+            "inner",
+            "assembly",
+            "mirror_axis",
+            "slot",
+        ];
         match v {
             Value::Null => assert!(OPTIONAL.contains(&key), "{ctx}: null at {key}"),
             Value::Number(n) => assert!(n.as_f64().is_some_and(f64::is_finite), "{ctx}: {key}"),
@@ -1370,8 +1362,77 @@ mod tests {
         assert!(PY_LIB.contains("sp.get(\"dihedral\", 0.0)"));
         assert!(PY_LIB.contains("sp.get(\"twist\", 0.0)"));
         assert!(PY_LIB.contains("[sp[\"z0\"], 0.0, sp[\"z1\"]] if sp[\"z0\"] < 0.0 < sp[\"z1\"]"));
-        assert!(PY_LIB.contains("sp[\"pattern\"] / (2.0 * math.sqrt(2.0))"));
-        assert!(PY_LIB.contains("span = (xm - sp[\"pattern\"] / 2.0) - x_ch"));
+        assert!(PY_LIB.contains("sp[\"motor_bolts\"]"));
+        assert!(PY_LIB.contains("sp[\"chassis_bolts\"]"));
+        assert!(PY_LIB.contains("sp.get(\"slot\")"));
+        assert!(PY_LIB.contains("sp[\"fc_bolts\"]"));
+        assert!(PY_LIB.contains("sp[\"arm_bolts\"]"));
+        assert!(PY_LIB.contains("sp[\"fw_bolts\"]"));
+        assert!(!PY_LIB.contains("sp[\"pattern\"]"));
+        assert!(!PY_LIB.contains("sp[\"fw_spacing\"]"));
+
+        for file in ["vtol_quadplane.json", "quad_250_x.json", "hexa_550_x.json"] {
+            let proj = crate::project::load_example(file).unwrap();
+            let model = evaluate(&proj, &Library::embedded());
+            let layout = Layout::new(&proj, &model);
+
+            let arm_spec = part_spec(PartId::MrArm, &proj, &layout);
+            let a = &layout.mr_arm;
+            let arm_hl = crate::cad::geom::compute_arm_hole_layout(
+                a.arm_length_mm,
+                a.width_mm,
+                a.motor_mount_pattern_mm,
+                a.motor_bolt_dia_mm,
+                a.chassis_hole_x0_mm,
+                a.chassis_bolt_spacing_mm,
+                a.chassis_bolt_dia_mm,
+            );
+            assert_eq!(
+                arm_spec["motor_center_x"],
+                json!(arm_hl.motor_center_x),
+                "{file}"
+            );
+            assert_eq!(arm_spec["motor_bolts"], json!(arm_hl.motor_bolts), "{file}");
+            assert_eq!(
+                arm_spec["chassis_bolts"],
+                json!(arm_hl.chassis_bolts),
+                "{file}"
+            );
+            assert_eq!(arm_spec["slot"], json!(arm_hl.lightening_slot), "{file}");
+
+            let plate_spec = part_spec(PartId::MrPlate, &proj, &layout);
+            let mp = &layout.mr_plate;
+            let angles = crate::cad::freecad::mr_arm_angles(mp.layout, mp.arm_count);
+            let plate_hl = crate::cad::geom::compute_plate_hole_layout(
+                mp.fc_mount_pattern_mm,
+                &angles,
+                mp.arm_hole_r_mm,
+            );
+            assert_eq!(plate_spec["fc_bolts"], json!(plate_hl.fc_bolts), "{file}");
+            assert_eq!(plate_spec["arm_bolts"], json!(plate_hl.arm_bolts), "{file}");
+
+            for (id, mm) in [
+                (PartId::MotorMount, &layout.motor_mount),
+                (PartId::LiftMotorMount, &layout.lift_mount),
+                (PartId::MrMotorMount, &layout.mr_mount),
+            ] {
+                let mm_spec = part_spec(id, &proj, &layout);
+                let mm_hl = crate::cad::geom::compute_motor_mount_hole_layout(
+                    mm.motor_bolt_pattern_mm,
+                    mm.firewall_bolt_spacing_mm,
+                );
+                assert_eq!(
+                    mm_spec["motor_bolts"],
+                    json!(mm_hl.motor_bolts),
+                    "{file}: {id:?}"
+                );
+                assert_eq!(
+                    mm_spec["fw_bolts"],
+                    json!(mm_hl.firewall_bolts),
+                    "{file}: {id:?}"
+                );
+            }
+        }
         // .brep is written only after all part exports succeed.
         let dxf_pos = PY_LIB.find("write_dxf(shape, spec[\"dxf\"]").unwrap();
         let brep_pos = PY_LIB.find("export_brep(shape,").unwrap();

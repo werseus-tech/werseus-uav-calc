@@ -962,6 +962,48 @@ mod tests {
     }
 
     #[test]
+    fn mr_arm_and_plate_hole_coordinates_match_in_assembly() {
+        for file in ["quad_250_x.json", "hexa_550_x.json"] {
+            let (_, l) = lay(file);
+            let plate_inst = l
+                .instances
+                .iter()
+                .find(|i| i.id == PartId::MrPlate)
+                .unwrap();
+            let plate_holes = l.mr_plate.hole_layout();
+            let plate_global: Vec<[f64; 2]> = plate_holes
+                .arm_bolts
+                .iter()
+                .map(|&[x, y]| {
+                    let g = plate_inst.frame.apply([x, y, 0.0]);
+                    [g[0], g[1]]
+                })
+                .collect();
+            let arm_holes = l.mr_arm.hole_layout();
+            let arm_insts: Vec<_> = l
+                .instances
+                .iter()
+                .filter(|i| i.id == PartId::MrArm)
+                .collect();
+            assert_eq!(
+                arm_insts.len() * arm_holes.chassis_bolts.len(),
+                plate_global.len(),
+                "{file}"
+            );
+            for arm_inst in arm_insts {
+                for &[lx, ly] in &arm_holes.chassis_bolts {
+                    let g = arm_inst.frame.apply([lx, ly, 0.0]);
+                    let min_d = plate_global
+                        .iter()
+                        .map(|&[px, py]| (g[0] - px).hypot(g[1] - py))
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(min_d < 1e-9, "{file} {}: dist={min_d}", arm_inst.label);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn vtol_pusher_prop_clears_tail_booms_and_fuselage_for_all_tail_kinds() {
         let mut p = crate::project::load_example("vtol_quadplane.json").unwrap();
         for kind in TailKind::ALL {

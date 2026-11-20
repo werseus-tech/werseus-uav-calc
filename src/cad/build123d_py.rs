@@ -209,27 +209,25 @@ def build_motor_mount(sp):
     s, t = sp["size"], sp["t"]
     shape = box_min(-s / 2, -s / 2, 0, s, s, t)
     tools = [cyl(sp["shaft"] / 2, t + 2, (0, 0, -1))]
-    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-        tools.append(cyl(sp["bolt"] / 2, t + 4, (dx * sp["pattern"] / 2, dy * sp["pattern"] / 2, -2)))
-    for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
-        tools.append(cyl(sp["fw_bolt"] / 2, t + 4, (dx * sp["fw_spacing"] / 2, dy * sp["fw_spacing"] / 2, -2)))
+    for x, y in sp["motor_bolts"]:
+        tools.append(cyl(sp["bolt"] / 2, t + 4, (x, y, -2)))
+    for x, y in sp["fw_bolts"]:
+        tools.append(cyl(sp["fw_bolt"] / 2, t + 4, (x, y, -2)))
     return cut_all(shape, tools)
 
 
 def build_arm(sp):
     L, w, t = sp["length"], sp["width"], sp["t"]
-    xm = L - w / 2
+    xm = sp.get("motor_center_x", L - w / 2)
     shape = box_min(0, -w / 2, 0, xm, w, t).fuse(cyl(w / 2, t, (xm, 0, 0)))
     tools = [cyl(sp["shaft"] / 2, t + 2, (xm, 0, -1))]
-    d = sp["pattern"] / (2.0 * math.sqrt(2.0))
-    for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
-        tools.append(cyl(sp["bolt"] / 2, t + 2, (xm + dx * d, dy * d, -1)))
-    for i in range(2):
-        tools.append(cyl(sp["ch_bolt"] / 2, t + 2, (sp["ch_x0"] + i * sp["ch_spacing"], 0, -1)))
-    x_ch = sp["ch_x0"] + sp["ch_spacing"]
-    span = (xm - sp["pattern"] / 2.0) - x_ch
-    if span > max(12.0, 4.0 * sp["ch_bolt"], 4.0 * sp["bolt"]):
-        tools.append(box_min(x_ch + 0.2 * span, -0.2 * w, -1, 0.65 * span, 0.4 * w, t + 2))
+    for x, y in sp["motor_bolts"]:
+        tools.append(cyl(sp["bolt"] / 2, t + 2, (x, y, -1)))
+    for x, y in sp["chassis_bolts"]:
+        tools.append(cyl(sp["ch_bolt"] / 2, t + 2, (x, y, -1)))
+    sl = sp.get("slot")
+    if sl:
+        tools.append(box_min(sl["x0"], sl["y0"], -1, sl["length"], sl["width"], t + 2))
     return cut_all(shape, tools)
 
 
@@ -237,12 +235,10 @@ def build_plate(sp):
     t = sp["t"]
     shape = cyl(sp["r"], t, (0, 0, 0))
     tools = [cyl(sp["center"] / 2, t + 4, (0, 0, -2))]
-    for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
-        tools.append(cyl(1.6, t + 4, (dx * sp["fc"] / 2, dy * sp["fc"] / 2, -2)))
-    for a in sp["angles"]:
-        ca, sa = math.cos(math.radians(a)), math.sin(math.radians(a))
-        for r in sp["arm_r"]:
-            tools.append(cyl(sp["ch_bolt"] / 2, t + 4, (r * ca, r * sa, -2)))
+    for x, y in sp["fc_bolts"]:
+        tools.append(cyl(1.6, t + 4, (x, y, -2)))
+    for x, y in sp["arm_bolts"]:
+        tools.append(cyl(sp["ch_bolt"] / 2, t + 4, (x, y, -2)))
     return cut_all(shape, tools)
 
 
@@ -273,7 +269,8 @@ def dxf_cutter(pl, plane, sp):
             w = sp["wall"]
             big = 4.0 * sp["r_max"]
             c = c.cut(box_min(pad["x0"] - w, -big, -big, pad["x1"] - pad["x0"] + 2 * w, 2 * big, big + pad["z"] + w))
-        return c.intersect(Face.make_rect(1e5, 1e5, plane))
+        fs = list(c.intersect(Face.make_rect(1e5, 1e5, plane)).faces())
+        return Compound(fs) if fs else None
     return Face.make_rect(1e5, 1e5, plane)
 
 
@@ -284,8 +281,11 @@ def write_dxf(shape, planes, path, sp=None):
     n = 0
     for pl in planes:
         plane = Plane(origin=vec(pl["o"]), x_dir=vec(pl["x"]), z_dir=vec(pl["z"]))
+        cutter = dxf_cutter(pl, plane, sp)
+        if cutter is None:
+            continue
         try:
-            sec = shape.intersect(dxf_cutter(pl, plane, sp))
+            sec = shape.intersect(cutter)
         except Exception:
             sec = None
         faces = list(sec.faces()) if sec is not None else []

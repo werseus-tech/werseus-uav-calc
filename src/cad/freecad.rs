@@ -2,7 +2,11 @@
 //! FreeCAD 1.1 uyumlu parametrik Python betiği üreticileri.
 //! Tüm fonksiyonlar saf Rust string'i üretir ve bağımsız olarak birim testlerine tabi tutulabilir.
 
-use super::geom::{Frame, FuseProfile, Profile, SparAxis, SurfaceGeom};
+use super::geom::{
+    ArmHoleLayout, Frame, FuseProfile, MotorMountHoleLayout, PlateHoleLayout, Profile, SparAxis,
+    SurfaceGeom, compute_arm_hole_layout, compute_motor_mount_hole_layout,
+    compute_plate_hole_layout,
+};
 use super::structure::{
     FuselageStructure, INNER_SEGMENTS_PER_SIDE, SECTION_SEGMENTS_PER_SIDE, SurfaceStructure,
     TAIL_RIB_PITCH_MM, WING_RIB_PITCH_MM,
@@ -426,6 +430,18 @@ impl MultirotorArmCadParams {
     pub fn from_project(p: &Project, m: &Model) -> Self {
         crate::cad::layout::Layout::new(p, m).mr_arm
     }
+
+    pub fn hole_layout(&self) -> ArmHoleLayout {
+        compute_arm_hole_layout(
+            self.arm_length_mm,
+            self.width_mm,
+            self.motor_mount_pattern_mm,
+            self.motor_bolt_dia_mm,
+            self.chassis_hole_x0_mm,
+            self.chassis_bolt_spacing_mm,
+            self.chassis_bolt_dia_mm,
+        )
+    }
 }
 
 /// Multirotor merkez plaka parametreleri (tüm uzunluklar mm cinsindedir).
@@ -447,6 +463,11 @@ pub struct MultirotorPlateCadParams {
 impl MultirotorPlateCadParams {
     pub fn from_project(p: &Project, m: &Model) -> Self {
         crate::cad::layout::Layout::new(p, m).mr_plate
+    }
+
+    pub fn hole_layout(&self) -> PlateHoleLayout {
+        let angles = mr_arm_angles(self.layout, self.arm_count);
+        compute_plate_hole_layout(self.fc_mount_pattern_mm, &angles, self.arm_hole_r_mm)
     }
 }
 
@@ -509,6 +530,10 @@ impl MotorMountCadParams {
         self.firewall_bolt_spacing_mm * std::f64::consts::FRAC_1_SQRT_2
             + self.firewall_bolt_dia_mm / 2.0
             + 2.0
+    }
+
+    pub fn hole_layout(&self) -> MotorMountHoleLayout {
+        compute_motor_mount_hole_layout(self.motor_bolt_pattern_mm, self.firewall_bolt_spacing_mm)
     }
 }
 
@@ -749,10 +774,19 @@ except Exception as e:
 pub(crate) const PY_SURF_HELPERS: &str = r#"
 def _surf_section(sp, z):
     s = abs(z)
-    c = sp["c_r"] + (sp["c_t"] - sp["c_r"]) * s / sp["span"]
-    x0 = s * math.tan(math.radians(sp["sweep"]))
+    span = max(float(sp["span"]), 1e-9)
+    sf = s / span
+    a = (1.0 - sf) * sp["c_r"]
+    b = sf * sp["c_t"]
+    th = math.radians(sp.get("twist", 0.0))
+    ct, st = math.cos(th), math.sin(th)
+    c = math.sqrt(max(0.0, a * a + b * b + 2.0 * a * b * ct))
+    bx = s * math.tan(math.radians(sp["sweep"])) + sf * 0.25 * sp["c_t"] * (1.0 - ct)
+    by = s * math.tan(math.radians(sp.get("dihedral", 0.0))) + sf * 0.25 * sp["c_t"] * st
+    yaw = -math.atan2(b * st, a + b * ct)
+    cy, sy = math.cos(yaw), math.sin(yaw)
     mtx = FreeCAD.Matrix(*sp["m"])
-    vs = [mtx.multVec(FreeCAD.Vector(x0 + q[0] * c, q[1] * c, z)) for q in sp["pts"]]
+    vs = [mtx.multVec(FreeCAD.Vector(bx + q[0] * c * cy - q[1] * c * sy, by + q[0] * c * sy + q[1] * c * cy, z)) for q in sp["pts"]]
     bs = Part.BSplineCurve()
     bs.interpolate(vs)
     edges = [bs.toShape()]
@@ -761,7 +795,8 @@ def _surf_section(sp, z):
     return Part.Wire(edges)
 
 def surf_plug(sp):
-    return Part.makeLoft([_surf_section(sp, sp["z0"]), _surf_section(sp, sp["z1"])], True, True)
+    zs = [sp["z0"], 0.0, sp["z1"]] if sp["z0"] < 0.0 < sp["z1"] else [sp["z0"], sp["z1"]]
+    return Part.makeLoft([_surf_section(sp, z) for z in zs], True, True)
 "#;
 
 /// PartDesign yardımcıları (FreeCAD Python): tam kısıtlı çizimler. Her köşe/kutup (pole)
@@ -1512,6 +1547,38 @@ pub fn generate_multirotor_arm_script(
         std::slice::from_ref(&clean_name),
         &clean_name,
     );
+    let hole_layout = params.hole_layout();
+    let ch_count = hole_layout.chassis_bolts.len();
+    let (slot_sheet, slot_cut) = match hole_layout.lightening_slot {
+        Some(slot) => (
+            format!(
+                "sheet.set(\"A10\", \"slot_x0\"); sheet.set(\"B10\", \"{:.4} mm\"); sheet.setAlias(\"B10\", \"slot_x0\")\n\
+                 sheet.set(\"A11\", \"slot_len\"); sheet.set(\"B11\", \"{:.4} mm\"); sheet.setAlias(\"B11\", \"slot_len\")\n\
+                 sheet.set(\"A12\", \"slot_w\"); sheet.set(\"B12\", \"{:.4} mm\"); sheet.setAlias(\"B12\", \"slot_w\")\n",
+                slot.x0, slot.length, slot.width
+            ),
+            format!(
+                "# Kablo kanali / hafifletme yuvasi\n\
+                 slot = doc.addObject(\"Part::Box\", \"CableSlot\")\n\
+                 slot.setExpression(\"Length\", \"Params.slot_len\")\n\
+                 slot.setExpression(\"Width\", \"Params.slot_w\")\n\
+                 slot.setExpression(\"Height\", \"Params.arm_thickness + 2 mm\")\n\
+                 slot.setExpression(\"Placement.Base.x\", \"Params.slot_x0\")\n\
+                 slot.setExpression(\"Placement.Base.y\", \"-Params.slot_w / 2\")\n\
+                 slot.Placement.Base.z = -1.0\n\
+                 \n\
+                 main_part = doc.addObject(\"Part::Cut\", \"{clean_name}\")\n\
+                 main_part.Base = prev; main_part.Tool = slot"
+            ),
+        ),
+        None => (
+            String::new(),
+            format!(
+                "main_part = doc.addObject(\"Part::Refine\", \"{clean_name}\")\n\
+                 main_part.Source = prev"
+            ),
+        ),
+    };
 
     format!(
         r#"# -*- coding: utf-8 -*-
@@ -1531,7 +1598,7 @@ sheet.set("A6", "shaft_hole_dia"); sheet.set("B6", "{shaft:.2} mm"); sheet.setAl
 sheet.set("A7", "chassis_bolt_dia"); sheet.set("B7", "{ch_bolt:.2} mm"); sheet.setAlias("B7", "chassis_bolt_dia")
 sheet.set("A8", "chassis_bolt_spacing"); sheet.set("B8", "{ch_spacing:.2} mm"); sheet.setAlias("B8", "chassis_bolt_spacing")
 sheet.set("A9", "chassis_x0"); sheet.set("B9", "{ch_x0:.2} mm"); sheet.setAlias("B9", "chassis_x0")
-
+{slot_sheet}
 # Ana kol govdesi
 box = doc.addObject("Part::Box", "ArmBody")
 box.setExpression("Length", "Params.arm_length - Params.arm_width / 2")
@@ -1558,14 +1625,14 @@ shaft.Placement.Base.z = -1.0
 cut1 = doc.addObject("Part::Cut", "CutShaft")
 cut1.Base = arm_solid; cut1.Tool = shaft
 
-# 4 motor montaj deligi
+# 4 motor montaj deligi (45 derece dairesel duzen: cap / (2 * sqrt(2)))
 holes = []
 for i, (dx, dy) in enumerate([(-1,-1), (-1,1), (1,-1), (1,1)]):
     h = doc.addObject("Part::Cylinder", f"MotorBolt_{{i}}")
     h.setExpression("Radius", "Params.motor_bolt_dia / 2")
     h.setExpression("Height", "Params.arm_thickness + 2 mm")
-    h.setExpression("Placement.Base.x", f"Params.arm_length - Params.arm_width / 2 + {{dx}} * (Params.motor_pattern / 2)")
-    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.motor_pattern / 2)")
+    h.setExpression("Placement.Base.x", f"Params.arm_length - Params.arm_width / 2 + {{dx}} * (Params.motor_pattern * 0.353553390593)")
+    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.motor_pattern * 0.353553390593)")
     h.Placement.Base.z = -1.0
     holes.append(h)
 
@@ -1575,9 +1642,9 @@ for i, h in enumerate(holes):
     c.Base = prev; c.Tool = h
     prev = c
 
-# Sasi baglanti delikleri (2 adet): merkez plakadaki kol deliklerine denk gelir
+# Sasi baglanti delikleri: merkez plakadaki kol deliklerine denk gelir
 ch_holes = []
-for i in range(2):
+for i in range({ch_count}):
     ch = doc.addObject("Part::Cylinder", f"ChassisBolt_{{i}}")
     ch.setExpression("Radius", "Params.chassis_bolt_dia / 2")
     ch.setExpression("Height", "Params.arm_thickness + 2 mm")
@@ -1590,17 +1657,7 @@ for i, ch in enumerate(ch_holes):
     c.Base = prev; c.Tool = ch
     prev = c
 
-# Kablo kanali / hafifletme yuvasi
-slot = doc.addObject("Part::Box", "CableSlot")
-slot.setExpression("Length", "Params.arm_length * 0.45")
-slot.setExpression("Width", "Params.arm_width * 0.40")
-slot.setExpression("Height", "Params.arm_thickness + 2 mm")
-slot.setExpression("Placement.Base.x", "40.0 mm")
-slot.setExpression("Placement.Base.y", "-Params.arm_width * 0.20")
-slot.Placement.Base.z = -1.0
-
-main_part = doc.addObject("Part::Cut", "{part_name}")
-main_part.Base = prev; main_part.Tool = slot
+{slot_cut}
 
 doc.recompute()
 
@@ -1616,6 +1673,9 @@ doc.recompute()
         ch_bolt = params.chassis_bolt_dia_mm,
         ch_spacing = params.chassis_bolt_spacing_mm,
         ch_x0 = params.chassis_hole_x0_mm,
+        slot_sheet = slot_sheet,
+        ch_count = ch_count,
+        slot_cut = slot_cut,
         footer = footer,
     )
 }
@@ -1636,21 +1696,20 @@ pub fn generate_multirotor_plate_script(
         &clean_name,
     );
 
-    // Kolların açısal konumları (montajla aynı liste)
+    // Kolların açısal konumları ve tekil yarıçaplar (`compute_plate_hole_layout` ile aynı)
     let arm_angles = mr_arm_angles(params.layout, params.arm_count);
+    let mut distinct_r = vec![params.arm_hole_r_mm[0]];
+    if (params.arm_hole_r_mm[1] - params.arm_hole_r_mm[0]).abs() > 1e-6 {
+        distinct_r.push(params.arm_hole_r_mm[1]);
+    }
+    let hole_layout = params.hole_layout();
+    debug_assert_eq!(
+        hole_layout.arm_bolts.len(),
+        arm_angles.len() * distinct_r.len()
+    );
 
-    let arm_r = format!(
-        "[{:.3}, {:.3}]",
-        params.arm_hole_r_mm[0], params.arm_hole_r_mm[1]
-    );
-    let angles_py = format!(
-        "[{}]",
-        arm_angles
-            .iter()
-            .map(|a| format!("{:.1}", a))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let arm_r = serde_json::to_string(&distinct_r).unwrap_or_else(|_| "[]".into());
+    let angles_py = serde_json::to_string(&arm_angles).unwrap_or_else(|_| "[]".into());
 
     format!(
         r#"# -*- coding: utf-8 -*-
@@ -1737,6 +1796,9 @@ pub fn generate_motor_mount_script(
     options: &ExportOptions,
 ) -> String {
     let clean_name = sanitize_ident(&params.name);
+    let hole_layout = params.hole_layout();
+    debug_assert_eq!(hole_layout.motor_bolts.len(), 4);
+    debug_assert_eq!(hole_layout.firewall_bolts.len(), 4);
     let footer = common_python_footer(
         &clean_name,
         &options.out_dir,
@@ -1778,9 +1840,9 @@ shaft.setExpression("Radius", "Params.shaft_hole_dia / 2")
 shaft.setExpression("Height", "Params.thickness + 2 mm")
 shaft.Placement.Base.z = -1.0
 
-# Motor montaj delikleri (istavroz deseni: 4 delik)
+# Motor montaj delikleri (istavroz deseni: 4 delik, 0/90/180/270 deg)
 m_holes = []
-for i, (dx, dy) in enumerate([(-1,0), (1,0), (0,-1), (0,1)]):
+for i, (dx, dy) in enumerate([(1,0), (0,1), (-1,0), (0,-1)]):
     h = doc.addObject("Part::Cylinder", f"MotorBolt_{{i}}")
     h.setExpression("Radius", "Params.motor_bolt_dia / 2")
     h.setExpression("Height", "Params.thickness + 4.0 mm")
@@ -2013,6 +2075,29 @@ mod tests {
         assert!(arm_script.contains("ArmBody"));
         assert!(arm_script.contains("MotorPad"));
         assert!(arm_script.contains("16.00 mm"));
+        assert!(arm_script.contains("0.353553390593"));
+        assert!(!arm_script.contains("Params.motor_pattern / 2"));
+        assert!(arm_script.contains("for i in range(2):"));
+        assert!(
+            arm_script.contains("slot_x0")
+                && arm_script.contains("slot_len")
+                && arm_script.contains("slot_w")
+        );
+        assert!(arm_script.contains("CableSlot") && arm_script.contains("Params.slot_x0"));
+
+        let short_arm = MultirotorArmCadParams {
+            arm_length_mm: 38.0,
+            chassis_bolt_spacing_mm: 0.0,
+            ..arm_params.clone()
+        };
+        assert!(short_arm.hole_layout().lightening_slot.is_none());
+        let short_script = generate_multirotor_arm_script(&short_arm, &opts);
+        assert!(short_script.contains("for i in range(1):"));
+        assert!(!short_script.contains("CableSlot"));
+        assert!(
+            short_script.contains("Part::Refine")
+                && short_script.contains("main_part.Source = prev")
+        );
 
         let plate_params = MultirotorPlateCadParams {
             name: "Test_Plate".into(),
@@ -2030,6 +2115,15 @@ mod tests {
         assert!(plate_script.contains("BasePlate"));
         assert!(plate_script.contains("CenterHole"));
         assert!(plate_script.contains("30.50 mm"));
+        assert_eq!(plate_params.hole_layout().arm_bolts.len(), 8);
+
+        let single_r_plate = MultirotorPlateCadParams {
+            arm_hole_r_mm: [21.0, 21.0],
+            ..plate_params
+        };
+        assert_eq!(single_r_plate.hole_layout().arm_bolts.len(), 4);
+        let single_r_script = generate_multirotor_plate_script(&single_r_plate, &opts);
+        assert!(single_r_script.contains("enumerate([21.0])"));
     }
 
     #[test]
@@ -2050,6 +2144,21 @@ mod tests {
         assert!(script.contains("BasePlate"));
         assert!(script.contains("ShaftHole"));
         assert!(script.contains("19.00 mm"));
+        assert!(script.contains("Params.motor_pattern / 2"));
+        assert!(script.contains("Params.firewall_spacing / 2"));
+        let hl = mount_params.hole_layout();
+        assert_eq!(hl.motor_bolts.len(), 4);
+        assert_eq!(hl.firewall_bolts.len(), 4);
+    }
+
+    #[test]
+    fn test_surf_helpers_support_attitude_and_mid_section() {
+        assert!(PY_SURF_HELPERS.contains("dihedral"));
+        assert!(PY_SURF_HELPERS.contains("twist"));
+        assert!(
+            PY_SURF_HELPERS
+                .contains("[sp[\"z0\"], 0.0, sp[\"z1\"]] if sp[\"z0\"] < 0.0 < sp[\"z1\"]")
+        );
     }
 
     #[test]

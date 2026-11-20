@@ -229,7 +229,7 @@ impl OutputsUi {
             if Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -850,28 +850,121 @@ mod tests {
         }
     }
 
+    /// Alt süreç başlatmadan kanal üzerinden çalışan iş parçacığının kapanışta iptal edildiğini doğrular.
+    #[test]
+    fn shutdown_cancels_channel_worker_deterministically() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cancel = CancelFlag::new();
+        let cancel_worker = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            while !cancel_worker.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = tx.send(RunEvent::Aborted {
+                reason: AbortReason::Cancelled,
+                completed: 0,
+                removed: 0,
+            });
+        });
+
+        let mut st = OutputsUi::default();
+        st.running = true;
+        st.cancel = Some(cancel);
+        st.rx = Some(rx);
+        st.run_limits = CadLimits::default();
+
+        let ok = st.shutdown(SHUTDOWN_WAIT);
+        let _ = worker.join();
+        assert!(ok && !st.running && st.notice.is_some());
+
+        // İptal bayrağını dikkate almayan iş parçacığı kısa bekleme sonunda false döner.
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = stop.clone();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let stubborn = std::thread::spawn(move || {
+            let _keep_tx = tx2;
+            while !stop_worker.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let mut st2 = OutputsUi::default();
+        st2.running = true;
+        st2.cancel = Some(CancelFlag::new());
+        st2.rx = Some(rx2);
+        st2.run_limits = CadLimits::default();
+
+        let ok2 = st2.shutdown(Duration::from_millis(40));
+        assert!(!ok2 && st2.running);
+        stop.store(true, Ordering::Relaxed);
+        let _ = stubborn.join();
+    }
+
+    #[cfg(windows)]
+    struct FakeCadProcess {
+        dir: PathBuf,
+        fc: FreeCadInstallation,
+        ready: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl FakeCadProcess {
+        fn new(prefix: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), n));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let fake = dir.join("fake_freecadcmd.cmd");
+            let ready = dir.join("ready.flag");
+            std::fs::write(
+                &fake,
+                "@echo off\r\necho ready>\"%~dp0ready.flag\"\r\nping -n 30 127.0.0.1 >nul\r\n",
+            )
+            .unwrap();
+            let fc = FreeCadInstallation {
+                cmd_path: fake,
+                gui_path: None,
+                version: "fake".into(),
+            };
+            Self { dir, fc, ready }
+        }
+
+        fn wait_ready(&self) {
+            let t0 = Instant::now();
+            while !self.ready.exists() {
+                assert!(
+                    t0.elapsed() < Duration::from_secs(15),
+                    "sahte süreç zamanında hazır olmadı"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for FakeCadProcess {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     /// Sahte FreeCADCmd (30 sn bekleyen toplu iş) ile arayüz yolu: Üret -> İptal -> "iptal edildi".
     #[cfg(windows)]
     #[test]
     fn fake_process_cancel_through_the_ui_state() {
         let p = Project::default();
         let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
-        let dir = std::env::temp_dir().join(format!("werseus_ui_cancel_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join("fake_freecadcmd.cmd");
-        std::fs::write(&fake, "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n").unwrap();
-        let fc = FreeCadInstallation {
-            cmd_path: fake,
-            gui_path: None,
-            version: "fake".into(),
-        };
+        let proc_fixture = FakeCadProcess::new("werseus_ui_cancel");
         let mut st = OutputsUi::default();
-        st.out_dir = dir.join("out");
+        st.out_dir = proc_fixture.dir.join("out");
         let chosen = vec![crate::cad::outputs::PartId::Wing];
-        st.start(&fc, &p, &m, chosen);
+        st.start(&proc_fixture.fc, &p, &m, chosen);
         assert!(st.running);
-        std::thread::sleep(Duration::from_millis(1200));
+        proc_fixture.wait_ready();
         st.request_cancel();
         let t0 = Instant::now();
         while st.running {
@@ -883,7 +976,6 @@ mod tests {
         let n = st.notice.clone().expect("iptal iletisi");
         assert!(n.contains("iptal") || n.contains("cancel"), "{n}");
         assert!(!st.cancelling && st.cancel.is_none() && st.progress.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Çıkışta iptal: sahte uzun süreç sınırlı sürede ölür, kapanış kilitlenmez.
@@ -892,21 +984,17 @@ mod tests {
     fn shutdown_cancels_running_process_within_bound() {
         let p = Project::default();
         let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
-        let dir = std::env::temp_dir().join(format!("werseus_ui_exit_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join("fake_freecadcmd.cmd");
-        std::fs::write(&fake, "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n").unwrap();
-        let fc = FreeCadInstallation {
-            cmd_path: fake,
-            gui_path: None,
-            version: "fake".into(),
-        };
+        let proc_fixture = FakeCadProcess::new("werseus_ui_exit");
         let mut st = OutputsUi::default();
-        st.out_dir = dir.join("out");
-        st.start(&fc, &p, &m, vec![crate::cad::outputs::PartId::Wing]);
+        st.out_dir = proc_fixture.dir.join("out");
+        st.start(
+            &proc_fixture.fc,
+            &p,
+            &m,
+            vec![crate::cad::outputs::PartId::Wing],
+        );
         assert!(st.running);
-        std::thread::sleep(Duration::from_millis(1200));
+        proc_fixture.wait_ready();
         let t0 = Instant::now();
         let ok = st.shutdown(SHUTDOWN_WAIT);
         let took = t0.elapsed();
@@ -916,7 +1004,6 @@ mod tests {
         assert!(st.notice.is_some());
         // Çalışmıyorsa anında döner.
         assert!(st.shutdown(Duration::from_millis(1)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Üretim başlarken alınan limit iletide görünür; çalışırken ayar değişse de.
