@@ -493,6 +493,7 @@ mod tests {
             include_str!("ui/shell/mod.rs"),
             include_str!("ui/shell/analysis.rs"),
             include_str!("ui/shell/nav.rs"),
+            include_str!("ui/shell/scorecard.rs"),
             include_str!("ui/viewport3d/mod.rs"),
             include_str!("ui/teach.rs"),
             include_str!("ui/outputs.rs"),

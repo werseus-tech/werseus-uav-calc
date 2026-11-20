@@ -17,6 +17,7 @@ pub mod layout;
 pub mod nav;
 #[cfg(test)]
 mod overflow_tests;
+pub mod scorecard;
 
 use super::baseline;
 use super::components::{self, StepVisual, step_item, step_item_with_tip};
@@ -726,6 +727,9 @@ impl App {
                     areas,
                     summary,
                 );
+                if a.open_sensitivity {
+                    self.sens_state.open = true;
+                }
                 act.merge(a);
             });
     }
