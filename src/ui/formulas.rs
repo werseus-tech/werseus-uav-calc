@@ -5,6 +5,7 @@ use crate::calc::Model;
 use crate::formulas::{self, DetailLevel, FormulaSection, SymbolDoc};
 use crate::i18n::t;
 use crate::project::{DroneType, Project};
+use crate::ui::math::{self, MathStyle};
 use crate::ui::panel_kit::surface_frame;
 use crate::ui::theme::{self, font, space};
 use egui::{RichText, Ui};
@@ -55,26 +56,15 @@ pub fn render_formulas_section(
                     }
 
                     ui.add_space(space::XS / 2.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(f.formula)
-                                .monospace()
-                                .strong()
-                                .size(font::BODY)
-                                .color(tk.text),
-                        )
-                        .wrap(),
-                    );
+                    // Formula rows followed by the numeric substitution, aligned at "=".
+                    let style = MathStyle {
+                        size: font::BODY + 2.0,
+                        color: tk.text,
+                        sub_color: tk.success,
+                    };
+                    let evaluation = (f.substitute_markup)(p, m);
+                    math::show_derivation(ui, f.tex, f.formula, &evaluation, &style);
                     ui.add_space(space::XS);
-                    let evaluation = (f.substitute)(p, m);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{}: {}", t("formula.numeric_eval"), evaluation))
-                                .strong()
-                                .color(tk.success),
-                        )
-                        .wrap(),
-                    );
                     if let Some(tip) = f.tip_key {
                         ui.add_space(space::XS);
                         ui.add(

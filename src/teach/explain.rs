@@ -84,6 +84,8 @@ pub struct StaticExplanation {
     pub metric_name: String,
     pub current_value_str: String,
     pub formula: String,
+    /// Textbook markup of the same formula (see `crate::formulas::markup`).
+    pub formula_tex: String,
     pub intuition: String,
     pub input_effects: Vec<String>,
     pub related_lesson_id: u8,
@@ -100,7 +102,7 @@ fn intuition_from_registry(
     match detail_level_from_settings(level) {
         DetailLevel::Simple => t_lang(reg.plain_key, lang).to_string(),
         DetailLevel::Advanced => {
-            let sub = with_lang(lang, || (reg.substitute)(p, m));
+            let sub = with_lang(lang, || reg.substitute(p, m));
             let mut out = format!(
                 "{}\n\n{}: {}",
                 t_lang(reg.plain_key, lang),
@@ -117,7 +119,7 @@ fn intuition_from_registry(
             out
         }
         DetailLevel::Expert => {
-            let sub = with_lang(lang, || (reg.substitute)(p, m));
+            let sub = with_lang(lang, || reg.substitute(p, m));
             let mut out = format!(
                 "{}\n\n{}: {}\n{}: {}\n{}: {}",
                 sub,
@@ -158,6 +160,7 @@ pub fn explain_metric(
     let reg = formulas::get(metric.formula_id(p.drone_type))
         .expect("ResultMetric must map to a registered formula");
     let formula = reg.formula.to_string();
+    let formula_tex = reg.tex.to_string();
     let intuition = intuition_from_registry(reg, p, m, level, lang);
 
     let (current_value_str, input_effects) = match metric {
@@ -420,6 +423,7 @@ pub fn explain_metric(
         metric_name,
         current_value_str,
         formula,
+        formula_tex,
         intuition,
         input_effects,
         related_lesson_id: lesson_id,
