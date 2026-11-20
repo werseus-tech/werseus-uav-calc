@@ -95,6 +95,11 @@ pub struct Mapping {
     pub gs_unit: SpeedUnit,
     pub asp_unit: SpeedUnit,
     pub alt_unit: AltUnit,
+    pub lat: Option<usize>,
+    pub lon: Option<usize>,
+    pub roll: Option<usize>,
+    pub pitch: Option<usize>,
+    pub yaw: Option<usize>,
 }
 
 impl Default for Mapping {
@@ -115,6 +120,11 @@ impl Default for Mapping {
             gs_unit: SpeedUnit::Auto,
             asp_unit: SpeedUnit::Auto,
             alt_unit: AltUnit::Auto,
+            lat: None,
+            lon: None,
+            roll: None,
+            pitch: None,
+            yaw: None,
         }
     }
 }
@@ -159,6 +169,16 @@ pub struct Log {
     pub gs: Vec<f64>,
     pub asp: Vec<f64>,
     pub rpm: Vec<f64>,
+    /// GPS latitude [deg] when present in log.
+    pub lat: Vec<f64>,
+    /// GPS longitude [deg] when present in log.
+    pub lon: Vec<f64>,
+    /// Attitude roll [rad] when present in log.
+    pub roll: Vec<f64>,
+    /// Attitude pitch [rad] when present in log.
+    pub pitch: Vec<f64>,
+    /// Attitude yaw / heading [rad] when present in log.
+    pub yaw: Vec<f64>,
     /// Atlanan (bozuk) satır sayısı.
     pub bad_rows: usize,
     /// Dosyadaki toplam veri satırı (boş satırlar hariç).
@@ -227,6 +247,27 @@ impl Log {
     }
     pub fn has_speed(&self) -> bool {
         !self.gs.is_empty() || !self.asp.is_empty()
+    }
+    pub fn has_gps(&self) -> bool {
+        !self.lat.is_empty() && !self.lon.is_empty()
+    }
+    pub fn has_attitude(&self) -> bool {
+        !self.roll.is_empty() || !self.pitch.is_empty() || !self.yaw.is_empty()
+    }
+    pub fn lat_at(&self, k: usize) -> f64 {
+        Self::at(&self.lat, k)
+    }
+    pub fn lon_at(&self, k: usize) -> f64 {
+        Self::at(&self.lon, k)
+    }
+    pub fn roll_at(&self, k: usize) -> f64 {
+        Self::at(&self.roll, k)
+    }
+    pub fn pitch_at(&self, k: usize) -> f64 {
+        Self::at(&self.pitch, k)
+    }
+    pub fn yaw_at(&self, k: usize) -> f64 {
+        Self::at(&self.yaw, k)
     }
 }
 
@@ -590,6 +631,83 @@ pub fn guess_mapping(headers: &[String]) -> Mapping {
     m.gs_unit = infer_speed_unit(header_of(m.ground_speed));
     m.asp_unit = infer_speed_unit(header_of(m.air_speed));
     m.alt_unit = infer_alt_unit(header_of(m.altitude));
+
+    let pick_extra = |names: &[&str], used: &mut Vec<usize>| -> Option<usize> {
+        let normed: Vec<String> = headers.iter().map(|h| norm(h)).collect();
+        for want in names {
+            if let Some(i) = normed.iter().position(|h| h == want) {
+                if !used.contains(&i) {
+                    used.push(i);
+                    return Some(i);
+                }
+            }
+        }
+        None
+    };
+    m.lat = pick_extra(
+        &[
+            "gps.lat",
+            "gps_lat",
+            "latitude",
+            "lat",
+            "lat (deg)",
+            "gps_coord[0]",
+        ],
+        &mut used,
+    );
+    m.lon = pick_extra(
+        &[
+            "gps.lng",
+            "gps.lon",
+            "gps_lon",
+            "gps_lng",
+            "longitude",
+            "lon",
+            "lng",
+            "lon (deg)",
+            "gps_coord[1]",
+        ],
+        &mut used,
+    );
+    m.roll = pick_extra(
+        &[
+            "att.roll",
+            "attitude.roll",
+            "roll",
+            "roll (deg)",
+            "roll_deg",
+            "roll (rad)",
+            "roll_rad",
+        ],
+        &mut used,
+    );
+    m.pitch = pick_extra(
+        &[
+            "att.pitch",
+            "attitude.pitch",
+            "pitch",
+            "pitch (deg)",
+            "pitch_deg",
+            "pitch (rad)",
+            "pitch_rad",
+        ],
+        &mut used,
+    );
+    m.yaw = pick_extra(
+        &[
+            "att.yaw",
+            "attitude.yaw",
+            "yaw",
+            "yaw (deg)",
+            "yaw_deg",
+            "yaw (rad)",
+            "yaw_rad",
+            "heading",
+            "hdg",
+            "gps.gcrs",
+        ],
+        &mut used,
+    );
     m
 }
 
@@ -792,6 +910,14 @@ pub fn read_log<R: BufRead>(mut r: R, map: &Mapping, max_rows: usize) -> Result<
         .iter()
         .map(|f| map.get(*f).filter(|&i| i < headers.len()))
         .collect();
+    let extra_idx: [Option<usize>; 5] = [
+        map.lat.filter(|&i| i < headers.len()),
+        map.lon.filter(|&i| i < headers.len()),
+        map.roll.filter(|&i| i < headers.len()),
+        map.pitch.filter(|&i| i < headers.len()),
+        map.yaw.filter(|&i| i < headers.len()),
+    ];
+    let mut raw_extra: [Vec<f64>; 5] = Default::default();
     let max_idx = idx.iter().flatten().copied().max();
     let mut log = Log::default();
     let mut raw_t: Vec<f64> = Vec::new();
@@ -856,6 +982,15 @@ pub fn read_log<R: BufRead>(mut r: R, map: &Mapping, max_rows: usize) -> Result<
                 raw[k].push(v);
             }
         }
+        for (k, ix) in extra_idx.iter().enumerate() {
+            if let Some(ci) = ix {
+                let v = cells
+                    .get(*ci)
+                    .map(|c| parse_num(c, decimal_comma))
+                    .unwrap_or(f64::NAN);
+                raw_extra[k].push(v);
+            }
+        }
     }
     if raw_t.is_empty() {
         return Err(if log.total_rows == 0 {
@@ -911,6 +1046,35 @@ pub fn read_log<R: BufRead>(mut r: R, map: &Mapping, max_rows: usize) -> Result<
     log.gs = gs;
     log.asp = asp;
     log.rpm = rpm;
+
+    let [mut lat, mut lon, mut roll, mut pitch, mut yaw] = raw_extra;
+    for coords in [&mut lat, &mut lon] {
+        let mx = finite_minmax(coords)
+            .map(|(a, b)| a.abs().max(b.abs()))
+            .unwrap_or(0.0);
+        if mx > 180.0 {
+            scaled(coords, 1e-7);
+        }
+    }
+    let angle_scale = |col_idx: Option<usize>| -> f64 {
+        let h = col_idx
+            .and_then(|i| headers.get(i))
+            .map(|s| norm(s))
+            .unwrap_or_default();
+        if unit_tag(&h).as_deref() == Some("rad") || h.ends_with("_rad") {
+            1.0
+        } else {
+            std::f64::consts::PI / 180.0
+        }
+    };
+    scaled(&mut roll, angle_scale(extra_idx[2]));
+    scaled(&mut pitch, angle_scale(extra_idx[3]));
+    scaled(&mut yaw, angle_scale(extra_idx[4]));
+    log.lat = lat;
+    log.lon = lon;
+    log.roll = roll;
+    log.pitch = pitch;
+    log.yaw = yaw;
     Ok(log)
 }
 

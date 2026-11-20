@@ -5,6 +5,7 @@ pub mod aero_simple;
 pub mod ai;
 pub mod bom;
 pub mod cad_fast;
+pub mod calibration;
 pub mod components;
 pub mod computebudget;
 pub mod controltuning;

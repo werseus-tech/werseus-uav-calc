@@ -158,7 +158,7 @@ pub struct StabOut {
     pub mass_diff_frac: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Model {
     pub cell: Cell,
     pub atmo: Atmo,
@@ -363,8 +363,50 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         cd_misc: p.cd_misc,
         q_tail: p.q_tail,
     };
-    let aero = aero::aero(&aero_geom, &aero_in, &atmo, p.v_cr, weight.w);
+    let mut aero = aero::aero(&aero_geom, &aero_in, &atmo, p.v_cr, weight.w);
     let ws = weight.w / p.s;
+
+    let cal_active = p.calibration.is_active();
+    let cal_factors = p.calibration.factors.sanitized();
+    let cal = &cal_factors;
+    if cal_active && (cal.cd0_scale - 1.0).abs() > 1e-12 {
+        aero::apply_cd0_scale(&mut aero, cal.cd0_scale.clamp(0.1, 5.0));
+    }
+    let eff_eta_mot = if cal_active {
+        (p.eta_mot * cal.motor_eff_scale).clamp(0.05, 0.999)
+    } else {
+        p.eta_mot
+    };
+    let eff_fm = if cal_active {
+        (p.fm * cal.fm_scale).clamp(0.05, 0.999)
+    } else {
+        p.fm
+    };
+    let eff_tw_static = if cal_active {
+        (p.tw_static * cal.thrust_scale).max(0.01)
+    } else {
+        p.tw_static
+    };
+    let eff_cap_scale = if cal_active {
+        cal.battery_capacity_scale.clamp(0.1, 3.0)
+    } else {
+        1.0
+    };
+    let eff_i_off = if cal_active {
+        cal.current_offset_a
+    } else {
+        0.0
+    };
+    let eff_power_scale = if cal_active {
+        cal.power_scale.clamp(0.1, 5.0)
+    } else {
+        1.0
+    };
+    let eff_ct = if cal_active {
+        crate::physics::constants::CT_DEFAULT * cal.ct_scale.clamp(0.1, 5.0)
+    } else {
+        crate::physics::constants::CT_DEFAULT
+    };
 
     let cons_in = ConstraintIn {
         v_stall_req: p.v_stall_req,
@@ -378,7 +420,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         a_launch: p.a_launch,
         eta_p_cr: p.eta_p_cr,
         eta_p_climb: p.eta_p_climb,
-        eta_mot: p.eta_mot,
+        eta_mot: eff_eta_mot,
         eta_esc: p.eta_esc,
         margin: p.pw_margin,
         ws_margin: p.ws_margin,
@@ -392,11 +434,16 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     };
     let cons = constraint::constraint(ws, weight.w, &cons_in);
 
+    let perf_pack_wh = if cal_active {
+        weight.pack_wh * eff_cap_scale
+    } else {
+        weight.pack_wh
+    };
     let perf_in = PerfIn {
-        e_pack_wh: weight.pack_wh,
+        e_pack_wh: perf_pack_wh,
         dod: p.dod,
         eta_esc: p.eta_esc,
-        eta_mot: p.eta_mot,
+        eta_mot: eff_eta_mot,
         eta_prop: p.eta_p_cr,
         p_hotel: p.p_hotel,
         cd0: aero.cd0,
@@ -405,20 +452,20 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         ws,
         w: weight.w,
     };
-    let perf_cr = performance::at_speed(p.v_cr, &perf_in);
-    let perf_end = performance::at_speed(aero.v_end, &perf_in);
-    let perf_range = performance::at_speed(aero.v_range, &perf_in);
+    let mut perf_cr = performance::at_speed(p.v_cr, &perf_in);
+    let mut perf_end = performance::at_speed(aero.v_end, &perf_in);
+    let mut perf_range = performance::at_speed(aero.v_range, &perf_in);
 
     let prop_in = PropIn {
         w: weight.w,
         ld_cr: perf_cr.ld,
         v_cr: p.v_cr,
         eta_p_cr: p.eta_p_cr,
-        tw_static: p.tw_static,
+        tw_static: eff_tw_static,
         d_prop: p.d_prop,
         m_tip_max: p.m_tip_max,
-        fm: p.fm,
-        eta_mot: p.eta_mot,
+        fm: eff_fm,
+        eta_mot: eff_eta_mot,
         eta_esc: p.eta_esc,
         rho: atmo.rho,
         a_sound: atmo.a,
@@ -431,7 +478,27 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         pack_capacity_ah: weight.pack_capacity_ah,
         pack_max_cont_a: n_parallel as f64 * cell.max_cont_a,
     };
-    let prop = propulsion::propulsion(&prop_in);
+    let mut prop = propulsion::propulsion(&prop_in);
+
+    if cal_active {
+        let p_off = eff_i_off * weight.pack_voltage;
+        let fw_power_scale = if !p.drone_type.is_multirotor() {
+            eff_power_scale
+        } else {
+            1.0
+        };
+        if p_off.abs() > 1e-12 || (fw_power_scale - 1.0).abs() > 1e-12 {
+            let e_j = performance::e_usable_j(&perf_in);
+            for pt in [&mut perf_cr, &mut perf_end, &mut perf_range] {
+                pt.p_prop_elec = (pt.p_prop_elec + p_off).max(0.0);
+                pt.p_total = ((pt.p_prop_elec + perf_in.p_hotel) * fw_power_scale).max(1e-6);
+                pt.endurance_s = e_j / pt.p_total;
+                pt.range_m = pt.v * pt.endurance_s;
+            }
+            prop.p_elec_cr = ((prop.p_elec_cr + p_off) * fw_power_scale).max(0.0);
+            prop.p_elec_static = ((prop.p_elec_static + p_off) * fw_power_scale).max(0.0);
+        }
+    }
 
     // --- Stabilite (burun datumu -> MAC datumu)
     let datum = p.x_root_le + wing.x_le_mac;
@@ -548,6 +615,11 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     let v_stall_cl2d_1 = aero::v_stall(ws, atmo.rho, 0.9 * 1.0);
 
     let mr_comps = p.mr_components.iter().map(|c| (c.mass, c.x, c.y)).collect();
+    let mr_t_max = if cal_active && p.mr_t_max_motor > 0.0 {
+        p.mr_t_max_motor * cal.thrust_scale.max(0.05)
+    } else {
+        p.mr_t_max_motor
+    };
     let mr_in = multirotor::MultirotorIn {
         d_frame: p.mr_frame_size,
         arm_count: p.mr_arm_count,
@@ -563,13 +635,13 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         m_battery: weight.m_battery,
         m_payload: p.m_payload,
         m_misc: p.mr_m_misc,
-        pack_wh: weight.pack_wh,
+        pack_wh: perf_pack_wh,
         dod: p.dod,
         pack_voltage: weight.pack_voltage,
         pack_max_cont_a: (n_parallel as f64) * cell.max_cont_a,
-        t_max_motor: p.mr_t_max_motor,
-        fm: p.fm,
-        eta_motor: p.eta_mot,
+        t_max_motor: mr_t_max,
+        fm: eff_fm,
+        eta_motor: eff_eta_mot,
         eta_esc: p.eta_esc,
         profile_power_ratio: p.mr_profile_power_ratio,
         coax_kappa: p.mr_coax_kappa,
@@ -581,19 +653,42 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         rho: atmo.rho,
         comps_mass_x_y: mr_comps,
     };
-    let mr = multirotor::evaluate_multirotor(&mr_in);
+    let mut mr = multirotor::evaluate_multirotor(&mr_in);
+    if cal_active {
+        let n_m = mr.n_motors.max(1) as f64;
+        let v_pack = weight.pack_voltage.max(0.1);
+        let p_off_motor = eff_i_off * v_pack;
+        let p_off_tot = n_m * p_off_motor;
+        if p_off_tot.abs() > 1e-12 {
+            mr.p_elec_motor = (mr.p_elec_motor + p_off_motor).max(0.0);
+            mr.p_elec_hover_total = (mr.p_elec_hover_total + p_off_tot).max(0.0);
+            mr.p_total_hover = (mr.p_elec_hover_total + p.p_hotel.max(0.0)).max(1e-6);
+            mr.p_total_cruise = (mr.p_total_cruise + p_off_tot).max(1e-6);
+            mr.p_total_cruise_85 = (0.85 * mr.p_elec_hover_total + p.p_hotel.max(0.0)).max(1e-6);
+        }
+        if (eff_power_scale - 1.0).abs() > 1e-12 {
+            mr.p_total_hover = (mr.p_total_hover * eff_power_scale).max(1e-6);
+            mr.p_elec_hover_total = (mr.p_total_hover - p.p_hotel.max(0.0)).max(0.0);
+            mr.p_elec_motor = mr.p_elec_hover_total / n_m;
+            mr.p_total_cruise = (mr.p_total_cruise * eff_power_scale).max(1e-6);
+            mr.p_total_cruise_85 = (mr.p_total_cruise_85 * eff_power_scale).max(1e-6);
+        }
+        if p_off_tot.abs() > 1e-12 || (eff_power_scale - 1.0).abs() > 1e-12 {
+            mr.i_hover = mr.p_elec_hover_total / v_pack;
+            mr.i_hover_ok = mr_in.pack_max_cont_a <= 0.0 || mr.i_hover <= mr_in.pack_max_cont_a;
+            mr.hover_endurance_min = (mr.e_usable_wh / mr.p_total_hover) * 60.0;
+            let cr_h = mr.e_usable_wh / mr.p_total_cruise;
+            mr.cruise_endurance_min = cr_h * 60.0;
+            mr.range_km = p.mr_v_cruise.max(0.0) * cr_h * 3.6;
+        }
+    }
 
     // Multirotor askı RPM tahmini / kullanıcı değeri
     let rpm_hover = if p.mr_hover_rpm_override.is_finite() && p.mr_hover_rpm_override > 0.0 {
         p.mr_hover_rpm_override
     } else {
-        crate::physics::rotor::rpm_from_thrust(
-            mr.t_hover_motor,
-            atmo.rho,
-            p.mr_d_prop,
-            crate::physics::constants::CT_DEFAULT,
-        )
-        .unwrap_or(5000.0)
+        crate::physics::rotor::rpm_from_thrust(mr.t_hover_motor, atmo.rho, p.mr_d_prop, eff_ct)
+            .unwrap_or(5000.0)
     };
 
     let mr_struct_in = mr_structure::MrStructureIn {

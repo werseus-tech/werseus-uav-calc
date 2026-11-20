@@ -355,6 +355,10 @@ pub struct Project {
     pub expert_mode: bool,
     pub wizard_step: usize,
     pub step_states: Vec<WizardStepState>,
+
+    // --- Ölçüm tabanlı kalibrasyon
+    #[serde(default)]
+    pub calibration: crate::calibration::AppliedCalibration,
 }
 
 impl Default for Project {
@@ -516,6 +520,8 @@ impl Default for Project {
             expert_mode: false,
             wizard_step: 0,
             step_states: Vec::new(),
+
+            calibration: crate::calibration::AppliedCalibration::default(),
         }
     }
 }

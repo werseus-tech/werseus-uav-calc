@@ -517,6 +517,12 @@ mod tests {
             include_str!("formulas/registry.rs"),
             include_str!("ui/rfemi.rs"),
             include_str!("ui/thruststand.rs"),
+            include_str!("ui/flightlog.rs"),
+            include_str!("ui/calibration.rs"),
+            include_str!("calibration/mod.rs"),
+            include_str!("calibration/thruststand.rs"),
+            include_str!("calibration/flightlog.rs"),
+            include_str!("flightlog/replay.rs"),
             include_str!("thruststand/sitl.rs"),
         ];
 

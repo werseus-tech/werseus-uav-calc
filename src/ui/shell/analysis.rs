@@ -350,6 +350,10 @@ pub fn show(
             .size(font::CAPTION)
             .color(tk.text_weak),
     );
+    if p.calibration.is_active() {
+        ui.add_space(space::XS);
+        crate::ui::calibration::active_banner(ui, &p.calibration, false);
+    }
     ui.add_space(space::S);
 
     let data = cards(p, m);

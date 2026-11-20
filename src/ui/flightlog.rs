@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Uçuş logu sekmesi: CSV içe aktarma, sütun eşleme, özet/kesim tabloları, tasarım-gerçek
 //! karşılaştırması ve zaman serisi grafiği. Proje değerlerini DEĞİŞTİRMEZ; durum egui belleğindedir.
+use super::calibration::{self, ConfirmOutcome};
 use super::components::{self, Status, section_header};
 use super::theme::{self, space};
 use super::widgets::{fmt, section};
 use crate::calc::{Library, Model};
+use crate::calibration::flightlog::{
+    BatteryDischargeSummary, apply_flight_log_fit, fit_flight_log_from_analysis, summarize_battery,
+};
+use crate::calibration::{compare_predictions, current_date_utc};
 use crate::flightlog::compare::{self, DesignPrediction, Metric};
 use crate::flightlog::csv::{
     self, AltUnit, CurUnit, Field, Log, Mapping, SpeedUnit, ThrottleUnit, TimeUnit, VoltUnit,
@@ -32,6 +37,7 @@ struct PlotData {
 /// Yüklenmiş ve çözümlenmiş log (ham log bellekte tutulmaz).
 struct Loaded {
     analysis: Analysis,
+    battery: BatteryDischargeSummary,
     plot: PlotData,
     samples: usize,
     bad_rows: usize,
@@ -54,6 +60,8 @@ struct State {
     pending: Option<Pending>,
     /// (ölçülen seyir hızı + tasarım parmak izi) → tahmin.
     pred: Option<(u64, DesignPrediction)>,
+    confirm_open: bool,
+    cal_status: Option<String>,
 }
 
 fn state_id() -> egui::Id {
@@ -74,6 +82,7 @@ fn decimate(t: &[f64], y: impl Fn(usize) -> f64) -> Vec<[f64; 2]> {
 
 fn build_loaded(log: &Log) -> Loaded {
     let analysis = segments::analyze(log);
+    let battery = summarize_battery(log, &analysis);
     let plot = PlotData {
         volt: if log.volt.is_empty() {
             vec![]
@@ -98,6 +107,7 @@ fn build_loaded(log: &Log) -> Loaded {
     };
     Loaded {
         analysis,
+        battery,
         plot,
         samples: log.len(),
         bad_rows: log.bad_rows,
@@ -201,7 +211,7 @@ pub(crate) fn inject_log(ctx: &egui::Context, log: &Log, headers: Vec<String>) {
     ctx.data_mut(|d| d.insert_temp(state_id(), st));
 }
 
-pub fn show(ui: &mut Ui, p: &Project, m: &Model, lib: &Library) {
+pub fn show(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library) {
     let ctx = ui.ctx().clone();
     let mut st: State = ctx
         .data_mut(|d| d.remove_temp(state_id()))
@@ -210,11 +220,18 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, lib: &Library) {
     ctx.data_mut(|d| d.insert_temp(state_id(), st));
 }
 
-fn show_state(ui: &mut Ui, p: &Project, m: &Model, lib: &Library, st: &mut State) {
+fn show_state(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library, st: &mut State) {
     poll(st);
     let tk = theme::tokens(ui);
     section_header(ui, t("tab_flightlog"));
     components::banner(ui, Status::Info, t("flightlog.intro"));
+    if calibration::active_banner(ui, &p.calibration, true) {
+        p.calibration.reset_all();
+        st.cal_status = Some(t("cal.reset_ok").to_string());
+    }
+    if let Some(msg) = &st.cal_status {
+        ui.label(egui::RichText::new(msg).color(tk.success));
+    }
     ui.add_space(space::XS);
     ui.label(egui::RichText::new(t("flightlog.formats")).weak());
     ui.add_space(space::XS);
@@ -259,7 +276,186 @@ fn show_state(ui: &mut Ui, p: &Project, m: &Model, lib: &Library, st: &mut State
     summary_ui(ui, &l);
     segments_ui(ui, &l);
     comparison_ui(ui, p, m, lib, &l, st);
+    calibration_ui(ui, p, m, lib, &l, st);
     plot_ui(ui, &l);
+}
+
+fn calibration_ui(
+    ui: &mut Ui,
+    p: &mut Project,
+    m: &Model,
+    lib: &Library,
+    l: &Loaded,
+    st: &mut State,
+) {
+    let tk = theme::tokens(ui);
+    section(ui, t("cal.tab_flightlog_title"));
+    // Fit against the model without the flight-log factors so a re-fit replaces them
+    // instead of compounding them.
+    let fit = if p.calibration.flight_log_source.is_some() {
+        let p_base = crate::calibration::baseline_for_flight_log(p);
+        let m_base = crate::calc::evaluate(&p_base, lib);
+        fit_flight_log_from_analysis(&l.analysis, Some(&l.battery), &p_base, &m_base)
+    } else {
+        fit_flight_log_from_analysis(&l.analysis, Some(&l.battery), p, m)
+    };
+    if !fit.can_apply {
+        ui.label(egui::RichText::new(t("cal.not_enough_data")).color(tk.text_weak));
+        return;
+    }
+    calibration::quality_warnings(ui, fit.is_poor(), fit.clamped);
+
+    let file_name = st
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "flight.csv".to_string());
+
+    let mut factor_rows: Vec<(String, String, String)> = Vec::new();
+    if let Some(ps) = fit.power_scale {
+        let q = fit
+            .power_stats
+            .map(|s| {
+                tf(
+                    "cal.quality_fmt",
+                    &[
+                        fmt(s.r2, 4),
+                        fmt(s.rms_before, 1),
+                        fmt(s.rms_after, 1),
+                        "W".into(),
+                    ],
+                )
+            })
+            .unwrap_or_else(|| "—".into());
+        factor_rows.push((t("cal.factor_power").into(), format!("{}×", fmt(ps, 3)), q));
+    }
+    if let Some(cs) = fit.cd0_scale {
+        let detail = match (fit.cd0_before, fit.cd0_after) {
+            (Some(b), Some(a)) => format!("{} -> {}", fmt(b, 4), fmt(a, 4)),
+            _ => "—".into(),
+        };
+        factor_rows.push((
+            t("cal.factor_cd0").into(),
+            format!("{}×", fmt(cs, 3)),
+            detail,
+        ));
+    }
+    if let Some(bs) = fit.battery_capacity_scale {
+        let detail = tf(
+            "cal.batt_detail_fmt",
+            &[
+                fmt(fit.used_wh, 1),
+                fmt(fit.design_usable_wh, 1),
+                calibration::fmt_opt(fit.estimated_usable_wh, 1, ""),
+            ],
+        );
+        factor_rows.push((
+            t("cal.factor_batt").into(),
+            format!("{}×", fmt(bs, 3)),
+            detail,
+        ));
+    }
+
+    egui::Grid::new("fl_cal_factors")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            for h in ["cal.col_factor", "cal.col_value", "cal.col_quality"] {
+                ui.label(egui::RichText::new(t(h)).strong());
+            }
+            ui.end_row();
+            for (name, val, qual) in &factor_rows {
+                ui.label(name);
+                ui.label(egui::RichText::new(val).strong());
+                ui.label(egui::RichText::new(qual).color(tk.text_weak));
+                ui.end_row();
+            }
+        });
+
+    ui.add_space(space::XS);
+    let mut proposed = p.calibration.clone();
+    let date = current_date_utc();
+    apply_flight_log_fit(
+        &mut proposed,
+        &fit,
+        &file_name,
+        &date,
+        p.drone_type.is_fixed_wing(),
+        p.drone_type.is_multirotor(),
+    );
+    let cmp = compare_predictions(p, m, lib, &proposed);
+    calibration::predictions_table(ui, "fl_cal_pred", &cmp);
+
+    if !fit.segments.is_empty() {
+        ui.add_space(space::XS);
+        egui::CollapsingHeader::new(t("cal.seg_header"))
+            .id_salt("fl_cal_segs_hdr")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("fl_cal_segs")
+                    .num_columns(4)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in [
+                            "cal.col_segment",
+                            "cal.col_meas_p",
+                            "cal.col_err_p_before",
+                            "cal.col_err_p_after",
+                        ] {
+                            ui.label(egui::RichText::new(t(h)).strong());
+                        }
+                        ui.end_row();
+                        for s in &fit.segments {
+                            let kind = match s.kind {
+                                SegKind::Hover => t("flightlog.seg.hover"),
+                                SegKind::Cruise => t("flightlog.seg.cruise"),
+                            };
+                            ui.label(format!("{kind} ({}–{} s)", fmt(s.t0, 0), fmt(s.t1, 0)));
+                            ui.label(fmt(s.measured_power_w, 1));
+                            ui.label(fmt(s.error_before_w(), 1));
+                            ui.label(fmt(s.error_after_w(), 1));
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
+    ui.add_space(space::XS);
+    if ui.button(t("cal.btn_apply")).clicked() {
+        st.confirm_open = true;
+    }
+
+    if st.confirm_open {
+        let dialog_factors: Vec<(String, String)> = factor_rows
+            .iter()
+            .map(|(k, v, _)| (k.clone(), v.clone()))
+            .collect();
+        match calibration::confirm_dialog(
+            ui.ctx(),
+            "fl_cal_confirm",
+            &file_name,
+            &dialog_factors,
+            &cmp,
+        ) {
+            ConfirmOutcome::Confirmed => {
+                apply_flight_log_fit(
+                    &mut p.calibration,
+                    &fit,
+                    &file_name,
+                    &date,
+                    p.drone_type.is_fixed_wing(),
+                    p.drone_type.is_multirotor(),
+                );
+                st.confirm_open = false;
+                st.cal_status = Some(t("cal.applied_ok").to_string());
+            }
+            ConfirmOutcome::Cancelled => {
+                st.confirm_open = false;
+            }
+            ConfirmOutcome::None => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -838,7 +1034,7 @@ mod tests {
                                 run(&ctx, &mut |ui| {
                                     egui::CentralPanel::default().show(ui, |ui| {
                                         egui::ScrollArea::vertical().show(ui, |ui| {
-                                            show(ui, &p, &m, &lib);
+                                            show(ui, &mut p, &m, &lib);
                                         });
                                     });
                                 });

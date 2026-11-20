@@ -4,6 +4,7 @@ pub mod ai;
 pub mod bom;
 pub mod cad;
 pub mod calc;
+pub mod calibration;
 pub mod computebudget;
 pub mod controltuning;
 pub mod db;
