@@ -538,6 +538,8 @@ mod tests {
             include_str!("competition/interop.rs"),
             include_str!("ui/competition.rs"),
             include_str!("ui/sensitivity.rs"),
+            include_str!("ui/mission_starter.rs"),
+            include_str!("starter.rs"),
         ];
 
         let tr = tr_table();

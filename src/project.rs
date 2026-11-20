@@ -429,9 +429,30 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_surfaces: Vec<crate::control_surface::ControlSurfaceSpec>,
 
+    // --- Görev gereksinimleri ("Görevden başla"; boş = belirtilmedi, eski dosyalarla aynı)
+    #[serde(default, skip_serializing_if = "DesignRequirements::is_empty")]
+    pub requirements: DesignRequirements,
+
     // --- Adlandırılmış tasarım varyantları (A / B / C); boş = eski dosyalarla aynı
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<DesignVariant>,
+}
+
+/// Görev gereksinimleri (0 = belirtilmedi). Sağlık karnesi ve rapor bunlara göre karşılaştırır.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesignRequirements {
+    /// İstenen havada kalma süresi [dk].
+    pub endurance_min: f64,
+    /// İstenen menzil [km].
+    pub range_km: f64,
+}
+
+impl DesignRequirements {
+    pub fn is_empty(&self) -> bool {
+        let set = |v: f64| v.is_finite() && v > 0.0;
+        !set(self.endurance_min) && !set(self.range_km)
+    }
 }
 
 /// Proje içinde saklanan adlandırılmış tasarım anlık görüntüsü ("Varyant A: 4S").
@@ -617,6 +638,7 @@ impl Default for Project {
             competition: crate::competition::ProjectCompetitionConfig::default(),
             calibration: crate::calibration::AppliedCalibration::default(),
             control_surfaces: Vec::new(),
+            requirements: DesignRequirements::default(),
             variants: Vec::new(),
         }
     }

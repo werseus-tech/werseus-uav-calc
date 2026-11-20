@@ -31,6 +31,7 @@ pub mod rfemi;
 pub mod sensorfov;
 pub mod signature;
 pub mod sim;
+pub mod starter;
 pub mod structfea;
 pub mod support;
 pub mod swarm;

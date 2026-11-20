@@ -25,6 +25,7 @@ pub mod library;
 pub mod massprops;
 pub mod math;
 pub mod mission;
+pub mod mission_starter;
 pub mod missionenergy;
 pub mod mr_structure;
 pub mod multirotor;
@@ -159,6 +160,10 @@ pub struct App {
     pub variant_name: String,
     /// "Ne en çok etkiler?" duyarlılık penceresi.
     pub sens_state: sensitivity::SensState,
+    /// Yeni projede tür penceresinde "Görevden başla" bölümü gösterilsin mi?
+    pub starter_offer: bool,
+    /// "Görevden başla" formunun cevapları.
+    pub starter: crate::starter::StarterInput,
 }
 
 impl App {
@@ -267,6 +272,10 @@ impl App {
             baseline: None,
             variant_name: String::new(),
             sens_state: Default::default(),
+            starter_offer: !start_uninstall,
+            starter: crate::starter::StarterInput::defaults_for(
+                crate::starter::MissionKind::Survey,
+            ),
         };
 
         startup_prefs.apply(&mut app, &cc.egui_ctx);
@@ -352,6 +361,10 @@ impl App {
             baseline: None,
             variant_name: String::new(),
             sens_state: Default::default(),
+            starter_offer: false,
+            starter: crate::starter::StarterInput::defaults_for(
+                crate::starter::MissionKind::Survey,
+            ),
         }
     }
 
@@ -382,6 +395,18 @@ impl App {
                 false
             }
         }
+    }
+
+    /// "Görevden başla" cevaplarından başlangıç projesini kurar (yeni proje; geçmiş sıfırlanır).
+    pub(crate) fn apply_starter(&mut self) {
+        let (mut p, plan) = crate::starter::build(&self.starter, &self.project.name);
+        p.set_ui_level(self.project.ui_level);
+        self.project = p;
+        self.reset_history();
+        self.show_type_modal = false;
+        self.starter_offer = false;
+        self.tab = Tab::Mission;
+        self.status = tf("status_starter_applied", &[plan.drone_type.label()]);
     }
 
     /// Son düzenlemeyi geri alır (Ctrl+Z).
@@ -497,6 +522,7 @@ impl App {
                     self.tab = Tab::Mission;
                 }
                 self.show_type_modal = false;
+                self.starter_offer = false;
                 self.path = None;
                 self.reset_history();
                 crate::support::log_info(&format!("Örnek proje yüklendi: {}", label));
@@ -512,6 +538,7 @@ impl App {
         self.project = Project::default();
         self.path = None;
         self.show_type_modal = true;
+        self.starter_offer = true;
         self.tab = Tab::Mission;
         self.status = t("status_new_project").into();
         self.reset_history();
@@ -536,6 +563,7 @@ impl App {
                     self.tab = Tab::Mission;
                 }
                 self.show_type_modal = false;
+                self.starter_offer = false;
                 self.status = tf("status_opened", &[path.display().to_string()]);
                 self.path = Some(path);
                 self.reset_history();
@@ -704,6 +732,21 @@ impl App {
                 .show(ui.ctx(), |ui| {
                     ui.heading(t("dialog_choose_type_subtitle"));
                     ui.add_space(space::S);
+                    if self.starter_offer {
+                        let mut create = false;
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new(t("starter.header")).strong(),
+                        )
+                        .id_salt("mission_starter")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            create = mission_starter::panel(ui, &mut self.starter);
+                        });
+                        if create {
+                            self.apply_starter();
+                        }
+                        ui.separator();
+                    }
 
                     let max_h = (ui.ctx().content_rect().height() - 190.0).max(200.0);
                     egui::ScrollArea::vertical()
@@ -718,6 +761,7 @@ impl App {
                                     self.project.tail_kind = self.vtol_modal_tail;
                                 }
                                 self.show_type_modal = false;
+                                self.starter_offer = false;
                                 self.tab = Tab::Mission;
                                 self.status = tf("status_platform_selected", &[dt.label()]);
                             }
@@ -741,6 +785,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(t("btn_cancel")).clicked() {
                             self.show_type_modal = false;
+                            self.starter_offer = false;
                         }
                     });
                 });
@@ -1816,6 +1861,37 @@ mod tests {
                 super::sensitivity::json_hash(&app.prev_json)
             );
         }
+    }
+
+    /// New project: the type window offers the optional mission starter; applying it builds a
+    /// valid project with the requirements and closes the window. Opening a project never shows it.
+    #[test]
+    fn mission_starter_in_type_window() {
+        use crate::project::DroneType;
+        use crate::starter::{MissionKind, StarterInput};
+        let ctx = egui::Context::default();
+        let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+        assert!(
+            !app.starter_offer,
+            "existing/headless projects get no starter"
+        );
+        app.new_project();
+        assert!(app.starter_offer && app.show_type_modal);
+        let mut frame = 0;
+        for _ in 0..2 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.starter = StarterInput::defaults_for(MissionKind::Fpv);
+        app.apply_starter();
+        assert_eq!(app.project.drone_type, DroneType::Multirotor);
+        assert!(!app.show_type_modal && !app.starter_offer);
+        assert_eq!(app.project.requirements.endurance_min, 5.0);
+        assert!(!app.history.can_undo());
+        for _ in 0..2 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.load_example_project("quad_250_x.json", "quad");
+        assert!(!app.starter_offer);
     }
 
     #[test]
