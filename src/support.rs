@@ -96,8 +96,25 @@ pub fn reports_dir() -> PathBuf {
 }
 
 /// Basit yerel günlükleme: app.log dosyasına yazar; 1 MB'ı aşınca 3 dosyaya kadar döndürür.
+/// Önceki bir panik kilidi zehirlemişse yine de yazar (günlük yalnız ekleme yapar).
 pub fn log_event(level: &str, msg: &str) {
-    let _guard = LOG_MUTEX.lock().unwrap();
+    let _guard = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    write_log_line(level, msg);
+}
+
+/// Bekleme yapmadan günlüğe yazmayı dener (panik kancası için): kilit o an tutuluyorsa (ör. panik
+/// aynı iş parçacığında günlük yazarken olduysa) kilitlenip kalmak yerine satırı atlar.
+fn try_log_event(level: &str, msg: &str) -> bool {
+    let _guard = match LOG_MUTEX.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    write_log_line(level, msg);
+    true
+}
+
+fn write_log_line(level: &str, msg: &str) {
     let dir = logs_dir();
     let _ = fs::create_dir_all(&dir);
     let log_file = dir.join("app.log");
@@ -175,14 +192,11 @@ pub fn setup_panic_hook() {
             backtrace
         );
 
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let masked_report = mask_sensitive_info(&raw_report);
-            let _ = fs::write(&crash_path, &masked_report);
-            log_error(&format!("PANIC kaydedildi: {} -> {}", location, payload));
-        }))
-        .unwrap_or_else(|_| {
-            let _ = fs::write(&crash_path, &raw_report);
-        });
+        write_crash_report(
+            &crash_path,
+            &raw_report,
+            &format!("PANIC kaydedildi: {} -> {}", location, payload),
+        );
 
         // Kullanıcıya basit bir yerel bildirim penceresi göster (mümkünse)
         #[cfg(windows)]
@@ -200,6 +214,28 @@ pub fn setup_panic_hook() {
         }
 
         default_hook(info);
+    }));
+}
+
+/// Çökme raporunu maskeleyip yazar ve günlüğe (maskeli) bir satır ekler. Maskelenmemiş rapor
+/// hiçbir durumda diske yazılmaz: maskeleme paniklerse yalnız sürüm ve zaman içeren kısa bir
+/// rapor yazılır. Günlük kilidi zehirli ya da tutuluyorsa günlük satırı atlanır, rapor kalır.
+fn write_crash_report(crash_path: &Path, raw_report: &str, log_line: &str) {
+    let masked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        mask_sensitive_info(raw_report)
+    }))
+    .unwrap_or_else(|_| {
+        format!(
+            "WerSeuS – UAV Calc Çökme Günlüğü (Crash Log)\n\
+             Sürüm: {}\n\
+             (Gizlilik maskelemesi başarısız oldu; ayrıntılar yazılmadı. \
+             Privacy masking failed; details withheld.)\n",
+            env!("CARGO_PKG_VERSION"),
+        )
+    });
+    let _ = fs::write(crash_path, &masked);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        try_log_event("ERROR", &mask_sensitive_info(log_line));
     }));
 }
 
@@ -242,42 +278,85 @@ pub fn read_last_log_lines(n: usize) -> Vec<String> {
     lines[start..].iter().map(|s| s.to_string()).collect()
 }
 
+/// Maskelenecek kullanıcıya özgü değerler (ev dizinleri ve bilgisayar adları).
+#[derive(Debug, Default, Clone)]
+pub struct MaskEnv {
+    /// Ev dizinleri: Windows `USERPROFILE`, Linux/macOS `HOME`.
+    pub home_dirs: Vec<String>,
+    /// Bilgisayar adları: Windows `COMPUTERNAME`, Linux `HOSTNAME` / `/etc/hostname`.
+    pub host_names: Vec<String>,
+}
+
+impl MaskEnv {
+    /// Çalışan sistemden okur (Windows ve Linux değişkenlerinin hepsine bakar).
+    pub fn from_system() -> Self {
+        let mut env = MaskEnv::default();
+        for var in ["USERPROFILE", "HOME"] {
+            if let Some(v) = std::env::var_os(var) {
+                env.home_dirs.push(v.to_string_lossy().into_owned());
+            }
+        }
+        for var in ["COMPUTERNAME", "HOSTNAME"] {
+            if let Ok(v) = std::env::var(var) {
+                env.host_names.push(v);
+            }
+        }
+        #[cfg(unix)]
+        if let Ok(h) = fs::read_to_string("/etc/hostname") {
+            env.host_names.push(h.trim().to_string());
+        }
+        env
+    }
+}
+
 /// Gizlilik maskelemesi:
-/// 1. %USERPROFILE% ve C:\Users\<kullanıcı> yollarını '~' ile değiştirir.
+/// 1. Ev dizinini (`USERPROFILE` / `HOME`), `X:\Users\<kullanıcı>`, `/home/<kullanıcı>` ve
+///    `/Users/<kullanıcı>` yollarını '~' ile değiştirir.
 /// 2. Olası API anahtarlarını maskeler.
-/// 3. Bilgisayar adı (COMPUTERNAME), IP vb. asla eklenmez.
+/// 3. Bilgisayar adını (`COMPUTERNAME` / `HOSTNAME`) `[HOSTNAME]` ile değiştirir.
 pub fn mask_sensitive_info(text: &str) -> String {
+    mask_sensitive_info_with(text, &MaskEnv::from_system())
+}
+
+/// [`mask_sensitive_info`] ile aynı, ama kullanıcıya özgü değerler dışarıdan verilir (test edilebilir).
+pub fn mask_sensitive_info_with(text: &str, env: &MaskEnv) -> String {
     let mut out = text.to_string();
 
-    // Kullanıcı profil yolu maskeleme
-    if let Some(userprofile) = std::env::var_os("USERPROFILE") {
-        let up_str = userprofile.to_string_lossy();
-        if !up_str.is_empty() {
-            out = out.replace(&*up_str, "~");
-            // JSON-kaçışlı (çift ters bölü) ve ileri bölülü varyantlar
-            let escaped = up_str.replace('\\', "\\\\");
-            if escaped != *up_str {
-                out = out.replace(&escaped, "~");
-            }
-            let fwd = up_str.replace('\\', "/");
-            if fwd != *up_str {
-                out = out.replace(&fwd, "~");
-            }
+    // Ev dizini maskeleme (uzun olan önce: biri diğerinin öneki olabilir)
+    let mut homes: Vec<&str> = env
+        .home_dirs
+        .iter()
+        .map(|h| h.trim_end_matches(['\\', '/']))
+        .filter(|h| h.len() >= 3)
+        .collect();
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    for home in homes {
+        out = out.replace(home, "~");
+        // JSON-kaçışlı (çift ters bölü) ve ileri bölülü varyantlar
+        let escaped = home.replace('\\', "\\\\");
+        if escaped != home {
+            out = out.replace(&escaped, "~");
+        }
+        let fwd = home.replace('\\', "/");
+        if fwd != home {
+            out = out.replace(&fwd, "~");
         }
     }
 
     // Genel C:\Users\xxx kalıbını da maskele
-    let user_pat = regex_lite_user_path(&out);
-    if !user_pat.is_empty() {
-        for p in user_pat {
-            out = out.replace(&p, "~");
-        }
+    for p in regex_lite_user_path(&out) {
+        out = out.replace(&p, "~");
+    }
+    // Genel /home/xxx ve /Users/xxx kalıpları (Linux, macOS)
+    for p in unix_home_paths(&out) {
+        out = out.replace(&p, "~");
     }
 
     // Bilgisayar adını temizle
-    if let Ok(comp_name) = std::env::var("COMPUTERNAME") {
-        if comp_name.len() >= 3 {
-            out = out.replace(&comp_name, "[HOSTNAME]");
+    for name in &env.host_names {
+        let name = name.trim();
+        if name.len() >= 3 {
+            out = out.replace(name, "[HOSTNAME]");
         }
     }
 
@@ -285,6 +364,45 @@ pub fn mask_sensitive_info(text: &str) -> String {
     out = mask_api_keys(&out);
 
     out
+}
+
+/// `/home/<ad>` ve `/Users/<ad>` kalıplarını bulur (önünde harf/rakam olmayan `/`).
+fn unix_home_paths(s: &str) -> Vec<String> {
+    let mut res = Vec::new();
+    for prefix in ["/home/", "/Users/"] {
+        let mut from = 0;
+        while let Some(pos) = s[from..].find(prefix) {
+            let start = from + pos;
+            let name_at = start + prefix.len();
+            from = name_at;
+            // "D:/Users/x" Windows kalıbı ayrıca ele alınır; "abc/home/" gibi parçaları atla.
+            let prev = s[..start].chars().next_back();
+            if prev.is_some_and(|c| c.is_alphanumeric() || c == ':' || c == '_' || c == '.') {
+                continue;
+            }
+            let name_len: usize = s[name_at..]
+                .chars()
+                .take_while(|&c| {
+                    !(c == '/'
+                        || c == '\\'
+                        || c == '"'
+                        || c == '\''
+                        || c == ';'
+                        || c == ':'
+                        || c.is_whitespace())
+                })
+                .take(50)
+                .map(char::len_utf8)
+                .sum();
+            if name_len > 0 {
+                let p = s[start..name_at + name_len].to_string();
+                if !res.contains(&p) {
+                    res.push(p);
+                }
+            }
+        }
+    }
+    res
 }
 
 /// Yol ayırıcı uzunluğu: `/`, tek ters bölü veya JSON-kaçışlı çift ters bölü için 1 veya 2; yoksa 0.
@@ -1155,5 +1273,85 @@ mod tests {
         assert!(masked.contains(r"~\\Desktop\\a.json"), "{masked}");
         // Kaçışsız yol da çalışmaya devam eder
         assert_eq!(mask_sensitive_info(r"C:\Users\Ayşe\Desktop"), r"~\Desktop");
+    }
+
+    #[test]
+    fn masking_hides_windows_and_linux_home_and_host_names() {
+        let env = MaskEnv {
+            home_dirs: vec![r"C:\Users\ayse".into(), "/home/ayse".into()],
+            host_names: vec!["AYSE-LAPTOP".into(), "ayse-thinkpad".into()],
+        };
+        let raw = "win C:\\Users\\ayse\\Desktop\\a.json esc C:\\\\Users\\\\ayse\\\\b \
+                   lin /home/ayse/Documents/p.json host AYSE-LAPTOP and ayse-thinkpad";
+        let masked = mask_sensitive_info_with(raw, &env);
+        for secret in ["ayse", "AYSE-LAPTOP", "thinkpad"] {
+            assert!(!masked.contains(secret), "{secret} left in: {masked}");
+        }
+        assert!(masked.contains(r"~\Desktop\a.json"), "{masked}");
+        assert!(masked.contains("~/Documents/p.json"), "{masked}");
+        assert_eq!(masked.matches("[HOSTNAME]").count(), 2, "{masked}");
+    }
+
+    #[test]
+    fn masking_hides_linux_home_paths_without_env() {
+        let env = MaskEnv::default();
+        let raw = "at /home/mehmet/proj/src/main.rs:10 and \"/Users/zoe/x\" and /home/ali";
+        let masked = mask_sensitive_info_with(raw, &env);
+        for name in ["mehmet", "zoe", "ali"] {
+            assert!(!masked.contains(name), "{name} left in: {masked}");
+        }
+        assert!(masked.contains("~/proj/src/main.rs:10"), "{masked}");
+        // Not a home directory: kept as is.
+        assert_eq!(
+            mask_sensitive_info_with("/usr/share/x and src/home/y", &env),
+            "/usr/share/x and src/home/y"
+        );
+    }
+
+    /// The crash report is written masked even when the log lock is held by the panicking
+    /// thread or poisoned; the unmasked text never reaches the disk and nothing deadlocks.
+    #[test]
+    fn crash_report_is_masked_with_held_or_poisoned_log_lock() {
+        let dir = std::env::temp_dir().join(format!("werseus_crash_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let raw = "Mesaj: failed at C:\\Users\\ayse\\x.json and /home/ayse/y key sk-abcdef1234567890abcdef123456";
+        let check = |path: &Path| {
+            let txt = fs::read_to_string(path).unwrap();
+            assert!(!txt.contains("ayse"), "{txt}");
+            assert!(!txt.contains("sk-abcdef"), "{txt}");
+            assert!(txt.contains("x.json"), "{txt}");
+        };
+
+        // 1. Lock held by this thread (panic while writing the log): no deadlock.
+        {
+            let _held = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            let p = dir.join("held.log");
+            write_crash_report(&p, raw, raw);
+            check(&p);
+        }
+
+        // 2. Poisoned lock (an earlier panic while logging).
+        let _ = std::thread::spawn(|| {
+            let _g = LOG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison the log lock");
+        })
+        .join();
+        assert!(LOG_MUTEX.is_poisoned());
+        let p = dir.join("poisoned.log");
+        write_crash_report(&p, raw, raw);
+        check(&p);
+        // Logging keeps working after the poison.
+        log_info("after poison");
+        LOG_MUTEX.clear_poison();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn masking_ignores_too_short_home_and_host_values() {
+        let env = MaskEnv {
+            home_dirs: vec!["/".into(), String::new()],
+            host_names: vec!["pc".into()],
+        };
+        assert_eq!(mask_sensitive_info_with("a/b pc", &env), "a/b pc");
     }
 }

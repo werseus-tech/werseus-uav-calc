@@ -136,6 +136,33 @@ impl CenterNeeds {
     }
 }
 
+/// Alt şeritteki uçuş süresinin ipucu. Sabit kanatta şerit en uzun süre hızındaki süreyi gösterir;
+/// diğer sekmeler seyir hızındakini kıyasladığı için ipucu ikisini de verir.
+fn endurance_tip(p: &Project, m: &Model) -> String {
+    use super::components::format::{fmt_duration_min, fmt_num};
+    if p.drone_type == DroneType::Multirotor {
+        return t("ui.strip.endurance_tip_mr").to_string();
+    }
+    tf(
+        "ui.strip.endurance_tip_fw",
+        &[
+            fmt_num(m.perf_end.v, 1),
+            fmt_num(m.perf_cr.v, 1),
+            fmt_duration_min(m.perf_cr.endurance_min(), t("ui.unit.h"), t("ui.unit.min")),
+        ],
+    )
+}
+
+/// Proje → Örnekler menüsü: `examples/` klasöründeki her dosya ve menü etiketinin çeviri anahtarı.
+pub(crate) const EXAMPLE_PROJECTS: [(&str, &str); 6] = [
+    ("fixed_wing_2kg_1600mm.json", "example_fixed_wing_label"),
+    ("flying_wing_1200mm.json", "example_flying_wing_label"),
+    ("quad_250_x.json", "example_quad_250_label"),
+    ("quad_275_x.json", "example_quad_275_label"),
+    ("hexa_550_x.json", "example_hexa_550_label"),
+    ("vtol_quadplane.json", "example_vtol_label"),
+];
+
 /// Etkin sekmenin karşılık geldiği çekirdek adım (varsa).
 pub fn active_step(p: &Project, tab: Tab) -> Option<StepId> {
     super::simple_steps::step_for_tab(tab, p.drone_type)
@@ -295,13 +322,7 @@ impl App {
                 ui.close();
             }
             ui.menu_button(t("menu_examples"), |ui| {
-                for (file, key) in [
-                    ("fixed_wing_2kg_1600mm.json", "example_fixed_wing_label"),
-                    ("flying_wing_1200mm.json", "example_flying_wing_label"),
-                    ("quad_250_x.json", "example_quad_250_label"),
-                    ("quad_275_x.json", "example_quad_275_label"),
-                    ("vtol_quadplane.json", "example_vtol_label"),
-                ] {
+                for (file, key) in EXAMPLE_PROJECTS {
                     if ui.button(t(key)).clicked() {
                         self.load_example_project(file, t(key));
                         ui.close();
@@ -892,7 +913,7 @@ impl App {
                 );
             }
             if self.project.ui_level == UiLevel::Simple {
-                let reqs = wizard::step_required_params(step);
+                let reqs = wizard::step_required_params_for(step, self.project.drone_type);
                 if !reqs.is_empty() {
                     egui::CollapsingHeader::new(
                         RichText::new(t("wizard.card_req_header"))
@@ -1181,7 +1202,8 @@ impl App {
                             &[fmt_duration_min(endurance_min, h_l, min_l)],
                         ))
                         .size(font::CAPTION),
-                    );
+                    )
+                    .on_hover_text(endurance_tip(&self.project, model));
                     ui.separator();
 
                     if self.project.drone_type == DroneType::Multirotor {
@@ -1307,6 +1329,50 @@ mod tests {
             ..Default::default()
         };
         assert!(n.any());
+    }
+
+    /// Every project in `examples/` is offered in the Examples menu, loads, and has a label in
+    /// both languages.
+    #[test]
+    fn examples_menu_lists_every_example_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .expect("examples folder")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        on_disk.sort();
+        let mut in_menu: Vec<String> = EXAMPLE_PROJECTS
+            .iter()
+            .map(|(f, _)| f.to_string())
+            .collect();
+        in_menu.sort();
+        assert_eq!(in_menu, on_disk);
+        for (file, key) in EXAMPLE_PROJECTS {
+            crate::project::load_example(file).expect(file);
+            for lang in [crate::i18n::Lang::Tr, crate::i18n::Lang::En] {
+                assert_ne!(crate::i18n::t_lang(key, lang), key, "{key} {lang:?}");
+            }
+        }
+    }
+
+    /// The fixed-wing strip tooltip names both speeds and the cruise flight time.
+    #[test]
+    fn endurance_tip_explains_both_speeds() {
+        let lib = crate::calc::Library::embedded();
+        let p = Project::default();
+        let m = crate::calc::evaluate(&p, &lib);
+        for lang in [crate::i18n::Lang::Tr, crate::i18n::Lang::En] {
+            let tip = crate::i18n::with_lang(lang, || endurance_tip(&p, &m));
+            assert!(!tip.contains('{'), "{tip}");
+            assert!(tip.contains(&super::super::components::format::fmt_num(m.perf_cr.v, 1)));
+            assert!(tip.contains(&super::super::components::format::fmt_num(m.perf_end.v, 1)));
+        }
+        let mut mr = Project::default();
+        mr.set_drone_type(DroneType::Multirotor);
+        let m = crate::calc::evaluate(&mr, &lib);
+        assert!(!endurance_tip(&mr, &m).is_empty());
     }
 
     #[test]

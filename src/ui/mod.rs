@@ -990,7 +990,9 @@ impl App {
                                 &[&res.deleted_paths.len().to_string()],
                             );
                             // Hata varsa pencere açık kalır ki kullanıcı başarısız yolları görebilsin.
-                            if res.detached_spawned && res.failed_paths.is_empty() {
+                            if (res.detached_spawned || res.program_removed)
+                                && res.failed_paths.is_empty()
+                            {
                                 std::thread::spawn(|| {
                                     std::thread::sleep(std::time::Duration::from_millis(800));
                                     std::process::exit(0);
@@ -1682,7 +1684,8 @@ satır 2"
         for dt in crate::project::DroneType::ALL {
             let ctx = egui::Context::default();
             let mut app = super::App::new_headless(&ctx, dt);
-            app.project.m_avionics = 0.0;
+            // A negative payload breaks the Weight step of every drone type.
+            app.project.m_payload = -1.0;
             app.project.set_ui_level(UiLevel::Simple);
             app.tab = super::Tab::FlightSim;
             run_app_frames(&mut app, &ctx, 1440.0, 3);

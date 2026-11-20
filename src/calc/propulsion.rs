@@ -63,13 +63,8 @@ pub fn propulsion(i: &PropIn) -> PropOut {
     let p_elec_static = p_shaft_static / eta_el;
     let v_tip_max = i.m_tip_max * i.a_sound;
     let rpm_max = crate::physics::rotor::rpm_at_tip_speed(v_tip_max, i.d_prop);
-    // Tepe elektrik gücü: statik kalkış ile seyir/tırmanış tasarım gücünden büyük olanı.
-    let p_elec_peak = p_elec_static.max(i.p_elec_design);
-    let p_motor_suggest = p_elec_peak * i.motor_margin;
-    // Batarya akımı motor güç payı içermez (pay motor boyutlandırma içindir); gerilim nominal alınır (spec Bölüm 7).
-    let i_peak = p_elec_peak / i.pack_voltage;
     let rpm_cr = i.v_cr / (1.0 - i.slip) / i.pitch * 60.0;
-    PropOut {
+    let mut o = PropOut {
         t_cr,
         p_shaft_cr,
         p_elec_cr: p_shaft_cr / eta_el,
@@ -81,14 +76,26 @@ pub fn propulsion(i: &PropIn) -> PropOut {
         p_elec_static,
         v_tip_max,
         rpm_max,
-        p_motor_suggest,
-        i_peak,
-        c_rate: i_peak / i.pack_capacity_ah,
         rpm_cr,
         rpm_ok: rpm_cr <= rpm_max,
-        current_ok: i_peak <= i.pack_max_cont_a,
-        installed_ok: i.p_installed_elec >= p_elec_peak,
-    }
+        ..PropOut::default()
+    };
+    apply_peak(&mut o, i, i.p_elec_design);
+    o
+}
+
+/// Tepe güçten türeyen değerleri (motor önerisi, tepe akım, C oranı, akım ve kurulu güç
+/// denetimleri) `o.p_elec_static` ve verilen tasarım gücünden yeniden hesaplar. Kalibrasyon
+/// elektrik güçlerini değiştirdiğinde bu türetilmiş değerler de bununla güncellenir.
+pub fn apply_peak(o: &mut PropOut, i: &PropIn, p_elec_design: f64) {
+    // Tepe elektrik gücü: statik kalkış ile seyir/tırmanış tasarım gücünden büyük olanı.
+    let p_elec_peak = o.p_elec_static.max(p_elec_design);
+    o.p_motor_suggest = p_elec_peak * i.motor_margin;
+    // Batarya akımı motor güç payı içermez (pay motor boyutlandırma içindir); gerilim nominal alınır (spec Bölüm 7).
+    o.i_peak = p_elec_peak / i.pack_voltage;
+    o.c_rate = o.i_peak / i.pack_capacity_ah;
+    o.current_ok = o.i_peak <= i.pack_max_cont_a;
+    o.installed_ok = i.p_installed_elec >= p_elec_peak;
 }
 
 #[cfg(test)]

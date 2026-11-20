@@ -17,9 +17,11 @@ use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
 use egui::{RichText, Ui};
 
-/// Uzman sekmesinden sihirbaz adımı karşılığı (karşılığı olmayan sekmeler `None`).
+/// Sekmenin basit mod adımı (karşılığı olmayan sekmeler `None`). "Multirotor" sekmesi çerçeve
+/// adımıyla başlar; ekranda itki ve pil sorularını da gösterir (`steps::simple_steps_for`).
 pub fn step_for_tab(tab: super::Tab, dt: DroneType) -> Option<StepId> {
     use super::Tab;
+    let mr = dt == DroneType::Multirotor;
     match tab {
         Tab::Mission => Some(StepId::Mission),
         Tab::Weight => Some(StepId::Weight),
@@ -28,14 +30,14 @@ pub fn step_for_tab(tab: super::Tab, dt: DroneType) -> Option<StepId> {
         Tab::DesignPoint => Some(StepId::DesignPoint),
         Tab::Endurance => Some(StepId::Endurance),
         Tab::Propulsion => Some(StepId::Propulsion),
-        Tab::Stability => Some(StepId::Stability),
-        Tab::Structure => Some(if dt == DroneType::Multirotor {
+        Tab::Stability => Some(if mr { StepId::MrCG } else { StepId::Stability }),
+        Tab::Structure => Some(if mr {
             StepId::MrStructure
         } else {
             StepId::Structure
         }),
-        Tab::Multirotor
-        | Tab::Summary
+        Tab::Multirotor => Some(StepId::MrFrame),
+        Tab::Summary
         | Tab::Schematic
         | Tab::WindTunnel
         | Tab::Signature

@@ -424,6 +424,10 @@ pub struct Project {
     // --- Ölçüm tabanlı kalibrasyon
     #[serde(default)]
     pub calibration: crate::calibration::AppliedCalibration,
+
+    // --- Kontrol yüzeyleri (boş = `defaults_for_project` varsayılanları)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_surfaces: Vec<crate::control_surface::ControlSurfaceSpec>,
 }
 
 fn default_fw_blades() -> u32 {
@@ -597,6 +601,7 @@ impl Default for Project {
             // Yarışma şablonu varsayılanları
             competition: crate::competition::ProjectCompetitionConfig::default(),
             calibration: crate::calibration::AppliedCalibration::default(),
+            control_surfaces: Vec::new(),
         }
     }
 }
@@ -761,6 +766,16 @@ impl Project {
     }
 
     /// Drone türüne göre varsayılan konfigürasyon ayarlarını senkronize eder.
+    /// Etkin kontrol yüzeyleri: kullanıcı listesi boşsa platform/kuyruk tipine göre ders
+    /// kitabı varsayılanları ([`crate::control_surface::defaults_for_project`]).
+    pub fn effective_control_surfaces(&self) -> Vec<crate::control_surface::ControlSurfaceSpec> {
+        if self.control_surfaces.is_empty() {
+            crate::control_surface::defaults_for_project(self)
+        } else {
+            self.control_surfaces.clone()
+        }
+    }
+
     pub fn set_drone_type(&mut self, dt: DroneType) {
         self.drone_type = dt;
         self.wizard_step = 0;

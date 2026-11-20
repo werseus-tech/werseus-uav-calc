@@ -15,8 +15,9 @@ pub const EMBEDDED_MOTORS: &str = include_str!("../../data/motors.json");
 pub const EMBEDDED_PROPS: &str = include_str!("../../data/props.json");
 pub const EMBEDDED_ESCS: &str = include_str!("../../data/escs.json");
 
+/// Raw data folder on the repository's default branch (`master`; there is no `main` branch).
 pub const GITHUB_RAW_BASE_URL: &str =
-    "https://raw.githubusercontent.com/werseus-tech/werseus-uav-calc/main/data";
+    "https://raw.githubusercontent.com/werseus-tech/werseus-uav-calc/master/data";
 
 /// Güvenlik İzin Listesi (Whitelist): Yalnızca bilinen ve onaylanmış 5 veri dosyası işlenir.
 pub const ALLOWED_DATA_FILES: [&str; 5] = [
@@ -710,6 +711,36 @@ pub fn update_database(cancel_flag: Option<&AtomicBool>) -> Result<DatabaseInfo,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_url_points_at_the_default_branch() {
+        assert!(
+            super::GITHUB_RAW_BASE_URL.ends_with("/werseus-uav-calc/master/data"),
+            "{}",
+            super::GITHUB_RAW_BASE_URL
+        );
+    }
+
+    /// The manifest date is not older than any data file it lists.
+    #[test]
+    fn manifest_date_is_not_older_than_its_data_files() {
+        let manifest = super::load_embedded_manifest();
+        for src in [
+            super::EMBEDDED_CELLS,
+            super::EMBEDDED_PACKS,
+            super::EMBEDDED_MOTORS,
+            super::EMBEDDED_PROPS,
+            super::EMBEDDED_ESCS,
+        ] {
+            let v: serde_json::Value = serde_json::from_str(src).expect("data file");
+            let updated = v["updated"].as_str().expect("updated date");
+            assert!(
+                manifest.updated.as_str() >= updated,
+                "manifest {} older than data file {updated}",
+                manifest.updated
+            );
+        }
+    }
+
     use super::*;
 
     struct MockFetcher {

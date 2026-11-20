@@ -415,11 +415,21 @@ pub fn ai_settings_form(
             ui.add_space(space::S);
             ui.separator();
 
-            // Anahtar Saklama Seçimi
+            // Anahtar Saklama Seçimi (kalıcı depo yalnız Windows Kimlik Bilgisi Yöneticisi'dir)
             ui.label(t("ai.storage_mode"));
             let old_store_in_wincred = config.store_in_wincred;
-            ui.radio_value(&mut config.store_in_wincred, false, t("ai.storage_session"));
-            ui.radio_value(&mut config.store_in_wincred, true, t("ai.storage_wincred"));
+            for &persistent in storage_mode_options() {
+                let label = if persistent {
+                    t("ai.storage_wincred")
+                } else {
+                    t("ai.storage_session")
+                };
+                ui.radio_value(&mut config.store_in_wincred, persistent, label);
+            }
+            if !storage_mode_options().contains(&config.store_in_wincred) {
+                // Ör. Windows'ta kaydedilmiş ayar Linux'ta açıldı: anahtar yalnız bellekte durur.
+                config.store_in_wincred = false;
+            }
             if old_store_in_wincred != config.store_in_wincred {
                 cred_store.set_store_in_wincred(config.store_in_wincred);
             }
@@ -427,6 +437,16 @@ pub fn ai_settings_form(
             ui.add_space(space::XS);
             ui.colored_label(theme::tokens(ui).success, t("ai.key_security_notice"));
         }
+    }
+}
+
+/// Seçilebilir anahtar saklama kipleri (`true` = kalıcı Windows Kimlik Bilgisi Yöneticisi).
+/// Başka sistemlerde kalıcı depo yoktur; yalnız oturum (bellek) seçeneği gösterilir.
+pub fn storage_mode_options() -> &'static [bool] {
+    if cfg!(windows) {
+        &[false, true]
+    } else {
+        &[false]
     }
 }
 
@@ -499,4 +519,14 @@ pub fn show_cloud_warning_dialog(
                 }
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn credential_manager_option_only_on_windows() {
+        let opts = super::storage_mode_options();
+        assert!(opts.contains(&false), "session storage is always offered");
+        assert_eq!(opts.contains(&true), cfg!(windows));
+    }
 }

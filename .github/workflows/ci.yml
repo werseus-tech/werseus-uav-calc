@@ -17,7 +17,7 @@ jobs:
       - name: Depoyu Klonla (Checkout)
         uses: actions/checkout@v4
 
-      # Araç zinciri depodaki rust-toolchain.toml ile sabit (stable-x86_64-pc-windows-msvc).
+      # rust-toolchain.toml yalnız kanalı sabitler (stable); hedef burada açıkça MSVC seçilir.
       - name: Rust MSVC Araç Zincirini Kur
         uses: dtolnay/rust-toolchain@master
         with:
