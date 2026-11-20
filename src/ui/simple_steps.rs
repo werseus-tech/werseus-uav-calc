@@ -54,6 +54,7 @@ pub fn step_for_tab(tab: super::Tab, dt: DroneType) -> Option<StepId> {
         | Tab::ControlTuning
         | Tab::Library
         | Tab::Regulation
+        | Tab::Competition
         | Tab::ThermalPower
         | Tab::Acoustics
         | Tab::ComputeBudget

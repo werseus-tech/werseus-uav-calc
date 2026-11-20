@@ -5,6 +5,7 @@ pub mod aero_simple;
 pub mod ai;
 pub mod bom;
 pub mod cad_fast;
+pub mod competition;
 pub mod components;
 pub mod computebudget;
 pub mod controltuning;
@@ -96,6 +97,7 @@ pub enum Tab {
     Acoustics,
     ThermalPower,
     Regulation,
+    Competition,
     Library,
     ControlTuning,
     Bom,
@@ -137,6 +139,7 @@ impl Tab {
             Tab::Acoustics => t("acoustics.tab"),
             Tab::ThermalPower => t("thermalpower.tab"),
             Tab::Regulation => t("regulation.tab"),
+            Tab::Competition => t("competition.tab"),
             Tab::Library => t("tab_library"),
             Tab::ControlTuning => t("controltuning.tab"),
             Tab::Bom => t("bom.tab"),
@@ -163,6 +166,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Competition,
                 Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Multirotor,
@@ -204,6 +208,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Competition,
                 Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Geometry,
@@ -251,6 +256,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Competition,
                 Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Geometry,
@@ -341,6 +347,7 @@ pub struct App {
     pub dw_state: downwash::DwState,
     pub sig_state: signature::SigState,
     pub opt_state: optimizer::OptState,
+    pub comp_state: competition::CompetitionUiState,
 
     // Topluluk Veritabanı Alanları
     pub db_updating: bool,
@@ -449,6 +456,7 @@ impl App {
             dw_state: downwash::DwState::default(),
             sig_state: signature::SigState::default(),
             opt_state: optimizer::OptState::default(),
+            comp_state: competition::CompetitionUiState::default(),
             db_updating: false,
             db_cancel_flag: None,
             db_update_rx: None,
@@ -532,6 +540,7 @@ impl App {
             dw_state: downwash::DwState::default(),
             sig_state: signature::SigState::default(),
             opt_state: optimizer::OptState::default(),
+            comp_state: competition::CompetitionUiState::default(),
             db_updating: false,
             db_cancel_flag: None,
             db_update_rx: None,
@@ -1261,7 +1270,7 @@ mod side_windows_tests;
 mod tests {
     /// Every `Tab` variant, in declaration order. The exhaustive match below makes adding a
     /// variant without updating this list a compile error.
-    const ALL_TABS: [super::Tab; 36] = {
+    const ALL_TABS: [super::Tab; 37] = {
         use super::Tab::*;
         [
             Summary,
@@ -1285,6 +1294,7 @@ mod tests {
             Acoustics,
             ThermalPower,
             Regulation,
+            Competition,
             Library,
             ControlTuning,
             Bom,
@@ -1310,9 +1320,9 @@ mod tests {
             Summary | Mission | Multirotor | Weight | Geometry | Aero | DesignPoint | Endurance
             | Propulsion | Stability | Structure | Schematic | WindTunnel | FlowTunnel
             | FlightSim | PropCurves | StructFea | ComputeBudget | Acoustics | ThermalPower
-            | Regulation | Library | ControlTuning | Bom | Reliability | MissionEnergy | RfEmi
-            | FlightLog | SensorFov | Downwash | Wiring | Topology | ThrustStand | Swarm
-            | Signature | Optimizer => {}
+            | Regulation | Competition | Library | ControlTuning | Bom | Reliability
+            | MissionEnergy | RfEmi | FlightLog | SensorFov | Downwash | Wiring | Topology
+            | ThrustStand | Swarm | Signature | Optimizer => {}
         }
     }
 

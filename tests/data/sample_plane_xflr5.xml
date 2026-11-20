@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE explane>
+<explane version="1.0">
+    <Units>
+        <length_unit_to_meter>1</length_unit_to_meter>
+        <mass_unit_to_kg>1</mass_unit_to_kg>
+    </Units>
+    <Plane>
+        <Name>Sample Trainer</Name>
+        <has_body>false</has_body>
+        <wing>
+            <Name>Main Wing</Name>
+            <Type>MAINWING</Type>
+            <Position>0.2, 0, 0</Position>
+            <Symetric>true</Symetric>
+            <isFin>false</isFin>
+            <Sections>
+                <Section>
+                    <y_position>0</y_position>
+                    <Chord>0.3</Chord>
+                    <xOffset>0</xOffset>
+                    <Dihedral>2</Dihedral>
+                    <Twist>0</Twist>
+                    <Left_Side_FoilName>NACA 2412</Left_Side_FoilName>
+                    <Right_Side_FoilName>NACA 2412</Right_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>0.6</y_position>
+                    <Chord>0.3</Chord>
+                    <xOffset>0</xOffset>
+                    <Dihedral>2</Dihedral>
+                    <Twist>0</Twist>
+                    <Left_Side_FoilName>NACA 2412</Left_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>0.9</y_position>
+                    <Chord>0.18</Chord>
+                    <xOffset>0.06</xOffset>
+                    <Dihedral>0</Dihedral>
+                    <Twist>-2</Twist>
+                    <Left_Side_FoilName>NACA 2412</Left_Side_FoilName>
+                </Section>
+            </Sections>
+        </wing>
+        <wing>
+            <Name>Elevator</Name>
+            <Type>ELEVATOR</Type>
+            <Position>1.0, 0, 0</Position>
+            <Symetric>true</Symetric>
+            <isFin>false</isFin>
+            <Sections>
+                <Section><y_position>0</y_position><Chord>0.15</Chord><Left_Side_FoilName>NACA 0009</Left_Side_FoilName></Section>
+                <Section><y_position>0.3</y_position><Chord>0.15</Chord></Section>
+            </Sections>
+        </wing>
+        <wing>
+            <Name>Fin</Name>
+            <Type>FIN</Type>
+            <Position>1.0, 0, 0</Position>
+            <Symetric>false</Symetric>
+            <isFin>true</isFin>
+            <Sections>
+                <Section><y_position>0</y_position><Chord>0.15</Chord></Section>
+                <Section><y_position>0.2</y_position><Chord>0.15</Chord></Section>
+            </Sections>
+        </wing>
+    </Plane>
+</explane>

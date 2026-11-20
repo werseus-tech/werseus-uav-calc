@@ -355,6 +355,10 @@ pub struct Project {
     pub expert_mode: bool,
     pub wizard_step: usize,
     pub step_states: Vec<WizardStepState>,
+
+    // --- Yarışma kuralları ve özelleştirmeleri
+    #[serde(default)]
+    pub competition: crate::competition::ProjectCompetitionConfig,
 }
 
 impl Default for Project {
@@ -516,6 +520,9 @@ impl Default for Project {
             expert_mode: false,
             wizard_step: 0,
             step_states: Vec::new(),
+
+            // Yarışma şablonu varsayılanları
+            competition: crate::competition::ProjectCompetitionConfig::default(),
         }
     }
 }
@@ -914,5 +921,34 @@ mod tests {
             assert_eq!(loaded.drone_type, DroneType::VtolQuadplane);
             assert_eq!(loaded.tail_kind, kind);
         }
+    }
+
+    #[test]
+    fn competition_config_roundtrips_and_old_json_defaults() {
+        let mut p = Project::default();
+        p.competition.selected_template_id = "sae_aero_micro".into();
+        p.competition
+            .set_rule_override("sae_aero_micro", "sae_mic_mtow", 2.5, None, true);
+        p.competition.add_custom_rule(
+            "sae_aero_micro",
+            crate::competition::CompetitionRule {
+                id: "custom_1".into(),
+                desc_tr: "Özel".into(),
+                desc_en: "Custom".into(),
+                metric: crate::competition::RuleMetric::PayloadKg,
+                comparison: crate::competition::Comparison::Min,
+                limit: 0.4,
+                limit_max: None,
+                severity: crate::competition::Severity::Should,
+                enabled: true,
+            },
+        );
+        let json = p.to_json().unwrap();
+        let loaded = Project::from_json(&json).unwrap();
+        assert_eq!(loaded.competition, p.competition);
+
+        let old = Project::from_json(r#"{"name": "Old"}"#).unwrap();
+        assert_eq!(old.competition.selected_template_id, "teknofest_fixed_wing");
+        assert!(old.competition.customizations.is_empty());
     }
 }

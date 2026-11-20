@@ -980,6 +980,15 @@ impl App {
             Some(super::steps::CenterSlot::Regulation) => {
                 super::regulation::show(ui, &self.project, model);
             }
+            Some(super::steps::CenterSlot::Competition) => {
+                super::competition::show(
+                    ui,
+                    &mut self.project,
+                    model,
+                    &self.lib,
+                    &mut self.comp_state,
+                );
+            }
             Some(super::steps::CenterSlot::Library) => {
                 super::library::show(ui, &mut self.project, &mut self.library_ui);
             }
@@ -1244,5 +1253,6 @@ mod tests {
         assert_eq!(active_step(&p, Tab::Topology), None);
         assert_eq!(active_step(&p, Tab::ThrustStand), None);
         assert_eq!(active_step(&p, Tab::Swarm), None);
+        assert_eq!(active_step(&p, Tab::Competition), None);
     }
 }

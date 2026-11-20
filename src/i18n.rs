@@ -518,6 +518,12 @@ mod tests {
             include_str!("ui/rfemi.rs"),
             include_str!("ui/thruststand.rs"),
             include_str!("thruststand/sitl.rs"),
+            include_str!("competition/mod.rs"),
+            include_str!("competition/templates.rs"),
+            include_str!("competition/check.rs"),
+            include_str!("competition/compare.rs"),
+            include_str!("competition/interop.rs"),
+            include_str!("ui/competition.rs"),
         ];
 
         let tr = tr_table();

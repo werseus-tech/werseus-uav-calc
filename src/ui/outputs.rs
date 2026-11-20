@@ -67,6 +67,9 @@ pub struct OutputsUi {
     init_for: Option<DroneType>,
     /// Backend choice, formats and Python detection of the fast (build123d) backend.
     pub fast: super::cad_fast::FastUi,
+    /// Airfoil .dat format choice and status for interoperability import/export.
+    pub interop_fmt: crate::competition::interop::AirfoilDatFormat,
+    pub interop_status: Option<(bool, String)>,
 }
 
 impl OutputsUi {
@@ -463,6 +466,24 @@ pub fn show(
             }
         });
     }
+
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(RichText::new(t("competition.interop_heading")).strong())
+        .id_salt("out_interop_hdr")
+        .default_open(false)
+        .show(ui, |ui| {
+            super::competition::interop_controls(
+                ui,
+                p,
+                m,
+                &mut st.interop_fmt,
+                &mut st.interop_status,
+            );
+            if let Some((ok, ref msg)) = st.interop_status {
+                let col = if ok { tk.success } else { tk.danger };
+                ui.colored_label(col, msg);
+            }
+        });
 
     let Some(sum) = st.summary.clone() else {
         return;

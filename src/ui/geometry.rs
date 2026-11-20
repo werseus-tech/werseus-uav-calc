@@ -293,18 +293,39 @@ fn airfoil_selector(ui: &mut Ui, p: &mut Project) {
         });
     } else {
         ui.label(tf("geo.current_profile_name", &[&p.airfoil.name]));
-        if ui.button(t("geo.btn_load_dat")).clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                .pick_file()
-            {
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
-                        p.airfoil = prof;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("geo.btn_load_dat")).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                    .pick_file()
+                {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        if let Ok(prof) = crate::competition::interop::parse_airfoil_dat(
+                            &content,
+                            crate::i18n::current_lang(),
+                        ) {
+                            p.airfoil = prof;
+                        }
                     }
                 }
             }
-        }
+            if ui.button(t("competition.btn_export_dat")).clicked() {
+                if let Ok(body) = crate::competition::interop::export_airfoil_dat(
+                    &p.airfoil,
+                    crate::competition::interop::AirfoilDatFormat::Selig,
+                    crate::i18n::current_lang(),
+                ) {
+                    let def_name = format!("{}.dat", p.airfoil.name.replace(' ', "_"));
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                        .set_file_name(&def_name)
+                        .save_file()
+                    {
+                        let _ = std::fs::write(&path, body);
+                    }
+                }
+            }
+        });
     }
     ui.add_space(theme::space::XS);
     components::airfoil_preview(
