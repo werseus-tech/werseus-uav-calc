@@ -7,6 +7,7 @@ pub mod atmosphere;
 pub mod constraint;
 pub mod custom_battery;
 pub mod geometry;
+pub mod mission_radius;
 pub mod mr_structure;
 pub mod multirotor;
 pub mod performance;

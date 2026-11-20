@@ -444,6 +444,7 @@ pub fn battery_inputs(ui: &mut Ui, p: &mut Project, _m: &Model) {
             .decimals(1)
             .help(t("mr.profile_power_ratio.desc")),
     );
+    super::endurance::wind_inputs(ui, p);
 }
 
 pub fn battery_results(ui: &mut Ui, p: &mut Project, m: &Model) {
@@ -511,6 +512,7 @@ pub fn battery_results(ui: &mut Ui, p: &mut Project, m: &Model) {
             )),
         ],
     );
+    super::endurance::radius_results(ui, p, m);
     super::endurance::prop_model_compare(ui, p, m);
 }
 

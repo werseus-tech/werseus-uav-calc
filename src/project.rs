@@ -428,6 +428,13 @@ pub struct Project {
     // --- Kontrol yüzeyleri (boş = `defaults_for_project` varsayılanları)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_surfaces: Vec<crate::control_surface::ControlSurfaceSpec>,
+
+    // --- Görev rüzgârı (gidiş-dönüş yarıçapı, `calc::mission_radius`)
+    /// Steady wind speed for the out-and-back mission radius [m/s] (0 = still air).
+    pub mission_wind_ms: f64,
+    /// Direction the wind blows from, relative to the outbound track [deg]
+    /// (0 = headwind on the way out, 90 = crosswind, 180 = tailwind on the way out).
+    pub mission_wind_dir_deg: f64,
 }
 
 fn default_fw_blades() -> u32 {
@@ -602,6 +609,8 @@ impl Default for Project {
             competition: crate::competition::ProjectCompetitionConfig::default(),
             calibration: crate::calibration::AppliedCalibration::default(),
             control_surfaces: Vec::new(),
+            mission_wind_ms: 0.0,
+            mission_wind_dir_deg: 0.0,
         }
     }
 }

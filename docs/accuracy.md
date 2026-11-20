@@ -100,6 +100,16 @@ at the air temperature on the ground and at the steady cruise / hover temperatur
 motors of similar size list winding constants of tens of seconds and whole-motor constants of
 several minutes).
 
+## Mission radius with wind
+
+The Endurance and Multirotor tabs show the out-and-back radius in still air (half the
+still-air range) and in a steady wind (speed and direction from the outbound track) from the
+wind triangle: `R = T (V'² − Wa²) / (2 V')`, `V' = √(V² − Wc²)`, with `Wa` and `Wc` the
+along-track and crosswind components (FAA-H-8083-25, ch. 16). A unit test checks that the
+radius equals half the range at 0 m/s and the closed forms for head-, tail- and crosswind.
+Climb, descent, turns and an extra reserve are not included. For fixed wings the best radius
+over all airspeeds is also shown (flying faster into the wind pays).
+
 ## What is verified by automated tests
 
 | Check | Where | Meaning |

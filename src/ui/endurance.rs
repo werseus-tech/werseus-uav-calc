@@ -62,6 +62,76 @@ pub fn inputs(ui: &mut Ui, p: &mut Project, _m: &Model) {
             .help(t("end.input.v_cr.desc"))
             .note(Some(n)),
     );
+    wind_inputs(ui, p);
+}
+
+/// Wind for the out-and-back mission radius (speed and direction relative to the outbound
+/// track). Shared by the Endurance tab and the Multirotor tab.
+pub fn wind_inputs(ui: &mut Ui, p: &mut Project) {
+    section_header(ui, t("end.wind.section"));
+    number_row(
+        ui,
+        NumberInput::new(t("end.wind.speed"), &mut p.mission_wind_ms)
+            .unit("m/s")
+            .range(0.0, 30.0)
+            .decimals(1)
+            .help(t("end.wind.speed.desc")),
+    );
+    number_row(
+        ui,
+        NumberInput::new(t("end.wind.dir"), &mut p.mission_wind_dir_deg)
+            .unit("°")
+            .range(0.0, 360.0)
+            .decimals(0)
+            .help(t("end.wind.dir.desc")),
+    );
+}
+
+/// Out-and-back mission radius in still air and in the project's wind (wind triangle,
+/// [`crate::calc::mission_radius`]). Shared by the Endurance tab and the Multirotor tab.
+pub fn radius_results(ui: &mut Ui, p: &Project, m: &Model) {
+    use super::step_ui::CardExt;
+    let r = crate::calc::mission_radius::wind_radius(p, m);
+    let km = |x: f64| fmt(x / 1000.0, 1);
+    section_header(ui, t("end.radius.section"));
+    let mut list = vec![
+        card(
+            t("end.radius.still"),
+            km(r.still_air_m),
+            "km",
+            t("end.radius.still.desc"),
+        )
+        .d(tf("end.radius.at_speed_fmt", &[fmt(r.v_cruise, 1)])),
+        card(
+            t("end.radius.wind"),
+            km(r.at_direction_m),
+            "km",
+            t("end.radius.wind.desc"),
+        )
+        .d(tf(
+            "end.radius.wind_fmt",
+            &[fmt(p.mission_wind_ms, 1), fmt(p.mission_wind_dir_deg, 0)],
+        )),
+        card(
+            t("end.radius.along"),
+            km(r.along_track_m),
+            "km",
+            t("end.radius.along.desc"),
+        ),
+        card(
+            t("end.radius.cross"),
+            km(r.crosswind_m),
+            "km",
+            t("end.radius.cross.desc"),
+        ),
+    ];
+    if let (Some(b), Some(v)) = (r.best_m, r.best_v) {
+        list.push(
+            card(t("end.radius.best"), km(b), "km", t("end.radius.best.desc"))
+                .d(tf("end.radius.at_speed_fmt", &[fmt(v, 1)])),
+        );
+    }
+    cards(ui, &list);
 }
 
 /// Sağ panel: batarya kapasitesi ve hız noktaları performans tablosu.
@@ -116,6 +186,7 @@ pub fn results(ui: &mut Ui, p: &mut Project, m: &Model) {
         })
         .collect();
     cards(ui, &summary);
+    radius_results(ui, p, m);
     prop_model_compare(ui, p, m);
     let rows: Vec<TableRow> = pts
         .iter()
