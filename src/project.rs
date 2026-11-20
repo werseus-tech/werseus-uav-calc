@@ -431,10 +431,18 @@ pub struct Project {
 
     // --- Görev rüzgârı (gidiş-dönüş yarıçapı, `calc::mission_radius`)
     /// Steady wind speed for the out-and-back mission radius [m/s] (0 = still air).
+    #[serde(skip_serializing_if = "is_zero")]
     pub mission_wind_ms: f64,
     /// Direction the wind blows from, relative to the outbound track [deg]
     /// (0 = headwind on the way out, 90 = crosswind, 180 = tailwind on the way out).
+    #[serde(skip_serializing_if = "is_zero")]
     pub mission_wind_dir_deg: f64,
+}
+
+/// `skip_serializing_if` helper: leaves zero-valued optional fields out of saved files so
+/// projects without them round-trip unchanged.
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 fn default_fw_blades() -> u32 {
@@ -838,6 +846,18 @@ mod tests {
         assert_eq!(q.mr_arm_count, 4);
         assert!(!q.expert_mode);
         assert_eq!(q.wizard_step, 0);
+    }
+
+    #[test]
+    fn mission_wind_is_omitted_when_zero_and_round_trips() {
+        let mut p = Project::default();
+        let s = p.to_json().unwrap();
+        assert!(!s.contains("mission_wind"), "zero wind must not be saved");
+        assert_eq!(Project::from_json(&s).unwrap().mission_wind_ms, 0.0);
+        p.mission_wind_ms = 6.5;
+        p.mission_wind_dir_deg = 45.0;
+        let q = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!((q.mission_wind_ms, q.mission_wind_dir_deg), (6.5, 45.0));
     }
 
     #[test]

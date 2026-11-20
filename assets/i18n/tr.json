@@ -479,6 +479,7 @@
   "end.radius.still.desc": "Uçağın kullanılabilir batarya enerjisiyle seyir hızında ne kadar uzağa gidip geri dönebileceği: durgun havadaki menzilin yarısı. Tırmanış, dönüşler ve ek yedek dahil değildir.",
   "end.radius.at_speed_fmt": "{0} m/s hava hızında",
   "end.radius.wind": "Rüzgârda yarıçap",
+  "end.radius.unreachable": "Dönülemez",
   "end.radius.wind.desc": "Yukarıdaki rüzgârla seyir hızında gidiş-dönüş yarıçapı (rüzgâr üçgeni: uçak yan rüzgâra karşı yengeç açısıyla uçar; rüzgâra karşı ayak daha yavaştır). Her rüzgâr yarıçapı kısaltır.",
   "end.radius.wind_fmt": "{1}° yönünden {0} m/s",
   "end.radius.along": "Yarıçap, rota boyunca rüzgâr",

@@ -93,7 +93,19 @@ pub fn radius_results(ui: &mut Ui, p: &Project, m: &Model) {
     use super::step_ui::CardExt;
     let r = crate::calc::mission_radius::wind_radius(p, m);
     let km = |x: f64| fmt(x / 1000.0, 1);
+    // A zero radius in a wind means the aircraft cannot get back (wind at or above airspeed).
+    let windy = p.mission_wind_ms > 0.0;
+    let km_w = |x: f64| {
+        if windy && x <= 0.0 {
+            (t("end.radius.unreachable").to_string(), "")
+        } else {
+            (km(x), "km")
+        }
+    };
     section_header(ui, t("end.radius.section"));
+    let (wind_v, wind_u) = km_w(r.at_direction_m);
+    let (along_v, along_u) = km_w(r.along_track_m);
+    let (cross_v, cross_u) = km_w(r.crosswind_m);
     let mut list = vec![
         card(
             t("end.radius.still"),
@@ -104,8 +116,8 @@ pub fn radius_results(ui: &mut Ui, p: &Project, m: &Model) {
         .d(tf("end.radius.at_speed_fmt", &[fmt(r.v_cruise, 1)])),
         card(
             t("end.radius.wind"),
-            km(r.at_direction_m),
-            "km",
+            wind_v,
+            wind_u,
             t("end.radius.wind.desc"),
         )
         .d(tf(
@@ -114,20 +126,21 @@ pub fn radius_results(ui: &mut Ui, p: &Project, m: &Model) {
         )),
         card(
             t("end.radius.along"),
-            km(r.along_track_m),
-            "km",
+            along_v,
+            along_u,
             t("end.radius.along.desc"),
         ),
         card(
             t("end.radius.cross"),
-            km(r.crosswind_m),
-            "km",
+            cross_v,
+            cross_u,
             t("end.radius.cross.desc"),
         ),
     ];
     if let (Some(b), Some(v)) = (r.best_m, r.best_v) {
+        let (bv, bu) = km_w(b);
         list.push(
-            card(t("end.radius.best"), km(b), "km", t("end.radius.best.desc"))
+            card(t("end.radius.best"), bv, bu, t("end.radius.best.desc"))
                 .d(tf("end.radius.at_speed_fmt", &[fmt(v, 1)])),
         );
     }

@@ -479,6 +479,7 @@
   "end.radius.still.desc": "How far the aircraft can fly out and still return at cruise speed with the usable battery energy: half the still-air range. Climb, turns and extra reserve are not included.",
   "end.radius.at_speed_fmt": "at {0} m/s airspeed",
   "end.radius.wind": "Radius in the wind",
+  "end.radius.unreachable": "Cannot return",
   "end.radius.wind.desc": "Out-and-back radius at cruise speed with the wind above (wind triangle: the aircraft crabs into the crosswind; the leg into the wind is slower). Any wind shortens the radius.",
   "end.radius.wind_fmt": "{0} m/s from {1}°",
   "end.radius.along": "Radius, wind along the track",
