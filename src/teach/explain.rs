@@ -5,9 +5,8 @@
 use crate::calc::Model;
 use crate::formulas::{self, DetailLevel, detail_level_from_settings};
 use crate::i18n::{Lang, t_lang, with_lang};
-use crate::project::{DroneType, Project};
+use crate::project::{DroneType, Project, UiLevel};
 use crate::teach::lessons::lesson_for_id;
-use crate::teach::state::StudentLevel;
 
 /// Açıklanabilir kritik tasarım sonuçları.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +93,7 @@ fn intuition_from_registry(
     reg: &formulas::Formula,
     p: &Project,
     m: &Model,
-    level: StudentLevel,
+    level: UiLevel,
     lang: Lang,
 ) -> String {
     match detail_level_from_settings(level) {
@@ -146,7 +145,7 @@ pub fn explain_metric(
     metric: ResultMetric,
     p: &Project,
     m: &Model,
-    level: StudentLevel,
+    level: UiLevel,
     lang: Lang,
 ) -> StaticExplanation {
     let lesson_id = metric.related_lesson_id();
@@ -433,7 +432,7 @@ pub fn build_socratic_teacher_prompts(
     metric: ResultMetric,
     p: &Project,
     m: &Model,
-    level: StudentLevel,
+    level: UiLevel,
     lang: Lang,
 ) -> (String, String) {
     let expl = explain_metric(metric, p, m, level, lang);
@@ -448,8 +447,8 @@ pub fn build_socratic_teacher_prompts(
              3. Sayı UYDURMA. Yalnızca bağlamda verilen doğrulanmış proje sayılarını kullan.\n\
              4. Çıktı formatı tam olarak şu JSON olmalıdır:\n\
              {{\n  \"explanation\": \"Sokratik öğretmen yönlendirmesi ve soru.\",\n  \"changes\": []\n}}\n",
-            level.label(Lang::Tr),
-            level.description(Lang::Tr)
+            level.label_lang(Lang::Tr),
+            level.teach_description(Lang::Tr)
         ),
         Lang::En => format!(
             "You are the patient, inquisitive Socratic UAV design teacher of 'WerSeuS – UAV Calc'.\n\
@@ -460,8 +459,8 @@ pub fn build_socratic_teacher_prompts(
              3. DO NOT hallucinate numbers. Use only the exact calculated engineering data provided in context.\n\
              4. The output must strictly be JSON:\n\
              {{\n  \"explanation\": \"Socratic teacher guidance and question.\",\n  \"changes\": []\n}}\n",
-            level.label(Lang::En),
-            level.description(Lang::En)
+            level.label_lang(Lang::En),
+            level.teach_description(Lang::En)
         ),
     };
 
@@ -526,7 +525,7 @@ mod tests {
         let lib = Library::embedded();
         let m = evaluate(&p, &lib);
 
-        for level in StudentLevel::ALL {
+        for level in UiLevel::ALL {
             for lang in [Lang::Tr, Lang::En] {
                 let expl = explain_metric(ResultMetric::VStall, &p, &m, level, lang);
                 assert!(!expl.metric_name.is_empty());
@@ -550,16 +549,11 @@ mod tests {
         let p = Project::default();
         let m = evaluate(&p, &Library::embedded());
         for lang in [Lang::Tr, Lang::En] {
-            let b = explain_metric(ResultMetric::VStall, &p, &m, StudentLevel::Beginner, lang);
-            let a = explain_metric(ResultMetric::VStall, &p, &m, StudentLevel::Advanced, lang);
+            let b = explain_metric(ResultMetric::VStall, &p, &m, UiLevel::Simple, lang);
+            let a = explain_metric(ResultMetric::VStall, &p, &m, UiLevel::Expert, lang);
             assert_ne!(b.intuition, a.intuition, "seviye metni etkilemeli");
-            let (sys, user) = build_socratic_teacher_prompts(
-                ResultMetric::VStall,
-                &p,
-                &m,
-                StudentLevel::Beginner,
-                lang,
-            );
+            let (sys, user) =
+                build_socratic_teacher_prompts(ResultMetric::VStall, &p, &m, UiLevel::Simple, lang);
             assert!(sys.contains("[]"));
             assert!(user.contains(&format!("{:.2}", m.weight.m_mtow)));
             assert!(user.contains(&b.current_value_str));
@@ -568,6 +562,7 @@ mod tests {
 
     #[test]
     fn teacher_settings_roundtrip_json_without_disk() {
+        use crate::teach::state::StudentLevel;
         let mut t = crate::teach::TeacherSettings::default();
         t.level = StudentLevel::Advanced;
         t.set_lesson_completed(3, true);

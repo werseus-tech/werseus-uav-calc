@@ -29,7 +29,7 @@ pub fn generate_classroom_report(
         teacher.student_name.trim()
     };
 
-    let level_str = teacher.level.label(lang);
+    let level_str = project.ui_level.label_lang(lang);
     let platform_str = project.drone_type.label();
 
     // 1. Başlık ve Öğrenci Üstbilgisi

@@ -19,15 +19,17 @@ pub mod nav;
 mod overflow_tests;
 
 use super::components::{self, StepVisual, step_item, step_item_with_tip};
+use super::tabs::Phase;
 use super::theme::{self, ThemeChoice, font, radius, space};
 use super::viewport3d::{self, ViewportState};
 use super::wizard::{self, StepId};
 use super::{App, Tab};
 use crate::calc::Model;
 use crate::i18n::{t, tf};
-use crate::project::{DroneType, Project};
+use crate::project::{DroneType, Project, UiLevel};
 use egui::{RichText, Ui};
 use layout::ShellPrefs;
+use std::collections::BTreeMap;
 
 /// Kabuğun oturumluk görünüm durumu.
 pub struct ShellState {
@@ -35,6 +37,12 @@ pub struct ShellState {
     pub viewport: ViewportState,
     pub show_info_notes: bool,
     pub theme: ThemeChoice,
+    /// Sol gezinmedeki fazların açık/kapalı durumu (AppSettings ile kalıcıdır).
+    pub nav_phases_open: BTreeMap<String, bool>,
+    /// Başsız testlerde ayar dosyasına yazmayı önler.
+    pub persist_settings: bool,
+    /// Son açılan sekme (fazı otomatik açmak için).
+    pub last_tab: Option<Tab>,
     /// Son karede sol/sağ panelin dış dikdörtgeni (taşma testleri ve hata ayıklama için).
     /// `left_inputs`: sol paneldeki adım girdileri kutusu.
     pub panel_rects: PanelRects,
@@ -50,12 +58,39 @@ pub struct PanelRects {
 
 impl ShellState {
     pub fn new(theme: ThemeChoice) -> Self {
+        Self::with_settings(theme, BTreeMap::new(), false)
+    }
+
+    pub fn with_settings(
+        theme: ThemeChoice,
+        nav_phases_open: BTreeMap<String, bool>,
+        persist_settings: bool,
+    ) -> Self {
         Self {
             prefs: ShellPrefs::default(),
             viewport: ViewportState::default(),
             show_info_notes: false,
             theme,
+            nav_phases_open,
+            persist_settings,
+            last_tab: None,
             panel_rects: PanelRects::default(),
+        }
+    }
+
+    pub fn phase_open(&self, phase: Phase) -> bool {
+        self.nav_phases_open
+            .get(phase.key())
+            .copied()
+            .unwrap_or(true)
+    }
+
+    pub fn set_phase_open(&mut self, phase: Phase, open: bool) {
+        self.nav_phases_open.insert(phase.key().to_string(), open);
+        if self.persist_settings {
+            let mut s = crate::i18n::load_settings();
+            s.nav_phases_open = self.nav_phases_open.clone();
+            crate::i18n::save_settings(&s);
         }
     }
 }
@@ -99,13 +134,9 @@ impl CenterNeeds {
     }
 }
 
-/// Etkin adım (sihirbazda geçerli adım; uzman modunda sekmenin adım karşılığı).
+/// Etkin sekmenin karşılık geldiği çekirdek adım (varsa).
 pub fn active_step(p: &Project, tab: Tab) -> Option<StepId> {
-    if p.expert_mode {
-        super::simple_steps::step_for_tab(tab, p.drone_type)
-    } else {
-        Some(nav::current_step(p))
-    }
+    super::simple_steps::step_for_tab(tab, p.drone_type)
 }
 
 impl App {
@@ -199,21 +230,32 @@ impl App {
                     self.help_menu(ui);
                 }
                 ui.separator();
-                self.expert_toggle(ui, model);
-                let mut simple = self.project.aero_simple.simple_mode;
+                let mut level = self.project.ui_level;
                 if components::segmented(
                     ui,
-                    &mut simple,
+                    &mut level,
                     &[
-                        (true, t("aeros.mode_simple"), t("aeros.mode_simple.desc")),
                         (
-                            false,
-                            t("aeros.mode_advanced"),
-                            t("aeros.mode_advanced.desc"),
+                            UiLevel::Simple,
+                            t("ui.level.simple"),
+                            t("ui.level.simple_tip"),
+                        ),
+                        (
+                            UiLevel::Advanced,
+                            t("ui.level.advanced"),
+                            t("ui.level.advanced_tip"),
+                        ),
+                        (
+                            UiLevel::Expert,
+                            t("ui.level.expert"),
+                            t("ui.level.expert_tip"),
                         ),
                     ],
                 ) {
-                    self.project.aero_simple.simple_mode = simple;
+                    self.project.set_ui_level(level);
+                    if !Tab::tabs_for_level(self.project.drone_type, level).contains(&self.tab) {
+                        self.tab = Tab::Mission;
+                    }
                 }
             });
         });
@@ -349,29 +391,7 @@ impl App {
         }
     }
 
-    /// Uzman (serbest gezinme) anahtarı: tüm adımlar geçerli değilse kilitli (eski kural).
-    fn expert_toggle(&mut self, ui: &mut Ui, model: &Model) {
-        if wizard::all_steps_valid(&self.project, model) {
-            let mut on = self.project.expert_mode;
-            if components::toggle_chip(ui, &mut on, t("expert_mode"), t("ui.top.expert_tip"))
-                .changed()
-            {
-                self.project.expert_mode = on;
-                if on && !Tab::tabs_for(self.project.drone_type).contains(&self.tab) {
-                    self.tab = Tab::Summary;
-                }
-            }
-        } else {
-            let missing = wizard::first_invalid_step(&self.project, model)
-                .map(|(_, s, _)| s.title())
-                .unwrap_or(t("wizard.missing_step"));
-            let mut dummy = false;
-            ui.add_enabled(false, egui::Checkbox::new(&mut dummy, t("expert_mode")))
-                .on_disabled_hover_text(tf("wizard.expert_mode_missing_tooltip", &[missing]));
-        }
-    }
-
-    /// Sol panel: adım listesi + (taşınmış ekranlarda) girdiler.
+    /// Sol panel: fazlara göre gruplanmış sekme listesi + etkin adımın girdileri.
     pub(crate) fn shell_left_panel(
         &mut self,
         ui: &mut Ui,
@@ -381,33 +401,41 @@ impl App {
     ) {
         let tk = theme::tokens(ui);
         wizard::sync_wizard_steps(&mut self.project, model);
-        let mut entries = nav::entries(&self.project, model, self.tab);
-        if !self.project.expert_mode && self.tab == Tab::FlightSim {
-            // While the simulator is open no numbered step is the current one.
-            for e in &mut entries {
-                if e.selected {
-                    e.selected = false;
-                    e.visual = StepVisual::Available;
+        let sections = nav::nav_sections(&self.project, model, self.tab);
+
+        if self.shell.last_tab != Some(self.tab) {
+            let phase = self.tab.phase();
+            if !self.shell.phase_open(phase) {
+                self.shell.set_phase_open(phase, true);
+                let id = ui.make_persistent_id(("nav_phase", phase.key()));
+                if let Some(mut st) = egui::collapsing_header::CollapsingState::load(ui.ctx(), id) {
+                    st.set_open(true);
+                    st.store(ui.ctx());
                 }
             }
+            self.shell.last_tab = Some(self.tab);
         }
+
         if rail {
             ui.add_space(space::S);
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for e in &entries {
-                    let r = step_item(ui, e.number, e.title, e.visual, e.selected, true);
-                    if r.clicked() && e.clickable {
-                        let mut tab = self.tab;
-                        nav::select(&mut self.project, &mut tab, model, e.target);
-                        self.tab = tab;
+                for sec in &sections {
+                    for e in &sec.entries {
+                        let r = step_item(ui, e.number, e.title, e.visual, e.selected, true);
+                        if r.clicked() && e.clickable {
+                            let mut tab = self.tab;
+                            nav::select(&mut self.project, &mut tab, model, e.target);
+                            self.tab = tab;
+                        }
                     }
                 }
-                self.sim_entry(ui, model, true);
             });
             return;
         }
 
         ui.add_space(space::S);
+        let guided = nav::guided_tabs(&self.project);
+        let guided_idx = nav::guided_index(&self.project, self.tab);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(t("ui.left.title"))
@@ -415,35 +443,43 @@ impl App {
                     .strong()
                     .color(tk.text),
             );
-            if !self.project.expert_mode {
-                let total = entries.len();
-                let cur = nav::current_index(&self.project) + 1;
+            if let Some(idx) = guided_idx {
+                let total = guided.len().max(1);
+                let cur = idx + 1;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     components::badge(ui, components::Status::Info, &format!("{cur} / {total}"));
                 });
             }
         });
-        if self.project.expert_mode {
-            ui.label(
-                RichText::new(t("ui.left.expert_note"))
-                    .size(font::CAPTION)
-                    .color(tk.text_weak),
-            );
-        } else {
-            let done = entries
+        if self.project.ui_level == UiLevel::Simple && !guided.is_empty() {
+            let done = sections
                 .iter()
+                .flat_map(|s| s.entries.iter())
                 .filter(|e| e.visual == StepVisual::Done)
                 .count();
-            let frac = if entries.is_empty() {
-                0.0
-            } else {
-                done as f32 / entries.len() as f32
-            };
+            let frac = (done as f32 / guided.len() as f32).clamp(0.0, 1.0);
             ui.add(
                 egui::ProgressBar::new(frac)
                     .desired_height(4.0)
                     .fill(tk.accent),
             );
+        }
+        if let Some((_, fix_step, err)) = wizard::first_invalid_step(&self.project, model) {
+            ui.add_space(space::XS);
+            let step_name = nav::strip_step_prefix(fix_step.title());
+            components::banner(
+                ui,
+                components::Status::Warn,
+                &tf("ui.nav.locked_banner_fmt", &[step_name, err]),
+            );
+            if ui
+                .small_button(tf("ui.nav.fix_step_fmt", &[step_name]))
+                .clicked()
+            {
+                let mut tab = self.tab;
+                nav::go_to_step(&mut self.project, &mut tab, model, fix_step);
+                self.tab = tab;
+            }
         }
         ui.add_space(space::XS);
 
@@ -451,26 +487,51 @@ impl App {
             .id_salt("left_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for e in &entries {
-                    let tip = if e.visual == StepVisual::Locked {
-                        wizard::first_invalid_step(&self.project, model)
-                            .map(|(_, s, err)| tf("wizard.locked_step_tooltip", &[s.title(), err]))
-                            .unwrap_or_default()
-                    } else if !e.clickable {
-                        t("ui.left.visit_in_order").to_string()
-                    } else {
-                        String::new()
-                    };
-                    let r = step_item_with_tip(
-                        ui, e.number, e.title, e.visual, e.selected, false, &tip,
+                for sec in &sections {
+                    let id = ui.make_persistent_id(("nav_phase", sec.phase.key()));
+                    let default_open = self.shell.phase_open(sec.phase);
+                    let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        id,
+                        default_open,
                     );
-                    if r.clicked() && e.clickable {
-                        let mut tab = self.tab;
-                        nav::select(&mut self.project, &mut tab, model, e.target);
-                        self.tab = tab;
+                    let header_resp = state.show_header(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sec.title)
+                                    .size(font::CAPTION)
+                                    .strong()
+                                    .color(tk.text_weak),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    let _ = header_resp.body(|ui| {
+                        for e in &sec.entries {
+                            let tip = if let Some((fix_step, err)) = e.locked_reason {
+                                tf(
+                                    "wizard.locked_step_tooltip",
+                                    &[nav::strip_step_prefix(fix_step.title()), err],
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let r = step_item_with_tip(
+                                ui, e.number, e.title, e.visual, e.selected, false, &tip,
+                            );
+                            if r.clicked() && e.clickable {
+                                let mut tab = self.tab;
+                                nav::select(&mut self.project, &mut tab, model, e.target);
+                                self.tab = tab;
+                            }
+                        }
+                    });
+                    let now_open = egui::collapsing_header::CollapsingState::load(ui.ctx(), id)
+                        .map_or(default_open, |s| s.is_open());
+                    if now_open != default_open {
+                        self.shell.set_phase_open(sec.phase, now_open);
                     }
                 }
-                self.sim_entry(ui, model, false);
 
                 let screen = super::steps::current_screen(&self.project, self.tab);
                 if super::steps::has_inputs(screen) {
@@ -500,76 +561,6 @@ impl App {
                 ui.add_space(space::L);
                 let _ = act;
             });
-    }
-
-    /// Simple mode only: a separate "Flight Simulator" item below the numbered steps. It is not a
-    /// wizard step (not counted in the progress, no number, no validation of its own); it is
-    /// enabled once the steps that feed the flight model are valid.
-    fn sim_entry(&mut self, ui: &mut Ui, model: &Model, compact: bool) {
-        if self.project.expert_mode {
-            return;
-        }
-        let tk = theme::tokens(ui);
-        let gate = nav::sim_gate(&self.project, model);
-        let open = self.tab == Tab::FlightSim;
-        ui.add_space(space::S);
-        ui.separator();
-        ui.add_space(space::XS);
-        let width = if compact { 40.0 } else { ui.available_width() };
-        let sense = if gate.is_ok() {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(width, components::step::step_item_height(compact)),
-            sense,
-        );
-        if ui.is_rect_visible(rect) {
-            let p = ui.painter();
-            let enabled = gate.is_ok();
-            let fill = if open {
-                tk.accent_soft
-            } else if resp.hovered() && enabled {
-                tk.surface_alt
-            } else {
-                tk.surface
-            };
-            let ring = if enabled { tk.accent } else { tk.border };
-            p.rect_filled(rect, theme::corner(radius::M), fill);
-            p.rect_stroke(
-                rect,
-                theme::corner(radius::M),
-                egui::Stroke::new(1.0, ring),
-                egui::StrokeKind::Inside,
-            );
-            let color = if enabled { tk.accent } else { tk.text_weak };
-            let label = if compact {
-                t("ui.left.sim_short")
-            } else {
-                t("ui.left.sim_entry")
-            };
-            p.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(if compact { font::CAPTION } else { font::BODY }),
-                color,
-            );
-        }
-        match gate {
-            Ok(()) => {
-                if resp.on_hover_text(t("ui.left.sim_tip")).clicked() {
-                    self.tab = if open { Tab::Summary } else { Tab::FlightSim };
-                }
-            }
-            Err(step) => {
-                resp.on_hover_text(tf(
-                    "wizard.sim_missing_tooltip",
-                    &[nav::strip_step_prefix(step.title())],
-                ));
-            }
-        }
     }
 
     /// Sağ panelin adım bölümü: bu adımın uyarıları + sonuçları (sağ panel ya da yedek alan).
@@ -611,16 +602,12 @@ impl App {
         }
     }
 
-    /// Etkin ekranın başlığı (sihirbazda adım adı, uzman modunda sekme adı).
+    /// Etkin ekranın başlığı.
     fn screen_title(&self) -> String {
-        if self.project.expert_mode {
-            self.tab.label().to_string()
-        } else {
-            nav::strip_step_prefix(nav::current_step(&self.project).title()).to_string()
-        }
+        self.tab.label().to_string()
     }
 
-    /// Sağ panel: etkin adımın sonuçları, ardından canlı analiz (ana kartlar + kalan uyarılar).
+    /// Sağ panel: etkin adımın sonuçları, ardından canlı analiz (faza özgü kartlar + kalan uyarılar).
     pub(crate) fn shell_right_panel(&mut self, ui: &mut Ui, model: &Model, act: &mut ShellActions) {
         // Yalnız dikey kaydırma; dış genişlik panel genişliğine sabitlenir. Böylece içerik
         // (ne olursa olsun) paneli büyütemez: taşan şey kırpılır, panel kayıp sağa çıkmaz.
@@ -643,6 +630,7 @@ impl App {
                     ui,
                     &self.project,
                     model,
+                    self.tab.phase(),
                     &mut self.shell.show_info_notes,
                     areas,
                     summary,
@@ -661,8 +649,7 @@ impl App {
             label: l,
             draw: &mut draw,
         });
-        let level =
-            crate::formulas::detail_level_from_settings(self.teacher_state.teacher_settings.level);
+        let level = crate::formulas::detail_level_from_settings(self.project.ui_level);
         let mut draw_formulas =
             |ui: &mut Ui| super::steps::formulas(ui, screen, proj, model, level);
         let formulas: Option<&mut dyn FnMut(&mut Ui)> = if super::steps::has_formulas(screen) {
@@ -807,109 +794,124 @@ impl App {
             });
     }
 
-    /// Çalışma alanı başlığı: adım adı, sayaç, Öğret / Geri / İleri, doğrulama şeridi.
+    /// Çalışma alanı başlığı: faz / adım sayacı, Öğret / Geri / İleri, önkoşul/doğrulama şeridi.
     fn step_header(&mut self, ui: &mut Ui, model: &Model, act: &mut ShellActions) {
         let tk = theme::tokens(ui);
-        if self.project.expert_mode {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(self.tab.label())
-                        .size(font::HEADING)
-                        .strong()
-                        .color(tk.text),
-                );
-                components::badge(ui, components::Status::Info, t("ui.left.expert_badge"));
-            });
-            ui.add_space(space::XS);
-            return;
-        }
-        if self.tab == Tab::FlightSim {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(t("ui.left.sim_entry"))
-                        .size(font::HEADING)
-                        .strong()
-                        .color(tk.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button(t("ui.sim.back_to_steps"))
-                        .on_hover_text(t("ui.sim.back_to_steps_tip"))
-                        .clicked()
-                    {
-                        nav::leave_sim(&mut self.tab);
-                    }
-                });
-            });
-            ui.add_space(space::XS);
-            return;
-        }
-        let steps = wizard::steps_for(self.project.drone_type);
-        let idx = nav::current_index(&self.project);
-        let step = nav::current_step(&self.project);
-        let validation = wizard::validate_step(step, &self.project, model);
+        let guided = nav::guided_tabs(&self.project);
+        let guided_idx = nav::guided_index(&self.project, self.tab);
+        let step_opt = active_step(&self.project, self.tab);
+
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(tf(
-                        "ui.step.counter_fmt",
-                        &[(idx + 1).to_string(), steps.len().to_string()],
-                    ))
-                    .size(font::CAPTION)
-                    .color(tk.text_weak),
-                );
-                ui.label(
-                    RichText::new(step.title())
-                        .size(font::HEADING)
-                        .strong()
-                        .color(tk.text),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_next = nav::can_go_next(&self.project, model);
-                if components::primary_button(ui, t("btn_next"), can_next).clicked() {
-                    nav::go_next(&mut self.project, model);
-                }
-                if ui
-                    .add_enabled(idx > 0, egui::Button::new(t("btn_back")))
-                    .clicked()
-                {
-                    nav::go_back(&mut self.project);
-                }
-                if ui
-                    .button(t("teach.btn_teach_me"))
-                    .on_hover_text(t("ui.step.teach_tip"))
-                    .clicked()
-                {
-                    act.teach_step = Some(step);
-                }
-            });
-        });
-        if let Err(reason) = validation {
-            components::banner(
-                ui,
-                components::Status::Err,
-                &format!("{} — {}", t("cannot_advance"), reason),
-            );
-        }
-        let reqs = wizard::step_required_params(step);
-        if !reqs.is_empty() {
-            egui::CollapsingHeader::new(
-                RichText::new(t("wizard.card_req_header"))
-                    .size(font::CAPTION)
-                    .color(tk.text_weak),
-            )
-            .id_salt(("step_reqs", step as u8))
-            .default_open(false)
-            .show(ui, |ui| {
-                for r in reqs {
+                if let Some(idx) = guided_idx {
                     ui.label(
-                        RichText::new(format!("• {r}"))
+                        RichText::new(tf(
+                            "ui.step.counter_fmt",
+                            &[(idx + 1).to_string(), guided.len().max(1).to_string()],
+                        ))
+                        .size(font::CAPTION)
+                        .color(tk.text_weak),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(self.tab.phase().label())
                             .size(font::CAPTION)
                             .color(tk.text_weak),
                     );
                 }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(self.tab.label())
+                            .size(font::HEADING)
+                            .strong()
+                            .color(tk.text),
+                    );
+                    components::badge(ui, components::Status::Info, self.project.ui_level.label());
+                });
             });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(idx) = guided_idx {
+                    let can_next = nav::can_go_next(&self.project, model, self.tab);
+                    if components::primary_button(ui, t("btn_next"), can_next).clicked() {
+                        let mut tab = self.tab;
+                        nav::go_next(&mut self.project, model, &mut tab);
+                        self.tab = tab;
+                    }
+                    if ui
+                        .add_enabled(idx > 0, egui::Button::new(t("btn_back")))
+                        .clicked()
+                    {
+                        let mut tab = self.tab;
+                        nav::go_back(&mut self.project, &mut tab);
+                        self.tab = tab;
+                    }
+                } else if self.tab == Tab::FlightSim {
+                    if ui
+                        .button(t("ui.nav.guided_back"))
+                        .on_hover_text(t("ui.sim.back_to_steps_tip"))
+                        .clicked()
+                    {
+                        self.tab = Tab::Mission;
+                    }
+                }
+                if let Some(step) = step_opt {
+                    if ui
+                        .button(t("teach.btn_teach_me"))
+                        .on_hover_text(t("ui.step.teach_tip"))
+                        .clicked()
+                    {
+                        act.teach_step = Some(step);
+                    }
+                }
+            });
+        });
+
+        if let Some((fix_step, reason)) = nav::tab_prereq_error(self.tab, &self.project, model) {
+            let step_name = nav::strip_step_prefix(fix_step.title());
+            ui.horizontal_wrapped(|ui| {
+                components::banner(
+                    ui,
+                    components::Status::Err,
+                    &tf("ui.nav.locked_banner_fmt", &[step_name, reason]),
+                );
+                if ui
+                    .button(tf("ui.nav.go_to_fix_fmt", &[step_name]))
+                    .clicked()
+                {
+                    let mut tab = self.tab;
+                    nav::go_to_step(&mut self.project, &mut tab, model, fix_step);
+                    self.tab = tab;
+                }
+            });
+        } else if let Some(step) = step_opt {
+            if let Err(reason) = wizard::validate_step(step, &self.project, model) {
+                components::banner(
+                    ui,
+                    components::Status::Err,
+                    &format!("{} — {}", t("cannot_advance"), reason),
+                );
+            }
+            if self.project.ui_level == UiLevel::Simple {
+                let reqs = wizard::step_required_params(step);
+                if !reqs.is_empty() {
+                    egui::CollapsingHeader::new(
+                        RichText::new(t("wizard.card_req_header"))
+                            .size(font::CAPTION)
+                            .color(tk.text_weak),
+                    )
+                    .id_salt(("step_reqs", step as u8))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for r in reqs {
+                            ui.label(
+                                RichText::new(format!("• {r}"))
+                                    .size(font::CAPTION)
+                                    .color(tk.text_weak),
+                            );
+                        }
+                    });
+                }
+            }
         }
         ui.add_space(space::XS);
         let r = ui.available_rect_before_wrap();
@@ -1041,13 +1043,14 @@ impl App {
         let mut act = ShellActions::default();
         // Adım durumlarını her karede eşitle (sol panel gizli olsa bile adım kilidi geçerli).
         wizard::sync_wizard_steps(&mut self.project, model);
-        // Simple mode: the simulator entry closes itself whenever the design stops being usable
-        // (an edit made the model invalid, another project was loaded).
-        if !self.project.expert_mode
-            && self.tab == Tab::FlightSim
-            && nav::sim_gate(&self.project, model).is_err()
-        {
+        // If the simulator becomes invalid (an edit broke the flight model), leave it cleanly.
+        if self.tab == Tab::FlightSim && nav::sim_gate(&self.project, model).is_err() {
             nav::leave_sim(&mut self.tab);
+        }
+        // Keep current tab within the active level & drone type.
+        if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level).contains(&self.tab)
+        {
+            self.tab = Tab::Mission;
         }
 
         egui::Panel::top("topbar")
@@ -1061,11 +1064,7 @@ impl App {
 
         self.status_bar(ui, model);
 
-        let current_step_title = if self.project.expert_mode {
-            self.tab.label().to_string()
-        } else {
-            nav::current_step(&self.project).title().to_string()
-        };
+        let current_step_title = self.tab.label().to_string();
         let ai_action = crate::ui::ai::show_ai_panel(
             ui,
             &mut self.ai_state,
@@ -1091,7 +1090,7 @@ impl App {
         let snap = super::simple_steps::frame_begin(ui.ctx(), &mut self.project, model, &self.lib);
         let screen = super::steps::current_screen(&self.project, self.tab);
         let needs = CenterNeeds {
-            slot: super::steps::center_slot(screen, self.project.expert_mode),
+            slot: super::steps::center_slot(screen),
             inputs: super::steps::has_inputs(screen) && (!lay.show_left || lay.left_rail),
             results: super::steps::has_inputs(screen) && !lay.show_right,
         };
@@ -1132,52 +1131,121 @@ impl App {
         act
     }
 
-    /// Alt durum çubuğu: kütle, hata/uyarı sayısı, durum iletisi, sorumluluk notu.
+    /// Always-visible compact summary strip: MTOW, endurance/flight time, V_stall or hover
+    /// throttle, static margin (or T/W for multirotors), and design/warning status.
     fn status_bar(&mut self, ui: &mut Ui, model: &Model) {
+        use super::components::format::{fmt_duration_min, fmt_mass_kg, fmt_num, fmt_percent};
         let tk = theme::tokens(ui);
+        let h_l = t("ui.unit.h");
+        let min_l = t("ui.unit.min");
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(tk.surface)
-                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
                     .stroke(egui::Stroke::new(1.0, tk.border)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let wide = ui.available_width() >= 960.0;
+                ui.horizontal_wrapped(|ui| {
                     let (errs, warns, _) = analysis::warning_counts(model);
-                    let mtow_g = if self.project.drone_type == DroneType::Multirotor {
-                        model.mr.m_mtow * 1000.0
+                    let mtow = if self.project.drone_type == DroneType::Multirotor {
+                        model.mr.m_mtow
                     } else {
-                        model.weight.m_mtow * 1000.0
+                        model.weight.m_mtow
                     };
                     ui.label(
-                        RichText::new(tf("status_mtow_fmt", &[super::widgets::fmt(mtow_g, 0)]))
-                            .size(font::CAPTION),
+                        RichText::new(tf("ui.strip.mtow_fmt", &[fmt_mass_kg(mtow)]))
+                            .size(font::CAPTION)
+                            .strong(),
                     );
                     ui.separator();
+
+                    let endurance_min = if self.project.drone_type == DroneType::Multirotor {
+                        model.mr.hover_endurance_min
+                    } else {
+                        model.perf_end.endurance_min()
+                    };
                     ui.label(
-                        RichText::new(tf("status_err_count", &[format!("{errs}")]))
-                            .size(font::CAPTION)
-                            .color(if errs > 0 { tk.danger } else { tk.success }),
-                    );
-                    ui.label(
-                        RichText::new(tf("status_warn_count", &[format!("{warns}")]))
-                            .size(font::CAPTION)
-                            .color(if warns > 0 { tk.warning } else { tk.success }),
+                        RichText::new(tf(
+                            "ui.strip.endurance_fmt",
+                            &[fmt_duration_min(endurance_min, h_l, min_l)],
+                        ))
+                        .size(font::CAPTION),
                     );
                     ui.separator();
-                    ui.label(
-                        RichText::new(&self.status)
-                            .size(font::CAPTION)
-                            .color(tk.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+
+                    if self.project.drone_type == DroneType::Multirotor {
                         ui.label(
-                            RichText::new(t("status_disclaimer"))
+                            RichText::new(tf(
+                                "ui.strip.hover_fmt",
+                                &[fmt_percent(model.mr.hover_throttle, 0)],
+                            ))
+                            .size(font::CAPTION),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(tf("ui.strip.tw_fmt", &[fmt_num(model.mr.tw_ratio, 2)]))
+                                .size(font::CAPTION),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(tf(
+                                "ui.strip.vstall_fmt",
+                                &[fmt_num(model.cons.v_stall, 1)],
+                            ))
+                            .size(font::CAPTION),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(tf("ui.strip.sm_fmt", &[fmt_percent(model.stab.sm, 1)]))
+                                .size(font::CAPTION)
+                                .color(if model.stab.in_band {
+                                    tk.success
+                                } else if model.stab.sm.is_finite() {
+                                    tk.warning
+                                } else {
+                                    tk.text_weak
+                                }),
+                        );
+                    }
+                    ui.separator();
+
+                    if errs == 0 && warns == 0 {
+                        ui.label(
+                            RichText::new(t("ui.strip.status_ok"))
+                                .size(font::CAPTION)
+                                .color(tk.success),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(tf("status_err_count", &[format!("{errs}")]))
+                                .size(font::CAPTION)
+                                .color(if errs > 0 { tk.danger } else { tk.success }),
+                        );
+                        ui.label(
+                            RichText::new(tf("status_warn_count", &[format!("{warns}")]))
+                                .size(font::CAPTION)
+                                .color(if warns > 0 { tk.warning } else { tk.success }),
+                        );
+                    }
+                    if !self.status.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(&self.status)
                                 .size(font::CAPTION)
                                 .color(tk.text_weak),
                         );
-                    });
+                    }
+                    if wide {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(t("status_disclaimer"))
+                                    .size(font::CAPTION)
+                                    .color(tk.text_weak),
+                            );
+                        });
+                    }
                 });
             });
     }
@@ -1233,10 +1301,11 @@ mod tests {
     }
 
     #[test]
-    fn active_step_follows_mode() {
+    fn active_step_maps_core_tabs() {
         let mut p = Project::default();
-        assert_eq!(active_step(&p, Tab::Aero), Some(StepId::Mission));
-        p.expert_mode = true;
+        assert_eq!(active_step(&p, Tab::Mission), Some(StepId::Mission));
+        assert_eq!(active_step(&p, Tab::Aero), Some(StepId::Aero));
+        p.set_ui_level(UiLevel::Expert);
         assert_eq!(active_step(&p, Tab::Aero), Some(StepId::Aero));
         assert_eq!(active_step(&p, Tab::WindTunnel), None);
         assert_eq!(active_step(&p, Tab::RfEmi), None);

@@ -1,36 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Adım gezinmesinin tek kaynağı.
-//!
-//! Durum yeni bir yerde tutulmaz: sihirbaz modunda `Project::wizard_step` / `step_states`,
-//! uzman (serbest) modda `App::tab` gerçek kaynaktır. Bu modül yalnızca bu durumu okuyup
-//! sol paneldeki listeyi üretir ve seçim/İleri/Geri isteklerini mevcut kurallarla
-//! (`wizard::validate_step`, adım kilidi, uzman kilidi) uygular. Böylece eski sihirbaz başlığı
-//! ile yeni kabuk aynı kuralları paylaşır.
+//! Single source of navigation: phase-grouped tab sections from [`TAB_META`], level filtering,
+//! prerequisite lock checks, and guided step-by-step progression.
 use crate::calc::Model;
+use crate::i18n::t;
 use crate::project::{DroneType, Project, WizardStepState};
-use crate::ui::Tab;
 use crate::ui::components::StepVisual;
+use crate::ui::tabs::{Phase, Tab};
 use crate::ui::wizard::{self, StepId};
 
-/// Sol listede bir öğenin hedefi.
+/// Navigation target in the left panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTarget {
-    Step(usize),
     Tab(Tab),
 }
 
 #[derive(Clone, Debug)]
 pub struct NavEntry {
     pub target: NavTarget,
+    pub tab: Tab,
     pub number: usize,
     pub title: &'static str,
     pub visual: StepVisual,
     pub selected: bool,
     pub clickable: bool,
+    pub locked_reason: Option<(StepId, &'static str)>,
 }
 
-/// Liste gösterimi için "Adım 7: " / "Step 7: " önekini atar (metin i18n'de olduğu gibi kalır;
-/// başlıkta ve öğretmen penceresinde tam hâli kullanılır). Önek yoksa dizgi aynen döner.
+#[derive(Clone, Debug)]
+pub struct NavSection {
+    pub phase: Phase,
+    pub title: &'static str,
+    pub entries: Vec<NavEntry>,
+}
+
+/// Strips "Adım N: " / "Step N: " prefix for compact display.
 pub fn strip_step_prefix(title: &'static str) -> &'static str {
     for word in ["Adım", "Step"] {
         if let Some(rest) = title.strip_prefix(word) {
@@ -46,111 +49,170 @@ pub fn strip_step_prefix(title: &'static str) -> &'static str {
     title
 }
 
-/// Sihirbaz adımları için sol liste.
-pub fn wizard_entries(p: &Project, m: &Model) -> Vec<NavEntry> {
-    let steps = wizard::steps_for(p.drone_type);
-    let total = steps.len();
-    if total == 0 {
-        return Vec::new();
+/// Primary wizard step corresponding to a core tab (for prerequisite checks and step-state visuals).
+pub fn primary_step_for_tab(tab: Tab, dt: DroneType) -> Option<StepId> {
+    match tab {
+        Tab::Mission => Some(StepId::Mission),
+        Tab::Weight => Some(StepId::Weight),
+        Tab::Geometry => Some(StepId::Geometry),
+        Tab::Multirotor => Some(StepId::MrFrame),
+        Tab::Aero => Some(StepId::Aero),
+        Tab::DesignPoint => Some(StepId::DesignPoint),
+        Tab::Endurance => Some(StepId::Endurance),
+        Tab::Propulsion => Some(StepId::Propulsion),
+        Tab::Stability => Some(if dt == DroneType::Multirotor {
+            StepId::MrCG
+        } else {
+            StepId::Stability
+        }),
+        Tab::Structure => Some(if dt == DroneType::Multirotor {
+            StepId::MrStructure
+        } else {
+            StepId::Structure
+        }),
+        Tab::Summary => Some(StepId::Summary),
+        _ => None,
     }
-    let max_idx = wizard::max_accessible_step_idx(p, m);
-    let cur = p.wizard_step.min(max_idx).min(total - 1);
-    steps
+}
+
+/// Returns the blocking prerequisite step and error message if `tab`'s prerequisites are invalid.
+pub fn tab_prereq_error(tab: Tab, p: &Project, m: &Model) -> Option<(StepId, &'static str)> {
+    let dt = p.drone_type;
+    if tab == Tab::FlightSim {
+        if let Err(step) = sim_gate(p, m) {
+            let err = wizard::validate_step(step, p, m)
+                .err()
+                .unwrap_or_else(|| t("wizard.missing_step"));
+            return Some((step, err));
+        }
+        return None;
+    }
+    if matches!(tab, Tab::Mission | Tab::Library) {
+        return None;
+    }
+    if matches!(tab, Tab::Optimizer | Tab::Regulation) {
+        let reqs: &[StepId] = if dt == DroneType::Multirotor {
+            &[StepId::Mission, StepId::MrFrame, StepId::Weight]
+        } else {
+            &[StepId::Mission, StepId::Weight]
+        };
+        for &s in reqs {
+            if let Err(err) = wizard::validate_step(s, p, m) {
+                return Some((s, err));
+            }
+        }
+        return None;
+    }
+    if let Some(target_step) = primary_step_for_tab(tab, dt) {
+        let steps = wizard::steps_for(dt);
+        for &s in &steps {
+            if s == target_step {
+                return None;
+            }
+            if let Err(err) = wizard::validate_step(s, p, m) {
+                return Some((s, err));
+            }
+        }
+        return None;
+    }
+    wizard::first_invalid_step(p, m).map(|(_, step, err)| (step, err))
+}
+
+fn step_state_for_tab(p: &Project, tab: Tab) -> Option<WizardStepState> {
+    let step = primary_step_for_tab(tab, p.drone_type)?;
+    let idx = wizard::steps_for(p.drone_type)
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let state = p
-                .step_states
-                .get(i)
-                .copied()
-                .unwrap_or(WizardStepState::NotVisited);
-            let locked = i > max_idx;
-            let visual = if locked {
-                StepVisual::Locked
-            } else if i == cur {
-                StepVisual::Current
-            } else {
-                match state {
-                    WizardStepState::Completed => StepVisual::Done,
-                    WizardStepState::NeedsUpdate => StepVisual::NeedsUpdate,
-                    WizardStepState::NotVisited => StepVisual::Available,
-                }
-            };
-            // Eski adım çipleriyle aynı kural: ziyaret edilmiş ya da bir sonraki adım.
-            let clickable =
-                !locked && (i == cur || state != WizardStepState::NotVisited || i <= cur + 1);
-            NavEntry {
-                target: NavTarget::Step(i),
-                number: i + 1,
-                title: strip_step_prefix(s.title()),
-                visual,
-                selected: i == cur,
-                clickable,
-            }
-        })
-        .collect()
+        .position(|s| *s == step)?;
+    p.step_states.get(idx).copied()
 }
 
-/// Uzman modunda sekmeler için sol liste.
-pub fn tab_entries(dt: DroneType, tab: Tab) -> Vec<NavEntry> {
-    Tab::tabs_for(dt)
+/// Phase-grouped navigation sections for the active drone type and `UiLevel`.
+pub fn nav_sections(p: &Project, m: &Model, current_tab: Tab) -> Vec<NavSection> {
+    let mut num = 0usize;
+    Tab::grouped_for_level(p.drone_type, p.ui_level)
         .into_iter()
-        .enumerate()
-        .map(|(i, t)| NavEntry {
-            target: NavTarget::Tab(t),
-            number: i + 1,
-            title: t.label(),
-            visual: if t == tab {
-                StepVisual::Current
-            } else {
-                StepVisual::Available
-            },
-            selected: t == tab,
-            clickable: true,
+        .map(|(phase, tabs)| {
+            let entries = tabs
+                .into_iter()
+                .map(|t| {
+                    num += 1;
+                    let locked_reason = tab_prereq_error(t, p, m);
+                    let visual = if locked_reason.is_some() {
+                        StepVisual::Locked
+                    } else if t == current_tab {
+                        StepVisual::Current
+                    } else {
+                        match step_state_for_tab(p, t) {
+                            Some(WizardStepState::Completed) => StepVisual::Done,
+                            Some(WizardStepState::NeedsUpdate) => StepVisual::NeedsUpdate,
+                            _ => StepVisual::Available,
+                        }
+                    };
+                    NavEntry {
+                        target: NavTarget::Tab(t),
+                        tab: t,
+                        number: num,
+                        title: t.label(),
+                        visual,
+                        selected: t == current_tab,
+                        clickable: locked_reason.is_none(),
+                        locked_reason,
+                    }
+                })
+                .collect();
+            NavSection {
+                phase,
+                title: phase.label(),
+                entries,
+            }
         })
         .collect()
 }
 
+/// Flat list of visible nav entries for the active drone type and `UiLevel`.
 pub fn entries(p: &Project, m: &Model, tab: Tab) -> Vec<NavEntry> {
-    if p.expert_mode {
-        tab_entries(p.drone_type, tab)
-    } else {
-        wizard_entries(p, m)
+    nav_sections(p, m, tab)
+        .into_iter()
+        .flat_map(|s| s.entries)
+        .collect()
+}
+
+fn sync_wizard_index_for_tab(p: &mut Project, tab: Tab) {
+    if let Some(step) = primary_step_for_tab(tab, p.drone_type) {
+        if let Some(idx) = wizard::steps_for(p.drone_type)
+            .iter()
+            .position(|s| *s == step)
+        {
+            p.wizard_step = idx;
+        }
     }
 }
 
-/// Listeden seçim. Kilitli ya da tıklanamaz öğeler yok sayılır. Değişiklik olduysa `true`.
+/// Selects a tab if it is visible at the current `UiLevel` and its prerequisites are valid.
 pub fn select(p: &mut Project, tab: &mut Tab, m: &Model, target: NavTarget) -> bool {
-    match target {
-        NavTarget::Tab(t) => {
-            if !p.expert_mode || !Tab::tabs_for(p.drone_type).contains(&t) {
-                return false;
-            }
-            let changed = *tab != t;
-            *tab = t;
-            changed
-        }
-        NavTarget::Step(i) => {
-            if p.expert_mode {
-                return false;
-            }
-            let ok = wizard_entries(p, m)
-                .get(i)
-                .map(|e| e.clickable)
-                .unwrap_or(false);
-            // Choosing any step closes the simple-mode flight simulator.
-            let left_sim = ok && leave_sim(tab);
-            if ok && p.wizard_step != i {
-                p.wizard_step = i;
-                true
-            } else {
-                left_sim
-            }
-        }
+    let NavTarget::Tab(t) = target;
+    if !Tab::tabs_for_level(p.drone_type, p.ui_level).contains(&t) {
+        return false;
     }
+    if tab_prereq_error(t, p, m).is_some() {
+        return false;
+    }
+    let changed = *tab != t;
+    *tab = t;
+    sync_wizard_index_for_tab(p, t);
+    changed
 }
 
-/// Geçerli sihirbaz adımı (indeks sınırlanmış).
+/// Guided core tabs available at the project's current `UiLevel`.
+pub fn guided_tabs(p: &Project) -> Vec<Tab> {
+    Tab::guided_tabs_for(p.drone_type, p.ui_level)
+}
+
+/// Current index within [`guided_tabs`], if `tab` is part of the guided core flow.
+pub fn guided_index(p: &Project, tab: Tab) -> Option<usize> {
+    guided_tabs(p).into_iter().position(|t| t == tab)
+}
+
 pub fn current_index(p: &Project) -> usize {
     let n = wizard::steps_for(p.drone_type).len();
     p.wizard_step.min(n.saturating_sub(1))
@@ -163,42 +225,65 @@ pub fn current_step(p: &Project) -> StepId {
         .unwrap_or(StepId::Summary)
 }
 
-/// "İleri" kullanılabilir mi? (eski başlıktaki kuralın aynısı)
-pub fn can_go_next(p: &Project, m: &Model) -> bool {
-    let steps = wizard::steps_for(p.drone_type);
-    let total = steps.len();
-    if total == 0 {
+/// Returns `true` if the guided "Next >" action can advance from `tab`.
+pub fn can_go_next(p: &Project, m: &Model, tab: Tab) -> bool {
+    let list = guided_tabs(p);
+    let Some(cur) = list.iter().position(|t| *t == tab) else {
+        return false;
+    };
+    if cur + 1 >= list.len() {
         return false;
     }
-    let cur = current_index(p);
-    let max_idx = wizard::max_accessible_step_idx(p, m);
-    wizard::validate_step(steps[cur], p, m).is_ok() && cur < max_idx && cur + 1 < total
+    if let Some(step) = primary_step_for_tab(tab, p.drone_type) {
+        if wizard::validate_step(step, p, m).is_err() {
+            return false;
+        }
+    }
+    tab_prereq_error(list[cur + 1], p, m).is_none()
 }
 
-/// İleri: mevcut adımı tamamlandı işaretler ve sonrakine geçer.
-pub fn go_next(p: &mut Project, m: &Model) -> bool {
-    if !can_go_next(p, m) {
+/// Marks the current guided step completed and advances `tab` to the next guided tab.
+pub fn go_next(p: &mut Project, m: &Model, tab: &mut Tab) -> bool {
+    if !can_go_next(p, m, *tab) {
         return false;
     }
-    let cur = current_index(p);
-    if p.step_states.len() <= cur {
-        p.step_states.resize(cur + 1, WizardStepState::NotVisited);
+    let list = guided_tabs(p);
+    let Some(cur) = list.iter().position(|t| *t == *tab) else {
+        return false;
+    };
+    if let Some(step) = primary_step_for_tab(*tab, p.drone_type) {
+        if let Some(w_idx) = wizard::steps_for(p.drone_type)
+            .iter()
+            .position(|s| *s == step)
+        {
+            if p.step_states.len() <= w_idx {
+                p.step_states.resize(w_idx + 1, WizardStepState::NotVisited);
+            }
+            p.step_states[w_idx] = WizardStepState::Completed;
+        }
     }
-    p.step_states[cur] = WizardStepState::Completed;
-    p.wizard_step = cur + 1;
+    let next = list[cur + 1];
+    *tab = next;
+    sync_wizard_index_for_tab(p, next);
     true
 }
 
-pub fn go_back(p: &mut Project) -> bool {
-    let cur = current_index(p);
+/// Moves `tab` back to the previous guided tab.
+pub fn go_back(p: &mut Project, tab: &mut Tab) -> bool {
+    let list = guided_tabs(p);
+    let Some(cur) = list.iter().position(|t| *t == *tab) else {
+        return false;
+    };
     if cur == 0 {
         return false;
     }
-    p.wizard_step = cur - 1;
+    let prev = list[cur - 1];
+    *tab = prev;
+    sync_wizard_index_for_tab(p, prev);
     true
 }
 
-/// Uzman sekmesinin sihirbaz adımı karşılığı ve tersi (uyarıdan adıma gitmek için).
+/// Maps a [`StepId`] to its corresponding [`Tab`].
 pub fn tab_for_step(step: StepId, dt: DroneType) -> Option<Tab> {
     Some(match step {
         StepId::Mission => Tab::Mission,
@@ -228,7 +313,7 @@ pub fn tab_for_step(step: StepId, dt: DroneType) -> Option<Tab> {
     })
 }
 
-/// Bir uyarının ait olduğu adım (alan anahtarı + ileti anahtarından).
+/// Maps a warning's area/message key to the [`StepId`] where it is configured.
 pub fn step_for_warning(area_key: &str, msg_key: &str, dt: DroneType) -> Option<StepId> {
     let mr = dt == DroneType::Multirotor;
     let s = match area_key {
@@ -267,7 +352,6 @@ pub fn step_for_warning(area_key: &str, msg_key: &str, dt: DroneType) -> Option<
         }
         _ => return None,
     };
-    // Adım bu türde yoksa (ör. sabit kanatta MrCG) eşleme yok.
     if wizard::steps_for(dt).contains(&s) {
         Some(s)
     } else {
@@ -275,34 +359,30 @@ pub fn step_for_warning(area_key: &str, msg_key: &str, dt: DroneType) -> Option<
     }
 }
 
-/// Belirli bir adıma git (uyarıdan ya da "Neden?" bağlantısından). Sihirbazda kilitli
-/// adıma gidilemez; o zaman erişilebilir son adıma gidilir. Değişiklik olduysa `true`.
+/// Navigates to the tab corresponding to `step`, promoting `UiLevel` if needed to reach it
+/// and redirecting to the first invalid prerequisite if the target tab is locked.
 pub fn go_to_step(p: &mut Project, tab: &mut Tab, m: &Model, step: StepId) -> bool {
-    if p.expert_mode {
-        if let Some(t) = tab_for_step(step, p.drone_type) {
-            if Tab::tabs_for(p.drone_type).contains(&t) && *tab != t {
-                *tab = t;
-                return true;
-            }
-        }
-        return false;
-    }
-    let steps = wizard::steps_for(p.drone_type);
-    let Some(idx) = steps.iter().position(|s| *s == step) else {
+    let Some(mut target) = tab_for_step(step, p.drone_type) else {
         return false;
     };
-    let left_sim = leave_sim(tab);
-    let target = idx.min(wizard::max_accessible_step_idx(p, m));
-    if p.wizard_step != target {
-        p.wizard_step = target;
-        true
-    } else {
-        left_sim
+    if let Some((blocker, _)) = tab_prereq_error(target, p, m) {
+        if let Some(blocker_tab) = tab_for_step(blocker, p.drone_type) {
+            target = blocker_tab;
+        }
     }
+    if target.min_level() > p.ui_level {
+        p.set_ui_level(target.min_level());
+    }
+    if !Tab::tabs_for_level(p.drone_type, p.ui_level).contains(&target) {
+        return false;
+    }
+    let changed = *tab != target;
+    *tab = target;
+    sync_wizard_index_for_tab(p, target);
+    changed
 }
 
-/// Simple mode has no tabs, so `Tab::FlightSim` doubles as "the simulator entry is open".
-/// Returns `true` when the simulator was open and is now closed.
+/// Leaves the flight simulator back to the Mission/Summary core view.
 pub fn leave_sim(tab: &mut Tab) -> bool {
     if *tab == Tab::FlightSim {
         *tab = Tab::Summary;
@@ -312,9 +392,7 @@ pub fn leave_sim(tab: &mut Tab) -> bool {
     }
 }
 
-/// The last wizard step that must be valid before the simulator can run: the steps that feed
-/// `sim::VehicleParams` (mass, geometry, aerodynamics, propulsion, battery and, for aircraft with
-/// a wing, the balance). Structure, summary and outputs do not matter to the flight model.
+/// The last wizard step that must be valid before the simulator can run.
 pub fn sim_last_step(dt: DroneType) -> StepId {
     if dt == DroneType::Multirotor {
         StepId::MrBatteryLoiter
@@ -323,7 +401,7 @@ pub fn sim_last_step(dt: DroneType) -> StepId {
     }
 }
 
-/// `Ok` when the simple-mode simulator entry is usable, otherwise the first step to finish.
+/// `Ok` when the simulator tab is usable, otherwise the first step to fix.
 pub fn sim_gate(p: &Project, m: &Model) -> Result<(), StepId> {
     let last = sim_last_step(p.drone_type);
     for step in wizard::steps_for(p.drone_type) {
@@ -348,6 +426,7 @@ pub fn sim_gate(p: &Project, m: &Model) -> Result<(), StepId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::UiLevel;
 
     fn setup(dt: DroneType) -> (Project, Model) {
         let mut p = Project::default();
@@ -367,88 +446,117 @@ mod tests {
         assert_eq!(strip_step_prefix("Step 7: Structure"), "Structure");
         assert_eq!(strip_step_prefix("Görev & Atmosfer"), "Görev & Atmosfer");
         assert_eq!(strip_step_prefix("Adım sayısı"), "Adım sayısı");
+    }
+
+    #[test]
+    fn phase_sections_filter_by_level_and_preserve_strict_subsets() {
         for dt in DroneType::ALL {
-            let (p, m) = setup(dt);
-            for e in wizard_entries(&p, &m) {
-                assert!(
-                    !e.title.starts_with("Adım") && !e.title.starts_with("Step"),
-                    "{}",
-                    e.title
-                );
-            }
+            let (mut p, m) = setup(dt);
+            p.set_ui_level(UiLevel::Simple);
+            let simple: Vec<Tab> = entries(&p, &m, Tab::Mission)
+                .into_iter()
+                .map(|e| e.tab)
+                .collect();
+            p.set_ui_level(UiLevel::Advanced);
+            let advanced: Vec<Tab> = entries(&p, &m, Tab::Mission)
+                .into_iter()
+                .map(|e| e.tab)
+                .collect();
+            p.set_ui_level(UiLevel::Expert);
+            let expert: Vec<Tab> = entries(&p, &m, Tab::Mission)
+                .into_iter()
+                .map(|e| e.tab)
+                .collect();
+
+            assert!(simple.contains(&Tab::Mission));
+            assert!(simple.contains(&Tab::Optimizer));
+            assert!(simple.contains(&Tab::FlightSim));
+            assert!(simple.contains(&Tab::Summary));
+
+            assert!(simple.len() < advanced.len(), "{dt:?}: simple < advanced");
+            assert!(advanced.len() < expert.len(), "{dt:?}: advanced < expert");
+            assert!(simple.iter().all(|t| advanced.contains(t)));
+            assert!(advanced.iter().all(|t| expert.contains(t)));
+            assert_eq!(expert.len(), Tab::tabs_for(dt).len());
         }
     }
 
     #[test]
-    fn entries_follow_wizard_steps_for_every_type() {
-        for dt in DroneType::ALL {
-            let (p, m) = setup(dt);
-            let e = wizard_entries(&p, &m);
-            assert_eq!(e.len(), wizard::steps_for(dt).len());
-            assert_eq!(e.iter().filter(|x| x.selected).count(), 1);
-            assert_eq!(e[0].visual, StepVisual::Current);
-            // Sıradaki adım tıklanabilir, iki sonrası (ziyaret edilmemiş) değil.
-            assert!(e[1].clickable);
-            assert!(!e[2].clickable);
-        }
-    }
-
-    #[test]
-    fn next_and_back_mirror_legacy_header() {
+    fn next_and_back_walk_guided_tabs() {
         let (mut p, m) = setup(DroneType::FixedWingConventional);
-        assert!(go_next(&mut p, &m));
-        assert_eq!(p.wizard_step, 1);
+        let mut tab = Tab::Mission;
+        assert!(go_next(&mut p, &m, &mut tab));
+        assert_eq!(tab, Tab::Weight);
         assert_eq!(p.step_states[0], WizardStepState::Completed);
-        let e = wizard_entries(&p, &m);
-        assert_eq!(e[0].visual, StepVisual::Done);
-        assert_eq!(e[1].visual, StepVisual::Current);
-        assert!(go_back(&mut p));
-        assert_eq!(p.wizard_step, 0);
-        assert!(!go_back(&mut p));
+        assert!(go_back(&mut p, &mut tab));
+        assert_eq!(tab, Tab::Mission);
+        assert!(!go_back(&mut p, &mut tab));
     }
 
     #[test]
-    fn invalid_step_locks_following_steps() {
+    fn invalid_step_locks_dependent_tabs_without_hiding_them() {
         let mut p = Project::default();
-        p.m_avionics = 0.0; // Ağırlık adımı (1) geçersiz
+        p.m_avionics = 0.0; // Weight step invalid
+        p.set_ui_level(UiLevel::Expert);
         let lib = crate::calc::Library::embedded();
         let m = crate::calc::evaluate(&p, &lib);
-        wizard::sync_wizard_steps(&mut p, &m);
-        p.wizard_step = 1;
-        let e = wizard_entries(&p, &m);
-        assert!(e[2..].iter().all(|x| x.visual == StepVisual::Locked));
-        assert!(!can_go_next(&p, &m));
-        assert!(!go_next(&mut p, &m));
-        let mut tab = Tab::Summary;
-        assert!(!select(&mut p, &mut tab, &m, NavTarget::Step(5)));
-        assert_eq!(p.wizard_step, 1);
-        // Kilitli adıma "git" isteği erişilebilir son adımda kalır.
+
+        let all = entries(&p, &m, Tab::Weight);
+        assert_eq!(all.len(), Tab::tabs_for(p.drone_type).len());
+
+        let mission_entry = all.iter().find(|e| e.tab == Tab::Mission).unwrap();
+        assert_ne!(mission_entry.visual, StepVisual::Locked);
+        let weight_entry = all.iter().find(|e| e.tab == Tab::Weight).unwrap();
+        assert_ne!(weight_entry.visual, StepVisual::Locked);
+
+        let aero_entry = all.iter().find(|e| e.tab == Tab::Aero).unwrap();
+        assert_eq!(aero_entry.visual, StepVisual::Locked);
+        assert_eq!(aero_entry.locked_reason.unwrap().0, StepId::Weight);
+
+        let mut tab = Tab::Weight;
+        assert!(!select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::Aero)));
+        assert_eq!(tab, Tab::Weight);
+
+        // Jumping to Structure redirects to the invalid blocker (Weight).
         go_to_step(&mut p, &mut tab, &m, StepId::Structure);
-        assert_eq!(p.wizard_step, 1);
+        assert_eq!(tab, Tab::Weight);
     }
 
     #[test]
-    fn select_respects_mode() {
+    fn select_respects_level_and_vehicle_scope() {
         let (mut p, m) = setup(DroneType::FixedWingConventional);
-        let mut tab = Tab::Summary;
-        assert!(select(&mut p, &mut tab, &m, NavTarget::Step(1)));
-        assert!(!select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::Aero)));
-        p.expert_mode = true;
+        let mut tab = Tab::Mission;
         assert!(select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::Aero)));
         assert_eq!(tab, Tab::Aero);
-        // Bu türde olmayan sekme seçilemez.
+
+        // WindTunnel is Advanced, so rejected in Simple mode.
+        assert!(!select(
+            &mut p,
+            &mut tab,
+            &m,
+            NavTarget::Tab(Tab::WindTunnel)
+        ));
+        p.set_ui_level(UiLevel::Advanced);
+        assert!(select(
+            &mut p,
+            &mut tab,
+            &m,
+            NavTarget::Tab(Tab::WindTunnel)
+        ));
+        assert_eq!(tab, Tab::WindTunnel);
+
+        // RfEmi is Expert, so rejected in Advanced mode.
+        assert!(!select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::RfEmi)));
+        p.set_ui_level(UiLevel::Expert);
+        assert!(select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::RfEmi)));
+
+        // Multirotor tab is never selectable for FixedWingConventional.
         assert!(!select(
             &mut p,
             &mut tab,
             &m,
             NavTarget::Tab(Tab::Multirotor)
         ));
-        let e = entries(&p, &m, tab);
-        assert_eq!(e.len(), Tab::tabs_for(p.drone_type).len());
-        assert!(
-            e.iter()
-                .any(|x| x.selected && x.target == NavTarget::Tab(Tab::Aero))
-        );
     }
 
     #[test]
@@ -472,12 +580,10 @@ mod tests {
             Some(StepId::MrBatteryLoiter)
         );
         assert_eq!(step_for_warning("area.general", "x", fw), None);
-        // Sabit kanatta multirotor adımı yok.
         assert_eq!(
             step_for_warning("area.multirotor", "warn.mr.tw_low", fw),
             None
         );
-        // Gerçek modeldeki tüm uyarıların alanı tanınır (genel hariç).
         for dt in DroneType::ALL {
             let (p, m) = setup(dt);
             for w in &m.warnings {
@@ -489,21 +595,15 @@ mod tests {
     }
 
     #[test]
-    fn go_to_step_in_expert_mode_switches_tab() {
+    fn go_to_step_promotes_level_if_target_requires_it() {
         let (mut p, m) = setup(DroneType::FixedWingConventional);
-        p.expert_mode = true;
-        let mut tab = Tab::Summary;
+        let mut tab = Tab::Mission;
+        assert_eq!(p.ui_level, UiLevel::Simple);
         assert!(go_to_step(&mut p, &mut tab, &m, StepId::Stability));
         assert_eq!(tab, Tab::Stability);
-        for s in [
-            StepId::Mission,
-            StepId::Weight,
-            StepId::Geometry,
-            StepId::Outputs,
-        ] {
-            assert!(tab_for_step(s, p.drone_type).is_some());
-        }
+        assert_eq!(p.ui_level, UiLevel::Advanced);
     }
+
     fn sample_projects() -> Vec<Project> {
         [
             include_str!("../../../examples/fixed_wing_2kg_1600mm.json"),
@@ -519,50 +619,23 @@ mod tests {
     }
 
     #[test]
-    fn sim_entry_is_not_a_numbered_step() {
-        for dt in DroneType::ALL {
-            let (mut p, m) = setup(dt);
-            let tab = Tab::FlightSim;
-            // Same list and count with the simulator closed or open.
-            assert_eq!(
-                entries(&p, &m, Tab::Summary).len(),
-                wizard::steps_for(dt).len()
-            );
-            assert_eq!(entries(&p, &m, tab).len(), wizard::steps_for(dt).len());
-            assert!(
-                entries(&p, &m, tab)
-                    .iter()
-                    .all(|e| matches!(e.target, NavTarget::Step(_)))
-            );
-            // Choosing a step closes the simulator.
-            let mut t = Tab::FlightSim;
-            p.wizard_step = 0;
-            assert!(select(&mut p, &mut t, &m, NavTarget::Step(1)));
-            assert_eq!(t, Tab::Summary);
-        }
-    }
-
-    #[test]
     fn sim_gate_follows_the_needed_steps_for_every_type() {
         for dt in DroneType::ALL {
             let (mut p, m) = setup(dt);
             assert_eq!(sim_gate(&p, &m), Ok(()), "{dt:?} default design");
-            // Breaking the weight step (shared by every type) disables it.
             p.m_avionics = 0.0;
             let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
             assert_eq!(sim_gate(&p, &m), Err(StepId::Weight), "{dt:?}");
-            // NaN altitude never reaches the simulator either.
             let (mut p, _) = setup(dt);
             p.h = f64::NAN;
             let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
             assert_eq!(sim_gate(&p, &m), Err(StepId::Mission), "{dt:?}");
         }
-        // Multirotor: the battery step is the last one needed.
         let (mut p, _) = setup(DroneType::Multirotor);
         p.mr_v_cruise = 0.0;
         let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
         assert_eq!(sim_gate(&p, &m), Err(StepId::MrBatteryLoiter));
-        // Fixed wing: aerodynamics are needed, structure is not.
+
         let (mut p, _) = setup(DroneType::FixedWingConventional);
         p.d_spar_i = p.d_spar_o;
         let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());

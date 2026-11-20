@@ -15,6 +15,57 @@ pub enum WizardStepState {
     Completed,
 }
 
+/// Arayüz ve analiz derinlik seviyesi (tek doğruluk kaynağı).
+///
+/// - `Simple` (Basit): Çekirdek tasarım sekmeleri, günlük dil soruları ve ön-ayar türetmesi.
+/// - `Advanced` (Gelişmiş): Çekirdek tasarım + mühendislik analiz sekmeleri ve ham katsayılar.
+/// - `Expert` (Uzman): Tüm uzmanlık sekmeleri, varsayımlar, geçerlilik sınırları ve kaynaklar.
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize, Default, Hash,
+)]
+pub enum UiLevel {
+    #[default]
+    Simple,
+    Advanced,
+    Expert,
+}
+
+impl UiLevel {
+    pub const ALL: [UiLevel; 3] = [Self::Simple, Self::Advanced, Self::Expert];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Simple => crate::i18n::t("ui.level.simple"),
+            Self::Advanced => crate::i18n::t("ui.level.advanced"),
+            Self::Expert => crate::i18n::t("ui.level.expert"),
+        }
+    }
+
+    pub fn label_lang(self, lang: crate::i18n::Lang) -> &'static str {
+        match self {
+            Self::Simple => crate::i18n::t_lang("ui.level.simple", lang),
+            Self::Advanced => crate::i18n::t_lang("ui.level.advanced", lang),
+            Self::Expert => crate::i18n::t_lang("ui.level.expert", lang),
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Simple => crate::i18n::t("ui.level.simple_tip"),
+            Self::Advanced => crate::i18n::t("ui.level.advanced_tip"),
+            Self::Expert => crate::i18n::t("ui.level.expert_tip"),
+        }
+    }
+
+    pub fn teach_description(self, lang: crate::i18n::Lang) -> &'static str {
+        match self {
+            Self::Simple => crate::i18n::t_lang("ui.level.simple_tip", lang),
+            Self::Advanced => crate::i18n::t_lang("ui.level.advanced_tip", lang),
+            Self::Expert => crate::i18n::t_lang("ui.level.expert_tip", lang),
+        }
+    }
+}
+
 /// Desteklenen İHA / Drone platform türleri.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DroneType {
@@ -352,6 +403,7 @@ pub struct Project {
     pub custom_pack: crate::calc::custom_battery::CustomPackData,
 
     // --- Sihirbaz ve arayüz modu ayarları
+    pub ui_level: UiLevel,
     pub expert_mode: bool,
     pub wizard_step: usize,
     pub step_states: Vec<WizardStepState>,
@@ -513,6 +565,7 @@ impl Default for Project {
             custom_pack: crate::calc::custom_battery::CustomPackData::default(),
 
             // Sihirbaz modu varsayılanları
+            ui_level: UiLevel::Simple,
             expert_mode: false,
             wizard_step: 0,
             step_states: Vec::new(),
@@ -586,12 +639,36 @@ impl Project {
         }
     }
 
+    pub fn set_ui_level(&mut self, level: UiLevel) {
+        self.ui_level = level;
+        self.sync_ui_level_fields();
+    }
+
+    pub fn sync_ui_level_fields(&mut self) {
+        self.aero_simple.simple_mode = self.ui_level == UiLevel::Simple;
+        self.expert_mode = self.ui_level == UiLevel::Expert;
+    }
+
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 
     pub fn from_json(s: &str) -> Result<Project, String> {
         let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        let has_ui_level = serde_json::from_str::<serde_json::Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().map(|o| o.contains_key("ui_level")))
+            .unwrap_or(false);
+        if !has_ui_level {
+            p.ui_level = if p.expert_mode {
+                UiLevel::Expert
+            } else if p.aero_simple.simple_mode {
+                UiLevel::Simple
+            } else {
+                UiLevel::Advanced
+            };
+        }
+        p.sync_ui_level_fields();
         // Eski JSON dosyalarında drone_type yoksa ve tail_kind farklıysa uyum sağla:
         if !s.contains("drone_type") {
             match p.tail_kind {
@@ -696,7 +773,7 @@ mod tests {
     #[test]
     fn expert_mode_and_wizard_serde() {
         let mut p = Project::default();
-        p.expert_mode = true;
+        p.set_ui_level(UiLevel::Expert);
         p.wizard_step = 4;
         p.step_states = vec![
             WizardStepState::Completed,
@@ -705,22 +782,86 @@ mod tests {
         ];
         let s = p.to_json().unwrap();
         let q = Project::from_json(&s).unwrap();
+        assert_eq!(q.ui_level, UiLevel::Expert);
         assert!(q.expert_mode);
+        assert!(!q.aero_simple.simple_mode);
         assert_eq!(q.wizard_step, 4);
         assert_eq!(q.step_states.len(), 3);
         assert_eq!(q.step_states[0], WizardStepState::Completed);
         assert_eq!(q.step_states[1], WizardStepState::Completed);
         assert_eq!(q.step_states[2], WizardStepState::NeedsUpdate);
 
-        // Eski JSON dosyalarında expert_mode yoksa varsayılan false olmalı
+        // Eski JSON dosyalarında expert_mode yoksa varsayılan Simple olmalı
         let old_json = r#"{"name": "Eski JSON"}"#;
         let old_p = Project::from_json(old_json).unwrap();
+        assert_eq!(old_p.ui_level, UiLevel::Simple);
         assert!(
             !old_p.expert_mode,
-            "Eski JSON için varsayılan uzman modu kapalı (sihirbaz) olmalı"
+            "Eski JSON için varsayılan uzman modu kapalı (Basit) olmalı"
         );
+        assert!(old_p.aero_simple.simple_mode);
         assert_eq!(old_p.wizard_step, 0);
         assert!(old_p.step_states.is_empty());
+    }
+
+    #[test]
+    fn ui_level_migration_from_old_bools() {
+        // 1. expert_mode=true -> Expert (regardless of simple_mode)
+        for simple in [true, false] {
+            let json =
+                format!(r#"{{"expert_mode": true, "aero_simple": {{"simple_mode": {simple}}}}}"#);
+            let p = Project::from_json(&json).unwrap();
+            assert_eq!(p.ui_level, UiLevel::Expert);
+            assert!(p.expert_mode);
+            assert!(!p.aero_simple.simple_mode);
+        }
+
+        // 2. expert_mode=false, simple_mode=true -> Simple
+        let json = r#"{"expert_mode": false, "aero_simple": {"simple_mode": true}}"#;
+        let p = Project::from_json(json).unwrap();
+        assert_eq!(p.ui_level, UiLevel::Simple);
+        assert!(!p.expert_mode);
+        assert!(p.aero_simple.simple_mode);
+
+        // 3. expert_mode=false, simple_mode=false -> Advanced
+        let json = r#"{"expert_mode": false, "aero_simple": {"simple_mode": false}}"#;
+        let p = Project::from_json(json).unwrap();
+        assert_eq!(p.ui_level, UiLevel::Advanced);
+        assert!(!p.expert_mode);
+        assert!(!p.aero_simple.simple_mode);
+    }
+
+    #[test]
+    fn simple_level_keeps_presets_sync_identical_on_examples() {
+        let lib = crate::calc::Library::embedded();
+        for file in [
+            "fixed_wing_2kg_1600mm.json",
+            "flying_wing_1200mm.json",
+            "quad_250_x.json",
+            "quad_275_x.json",
+            "hexa_550_x.json",
+            "vtol_quadplane.json",
+        ] {
+            let mut p = load_example(file).unwrap();
+            assert_eq!(p.ui_level, UiLevel::Simple, "{file}");
+            assert!(p.aero_simple.simple_mode, "{file}");
+            let m_before = crate::calc::evaluate(&p, &lib);
+            let ctx = crate::calc::presets::Ctx::from_model(&p, &m_before, &lib.materials);
+            let _ = crate::calc::presets::sync(&mut p, &ctx);
+            let m_after = crate::calc::evaluate(&p, &lib);
+            assert!(
+                (m_before.weight.m_mtow - m_after.weight.m_mtow).abs() < 1e-12,
+                "{file} MTOW changed"
+            );
+            assert!(
+                (m_before.mr.m_mtow - m_after.mr.m_mtow).abs() < 1e-12,
+                "{file} MR MTOW changed"
+            );
+            assert!(
+                (m_before.perf_end.endurance_s - m_after.perf_end.endurance_s).abs() < 1e-12,
+                "{file} endurance changed"
+            );
+        }
     }
 
     #[test]

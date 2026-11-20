@@ -7,8 +7,9 @@ use crate::calc::{Model, Sev};
 use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
 use crate::teach::ResultMetric;
-use crate::ui::components::format::{MISSING, fmt_duration_min, fmt_mass_kg, fmt_num, fmt_percent};
+use crate::ui::components::format::{MISSING, fmt_duration_min, fmt_num};
 use crate::ui::components::{self, MetricCard, Status, card::card_grid};
+use crate::ui::tabs::Phase;
 use crate::ui::theme::{self, font, space};
 use crate::ui::wizard::StepId;
 use egui::{RichText, Ui};
@@ -71,183 +72,189 @@ pub fn rate_vtol_tw(tw: f64) -> Status {
     }
 }
 
-fn ok_status(ok: bool, value: f64) -> Status {
-    if !value.is_finite() {
-        Status::Neutral
-    } else {
-        Status::from_ok(ok)
-    }
-}
-
 fn min_label() -> (&'static str, &'static str) {
     (t("ui.unit.h"), t("ui.unit.min"))
 }
 
-/// Araç türüne göre ana sonuç kartları.
-pub fn cards(p: &Project, m: &Model) -> Vec<CardData> {
+/// Phase-relevant KPI cards for the right-hand panel.
+///
+/// Metrics already displayed in the always-visible summary strip (MTOW, flight time / endurance,
+/// stall speed / hover throttle, static margin) are intentionally omitted here to avoid repetition.
+pub fn cards_for_phase(p: &Project, m: &Model, phase: Phase) -> Vec<CardData> {
     let (h_l, min_l) = min_label();
     let mut v = Vec::new();
     if p.drone_type == DroneType::Multirotor {
         let mr = &m.mr;
-        v.push(CardData {
-            title: t("ui.card.mass"),
-            value: fmt_mass_kg(mr.m_mtow),
-            unit: "",
-            detail: format!("W = {} N", fmt_num(mr.w, 1)),
-            status: Status::Neutral,
-            why: None,
-            step: Some(StepId::Weight),
-        });
-        v.push(CardData {
-            title: t("ui.card.hover_throttle"),
-            value: fmt_percent(mr.hover_throttle, 0),
-            unit: "",
-            detail: tf("ui.card.hover_power_fmt", &[fmt_num(mr.p_total_hover, 0)]),
-            status: rate_hover_throttle(mr.hover_throttle),
-            why: Some(ResultMetric::HoverThrottle),
-            step: Some(StepId::MrPropulsion),
-        });
-        v.push(CardData {
-            title: t("ui.card.tw"),
-            value: fmt_num(mr.tw_ratio, 2),
-            unit: "",
-            detail: format!("T_max = {} N", fmt_num(mr.t_max_total, 1)),
-            status: rate_mr_tw(mr.tw_ratio),
-            why: None,
-            step: Some(StepId::MrPropulsion),
-        });
-        v.push(CardData {
-            title: t("ui.card.flight_time"),
-            value: fmt_duration_min(mr.hover_endurance_min, h_l, min_l),
-            unit: "",
-            detail: tf(
-                "ui.card.cruise_time_fmt",
-                &[fmt_duration_min(mr.cruise_endurance_min, h_l, min_l)],
-            ),
-            status: Status::Neutral,
-            why: Some(ResultMetric::FlightTime),
-            step: Some(StepId::MrBatteryLoiter),
-        });
-        v.push(CardData {
-            title: t("ui.card.disk_loading"),
-            value: fmt_num(mr.disk_loading, 0),
-            unit: "N/m²",
-            detail: tf("ui.card.prop_fmt", &[fmt_num(p.mr_d_prop / 0.0254, 1)]),
-            status: if mr.prop_overlap {
-                Status::Err
-            } else if !mr.prop_clearance_ok {
-                Status::Warn
-            } else {
-                Status::Neutral
-            },
-            why: Some(ResultMetric::DiskLoading),
-            step: Some(StepId::MrFrame),
-        });
-        v.push(CardData {
-            title: t("ui.card.cg_offset"),
-            value: fmt_num(mr.cg_offset_d * 1000.0, 1),
-            unit: "mm",
-            detail: tf(
-                "ui.card.cg_offset_fmt",
-                &[fmt_num(mr.cg_offset_frac * 100.0, 1)],
-            ),
-            status: if !mr.cg_offset_d.is_finite() {
-                Status::Neutral
-            } else if mr.cg_offset_ok {
-                Status::Ok
-            } else {
-                Status::Warn
-            },
-            why: None,
-            step: Some(StepId::MrCG),
-        });
+        match phase {
+            Phase::Configuration => {
+                v.push(CardData {
+                    title: t("ui.card.disk_loading"),
+                    value: fmt_num(mr.disk_loading, 0),
+                    unit: "N/m²",
+                    detail: tf("ui.card.prop_fmt", &[fmt_num(p.mr_d_prop / 0.0254, 1)]),
+                    status: if mr.prop_overlap {
+                        Status::Err
+                    } else if !mr.prop_clearance_ok {
+                        Status::Warn
+                    } else {
+                        Status::Neutral
+                    },
+                    why: Some(ResultMetric::DiskLoading),
+                    step: Some(StepId::MrFrame),
+                });
+                v.push(CardData {
+                    title: t("ui.card.cg_offset"),
+                    value: fmt_num(mr.cg_offset_d * 1000.0, 1),
+                    unit: "mm",
+                    detail: tf(
+                        "ui.card.cg_offset_fmt",
+                        &[fmt_num(mr.cg_offset_frac * 100.0, 1)],
+                    ),
+                    status: if !mr.cg_offset_d.is_finite() {
+                        Status::Neutral
+                    } else if mr.cg_offset_ok {
+                        Status::Ok
+                    } else {
+                        Status::Warn
+                    },
+                    why: None,
+                    step: Some(StepId::MrCG),
+                });
+            }
+            Phase::Aerodynamics => {
+                v.push(CardData {
+                    title: t("ui.card.disk_loading"),
+                    value: fmt_num(mr.disk_loading, 0),
+                    unit: "N/m²",
+                    detail: tf("ui.card.prop_fmt", &[fmt_num(p.mr_d_prop / 0.0254, 1)]),
+                    status: if mr.prop_overlap {
+                        Status::Err
+                    } else if !mr.prop_clearance_ok {
+                        Status::Warn
+                    } else {
+                        Status::Neutral
+                    },
+                    why: Some(ResultMetric::DiskLoading),
+                    step: Some(StepId::MrFrame),
+                });
+            }
+            Phase::PropulsionEnergy => {
+                v.push(CardData {
+                    title: t("ui.card.tw"),
+                    value: fmt_num(mr.tw_ratio, 2),
+                    unit: "",
+                    detail: format!("T_max = {} N", fmt_num(mr.t_max_total, 1)),
+                    status: rate_mr_tw(mr.tw_ratio),
+                    why: None,
+                    step: Some(StepId::MrPropulsion),
+                });
+            }
+            Phase::StabilityControl => {
+                v.push(CardData {
+                    title: t("ui.card.cg_offset"),
+                    value: fmt_num(mr.cg_offset_d * 1000.0, 1),
+                    unit: "mm",
+                    detail: tf(
+                        "ui.card.cg_offset_fmt",
+                        &[fmt_num(mr.cg_offset_frac * 100.0, 1)],
+                    ),
+                    status: if !mr.cg_offset_d.is_finite() {
+                        Status::Neutral
+                    } else if mr.cg_offset_ok {
+                        Status::Ok
+                    } else {
+                        Status::Warn
+                    },
+                    why: None,
+                    step: Some(StepId::MrCG),
+                });
+            }
+            _ => {}
+        }
         return v;
     }
 
-    let w = &m.weight;
-    let c = &m.cons;
-    v.push(CardData {
-        title: t("ui.card.mass"),
-        value: fmt_mass_kg(w.m_mtow),
-        unit: "",
-        detail: format!("W = {} N", fmt_num(w.w, 1)),
-        status: Status::Neutral,
-        why: None,
-        step: Some(StepId::Weight),
-    });
-    v.push(CardData {
-        title: t("ui.card.wing_loading"),
-        value: fmt_num(m.ws, 1),
-        unit: "N/m²",
-        detail: format!("{} kg/m²", fmt_num(m.ws / 9.80665, 2)),
-        status: rate_wing_loading(m.ws),
-        why: Some(ResultMetric::WingLoading),
-        step: Some(StepId::Geometry),
-    });
-    v.push(CardData {
-        title: t("ui.card.stall"),
-        value: fmt_num(c.v_stall, 1),
-        unit: "m/s",
-        detail: tf(
-            "ui.card.stall_fmt",
-            &[fmt_num(c.v_stall * 3.6, 0), fmt_num(p.v_stall_req, 0)],
-        ),
-        status: ok_status(c.stall_ok, c.v_stall),
-        why: Some(ResultMetric::VStall),
-        step: Some(StepId::DesignPoint),
-    });
-    v.push(CardData {
-        title: t("ui.card.ld"),
-        value: fmt_num(m.aero.ld_max, 1),
-        unit: "",
-        detail: tf("ui.card.ld_cruise_fmt", &[fmt_num(m.perf_cr.ld, 1)]),
-        status: Status::Neutral,
-        why: Some(ResultMetric::LdMax),
-        step: Some(StepId::Aero),
-    });
-    v.push(CardData {
-        title: t("ui.card.endurance"),
-        value: fmt_duration_min(m.perf_end.endurance_min(), h_l, min_l),
-        unit: "",
-        detail: tf("ui.card.range_fmt", &[fmt_num(m.perf_cr.range_km(), 0)]),
-        status: Status::Neutral,
-        why: Some(ResultMetric::FlightTime),
-        step: Some(StepId::Endurance),
-    });
-    v.push(CardData {
-        title: t("ui.card.static_margin"),
-        value: fmt_percent(m.stab.sm, 1),
-        unit: "MAC",
-        detail: tf(
-            "ui.card.cg_np_fmt",
-            &[
-                fmt_num(m.stab.x_cg_rel / m.wing.mac * 100.0, 0),
-                fmt_num(m.stab.np.x_np / m.wing.mac * 100.0, 0),
-            ],
-        ),
-        status: ok_status(m.stab.in_band, m.stab.sm),
-        why: Some(ResultMetric::StaticMargin),
-        step: Some(StepId::Stability),
-    });
-    if p.drone_type == DroneType::VtolQuadplane {
-        v.push(CardData {
-            title: t("ui.card.vtol_tw"),
-            value: fmt_num(m.mr.tw_ratio, 2),
-            unit: "",
-            detail: format!("T_max = {} N", fmt_num(m.mr.t_max_total, 1)),
-            status: rate_vtol_tw(m.mr.tw_ratio),
-            why: None,
-            step: Some(StepId::MrFrame),
-        });
-        v.push(CardData {
-            title: t("ui.card.vtol_hover"),
-            value: fmt_duration_min(m.mr.hover_endurance_min, h_l, min_l),
-            unit: "",
-            detail: tf("ui.card.hover_power_fmt", &[fmt_num(m.mr.p_total_hover, 0)]),
-            status: Status::Neutral,
-            why: Some(ResultMetric::FlightTime),
-            step: None,
-        });
+    match phase {
+        Phase::Configuration => {
+            v.push(CardData {
+                title: t("ui.card.wing_loading"),
+                value: fmt_num(m.ws, 1),
+                unit: "N/m²",
+                detail: format!("{} kg/m²", fmt_num(m.ws / 9.80665, 2)),
+                status: rate_wing_loading(m.ws),
+                why: Some(ResultMetric::WingLoading),
+                step: Some(StepId::Geometry),
+            });
+            if p.drone_type == DroneType::VtolQuadplane {
+                v.push(CardData {
+                    title: t("ui.card.disk_loading"),
+                    value: fmt_num(m.mr.disk_loading, 0),
+                    unit: "N/m²",
+                    detail: tf("ui.card.prop_fmt", &[fmt_num(p.mr_d_prop / 0.0254, 1)]),
+                    status: if m.mr.prop_overlap {
+                        Status::Err
+                    } else if !m.mr.prop_clearance_ok {
+                        Status::Warn
+                    } else {
+                        Status::Neutral
+                    },
+                    why: Some(ResultMetric::DiskLoading),
+                    step: Some(StepId::MrFrame),
+                });
+            }
+        }
+        Phase::Aerodynamics => {
+            v.push(CardData {
+                title: t("ui.card.wing_loading"),
+                value: fmt_num(m.ws, 1),
+                unit: "N/m²",
+                detail: format!("{} kg/m²", fmt_num(m.ws / 9.80665, 2)),
+                status: rate_wing_loading(m.ws),
+                why: Some(ResultMetric::WingLoading),
+                step: Some(StepId::Geometry),
+            });
+            v.push(CardData {
+                title: t("ui.card.ld"),
+                value: fmt_num(m.aero.ld_max, 1),
+                unit: "",
+                detail: tf("ui.card.ld_cruise_fmt", &[fmt_num(m.perf_cr.ld, 1)]),
+                status: Status::Neutral,
+                why: Some(ResultMetric::LdMax),
+                step: Some(StepId::Aero),
+            });
+        }
+        Phase::PropulsionEnergy => {
+            v.push(CardData {
+                title: t("ui.card.ld"),
+                value: fmt_num(m.aero.ld_max, 1),
+                unit: "",
+                detail: tf("ui.card.ld_cruise_fmt", &[fmt_num(m.perf_cr.ld, 1)]),
+                status: Status::Neutral,
+                why: Some(ResultMetric::LdMax),
+                step: Some(StepId::Aero),
+            });
+            if p.drone_type == DroneType::VtolQuadplane {
+                v.push(CardData {
+                    title: t("ui.card.vtol_tw"),
+                    value: fmt_num(m.mr.tw_ratio, 2),
+                    unit: "",
+                    detail: format!("T_max = {} N", fmt_num(m.mr.t_max_total, 1)),
+                    status: rate_vtol_tw(m.mr.tw_ratio),
+                    why: None,
+                    step: Some(StepId::MrFrame),
+                });
+                v.push(CardData {
+                    title: t("ui.card.vtol_hover"),
+                    value: fmt_duration_min(m.mr.hover_endurance_min, h_l, min_l),
+                    unit: "",
+                    detail: tf("ui.card.hover_power_fmt", &[fmt_num(m.mr.p_total_hover, 0)]),
+                    status: Status::Neutral,
+                    why: Some(ResultMetric::FlightTime),
+                    step: Some(StepId::MrBatteryLoiter),
+                });
+            }
+        }
+        _ => {}
     }
     v
 }
@@ -323,12 +330,14 @@ pub fn warning_list(
     act
 }
 
-/// Sağ panelin canlı analiz bölümü: ana kartlar ve uyarılar. `shown_areas`: adım bölümünde zaten
-/// listelenen uyarı alanları (burada tekrar edilmez). `ai_buttons`: satır altı "YZ ile düzelt".
+/// Sağ panelin canlı analiz bölümü: faza özgü kartlar (özet şeridindekiler hariç) ve uyarılar.
+/// `shown_areas`: adım bölümünde zaten listelenen uyarı alanları (burada tekrar edilmez).
+/// `ai_buttons`: satır altı "YZ ile düzelt".
 pub fn show(
     ui: &mut Ui,
     p: &Project,
     m: &Model,
+    phase: Phase,
     show_info: &mut bool,
     shown_areas: &[&str],
     ai_buttons: bool,
@@ -346,40 +355,42 @@ pub fn show(
         );
     });
     ui.label(
-        RichText::new(p.drone_type.label())
+        RichText::new(format!("{} · {}", p.drone_type.label(), phase.label()))
             .size(font::CAPTION)
             .color(tk.text_weak),
     );
     ui.add_space(space::S);
 
-    let data = cards(p, m);
-    card_grid(ui, data.len(), 128.0, |ui, i, w| {
-        let d = &data[i];
-        let card = MetricCard {
-            title: d.title,
-            value: if d.value.is_empty() {
-                MISSING.into()
-            } else {
-                d.value.clone()
-            },
-            unit: d.unit,
-            detail: d.detail.clone(),
-            status: d.status,
-            why: d.why.is_some(),
-            tooltip: if d.step.is_some() {
-                t("ui.card.go_to_step")
-            } else {
-                ""
-            },
-            clickable: d.step.is_some(),
-        };
-        let out = components::metric_card(ui, &card, w);
-        if out.why_clicked {
-            act.why = d.why;
-        } else if out.response.clicked() {
-            act.go_to = d.step;
-        }
-    });
+    let data = cards_for_phase(p, m, phase);
+    if !data.is_empty() {
+        card_grid(ui, data.len(), 128.0, |ui, i, w| {
+            let d = &data[i];
+            let card = MetricCard {
+                title: d.title,
+                value: if d.value.is_empty() {
+                    MISSING.into()
+                } else {
+                    d.value.clone()
+                },
+                unit: d.unit,
+                detail: d.detail.clone(),
+                status: d.status,
+                why: d.why.is_some(),
+                tooltip: if d.step.is_some() {
+                    t("ui.card.go_to_step")
+                } else {
+                    ""
+                },
+                clickable: d.step.is_some(),
+            };
+            let out = components::metric_card(ui, &card, w);
+            if out.why_clicked {
+                act.why = d.why;
+            } else if out.response.clicked() {
+                act.go_to = d.step;
+            }
+        });
+    }
 
     // Uyarılar
     let (e, w, n) = warning_counts(m);
@@ -447,32 +458,35 @@ mod tests {
     }
 
     #[test]
-    fn cards_per_type() {
+    fn phase_cards_do_not_repeat_summary_strip_metrics() {
+        let strip_titles = [
+            t("ui.card.mass"),
+            t("ui.card.endurance"),
+            t("ui.card.flight_time"),
+            t("ui.card.stall"),
+            t("ui.card.hover_throttle"),
+            t("ui.card.static_margin"),
+        ];
         for dt in DroneType::ALL {
             let (p, m) = eval(dt);
-            let c = cards(&p, &m);
-            match dt {
-                DroneType::Multirotor => assert_eq!(c.len(), 6),
-                DroneType::VtolQuadplane => assert_eq!(c.len(), 8),
-                _ => assert_eq!(c.len(), 6),
+            for phase in Phase::ALL {
+                let c = cards_for_phase(&p, &m, phase);
+                for card in &c {
+                    assert!(
+                        !strip_titles.contains(&card.title),
+                        "{dt:?} {phase:?} repeats strip metric {}",
+                        card.title
+                    );
+                    assert!(!card.value.is_empty());
+                    assert_ne!(card.value, MISSING, "{dt:?} {phase:?} {}", card.title);
+                }
             }
-            // Varsayılan projede değerler dolu (— değil) ve kütle kartı ilk sırada.
-            assert_eq!(c[0].title, t("ui.card.mass"));
-            for card in &c {
-                assert!(!card.value.is_empty());
-                assert_ne!(card.value, MISSING, "{dt:?} {}", card.title);
-            }
+            // Configuration and Aerodynamics always surface relevant non-strip cards.
+            assert!(!cards_for_phase(&p, &m, Phase::Configuration).is_empty());
+            assert!(!cards_for_phase(&p, &m, Phase::Aerodynamics).is_empty());
+            // Output phase delegates full summary cards to summary.rs without repeating them.
+            assert!(cards_for_phase(&p, &m, Phase::Output).is_empty());
         }
-    }
-
-    #[test]
-    fn mass_card_matches_model() {
-        let (p, m) = eval(DroneType::FixedWingConventional);
-        let c = cards(&p, &m);
-        assert_eq!(c[0].value, fmt_mass_kg(m.weight.m_mtow));
-        let (p, m) = eval(DroneType::Multirotor);
-        let c = cards(&p, &m);
-        assert_eq!(c[0].value, fmt_mass_kg(m.mr.m_mtow));
     }
 
     #[test]
@@ -483,8 +497,8 @@ mod tests {
         p.v_cr = f64::NAN;
         let lib = crate::calc::Library::embedded();
         let m = crate::calc::evaluate(&p, &lib);
-        let c = cards(&p, &m);
-        assert_eq!(c.len(), 6);
+        let c = cards_for_phase(&p, &m, Phase::Aerodynamics);
+        assert_eq!(c.len(), 2);
     }
 
     #[test]

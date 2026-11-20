@@ -556,6 +556,7 @@ fn message_ui(ui: &mut Ui, p: &mut Project, st: &mut OptState) {
     if st.undo.is_some() && ui.button(t("opt.btn.undo")).clicked() {
         if let Some(mut prev) = st.undo.take() {
             // Keep the interface state; only the design is rolled back.
+            prev.ui_level = p.ui_level;
             prev.expert_mode = p.expert_mode;
             prev.wizard_step = p.wizard_step;
             prev.step_states = p.step_states.clone();

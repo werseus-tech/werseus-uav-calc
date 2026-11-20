@@ -76,11 +76,10 @@ mod tests {
             ResultMetric::WingLoading,
             ResultMetric::SparStress,
         ] {
-            let expl = explain_metric(metric, &p, &m, teacher.level, Lang::Tr);
+            let expl = explain_metric(metric, &p, &m, p.ui_level, Lang::Tr);
             assert!(!expl.formula.is_empty());
 
-            let (sys, user) =
-                build_socratic_teacher_prompts(metric, &p, &m, teacher.level, Lang::Tr);
+            let (sys, user) = build_socratic_teacher_prompts(metric, &p, &m, p.ui_level, Lang::Tr);
             assert!(sys.contains("\"changes\": []"));
             assert!(!user.is_empty());
         }

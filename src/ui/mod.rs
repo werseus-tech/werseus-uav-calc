@@ -44,6 +44,7 @@ pub mod structfea;
 pub mod structure;
 pub mod summary;
 pub mod swarm;
+pub mod tabs;
 pub mod teach;
 pub mod theme;
 pub mod thermalpower;
@@ -67,232 +68,11 @@ use egui::Color32;
 use std::path::PathBuf;
 use theme::space;
 
+pub use tabs::{Phase, TAB_META, Tab, TabMeta, VehicleScope};
+
 /// Tehlikeli eylem düğmesinin (danger dolgulu) yazı rengi; iki temada da okunur.
 fn danger_button_text(tk: &theme::Tokens) -> Color32 {
     if tk.dark { tk.extreme } else { tk.surface }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab {
-    Summary,
-    Mission,
-    Multirotor,
-    Weight,
-    Geometry,
-    Aero,
-    DesignPoint,
-    Endurance,
-    Propulsion,
-    Stability,
-    Structure,
-    Schematic,
-    WindTunnel,
-    FlowTunnel,
-    FlightSim,
-    PropCurves,
-    StructFea,
-    ComputeBudget,
-    Acoustics,
-    ThermalPower,
-    Regulation,
-    Library,
-    ControlTuning,
-    Bom,
-    Reliability,
-    MissionEnergy,
-    RfEmi,
-    FlightLog,
-    SensorFov,
-    Downwash,
-    Wiring,
-    Topology,
-    ThrustStand,
-    Swarm,
-    Signature,
-    Optimizer,
-}
-
-impl Tab {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Tab::Summary => t("tab_summary"),
-            Tab::Mission => t("tab_mission"),
-            Tab::Multirotor => t("tab_multirotor"),
-            Tab::Weight => t("tab_weight"),
-            Tab::Geometry => t("tab_geometry"),
-            Tab::Aero => t("tab_aero"),
-            Tab::DesignPoint => t("tab_design_point"),
-            Tab::Endurance => t("tab_endurance"),
-            Tab::Propulsion => t("tab_propulsion"),
-            Tab::Stability => t("tab_stability"),
-            Tab::Structure => t("tab_structure"),
-            Tab::Schematic => t("tab_schematic"),
-            Tab::WindTunnel => t("tab_windtunnel"),
-            Tab::FlowTunnel => t("tab_flowtunnel"),
-            Tab::FlightSim => t("flightsim.tab"),
-            Tab::PropCurves => t("propcurves.tab"),
-            Tab::StructFea => t("structfea.tab"),
-            Tab::ComputeBudget => t("computebudget.tab"),
-            Tab::Acoustics => t("acoustics.tab"),
-            Tab::ThermalPower => t("thermalpower.tab"),
-            Tab::Regulation => t("regulation.tab"),
-            Tab::Library => t("tab_library"),
-            Tab::ControlTuning => t("controltuning.tab"),
-            Tab::Bom => t("bom.tab"),
-            Tab::Reliability => t("tab_reliability"),
-            Tab::MissionEnergy => t("tab_missionenergy"),
-            Tab::RfEmi => t("tab_rfemi"),
-            Tab::FlightLog => t("tab_flightlog"),
-            Tab::SensorFov => t("tab_sensorfov"),
-            Tab::Downwash => t("tab_downwash"),
-            Tab::Wiring => t("tab_wiring"),
-            Tab::Topology => t("tab_topology"),
-            Tab::ThrustStand => t("tab_thruststand"),
-            Tab::Swarm => t("tab_swarm"),
-            Tab::Signature => t("tab_signature"),
-            Tab::Optimizer => t("tab_optimizer"),
-        }
-    }
-
-    /// Drone türüne göre görüntülenecek sekmeleri belirler.
-    pub fn tabs_for(dt: DroneType) -> Vec<Tab> {
-        match dt {
-            DroneType::Multirotor => vec![
-                // 1. Requirements
-                Tab::Summary,
-                Tab::Mission,
-                Tab::Regulation,
-                Tab::Optimizer,
-                // 2. Configuration / geometry and sizing
-                Tab::Multirotor,
-                Tab::Weight,
-                Tab::Library,
-                // 3. Aerodynamics
-                Tab::FlowTunnel,
-                Tab::Downwash,
-                // 4. Propulsion and energy
-                Tab::PropCurves,
-                Tab::MissionEnergy,
-                Tab::ThermalPower,
-                // 5. Stability and control
-                Tab::Stability,
-                Tab::ControlTuning,
-                // 6. Structure
-                Tab::Structure,
-                Tab::StructFea,
-                Tab::Topology,
-                // 7. Systems and integration
-                Tab::Wiring,
-                Tab::RfEmi,
-                Tab::SensorFov,
-                Tab::ComputeBudget,
-                Tab::Acoustics,
-                Tab::Signature,
-                Tab::Reliability,
-                // 8. Verification and testing
-                Tab::FlightSim,
-                Tab::ThrustStand,
-                Tab::FlightLog,
-                Tab::Swarm,
-                // 9. Output
-                Tab::Schematic,
-                Tab::Bom,
-            ],
-            DroneType::VtolQuadplane => vec![
-                // 1. Requirements
-                Tab::Summary,
-                Tab::Mission,
-                Tab::Regulation,
-                Tab::Optimizer,
-                // 2. Configuration / geometry and sizing
-                Tab::Geometry,
-                Tab::Multirotor,
-                Tab::Weight,
-                Tab::Library,
-                // 3. Aerodynamics
-                Tab::Aero,
-                Tab::DesignPoint,
-                Tab::WindTunnel,
-                Tab::FlowTunnel,
-                Tab::Downwash,
-                // 4. Propulsion and energy
-                Tab::Propulsion,
-                Tab::PropCurves,
-                Tab::Endurance,
-                Tab::MissionEnergy,
-                Tab::ThermalPower,
-                // 5. Stability and control
-                Tab::Stability,
-                Tab::ControlTuning,
-                // 6. Structure
-                Tab::Structure,
-                Tab::StructFea,
-                Tab::Topology,
-                // 7. Systems and integration
-                Tab::Wiring,
-                Tab::RfEmi,
-                Tab::SensorFov,
-                Tab::ComputeBudget,
-                Tab::Acoustics,
-                Tab::Signature,
-                Tab::Reliability,
-                // 8. Verification and testing
-                Tab::FlightSim,
-                Tab::ThrustStand,
-                Tab::FlightLog,
-                Tab::Swarm,
-                // 9. Output
-                Tab::Schematic,
-                Tab::Bom,
-            ],
-            _ => vec![
-                // 1. Requirements
-                Tab::Summary,
-                Tab::Mission,
-                Tab::Regulation,
-                Tab::Optimizer,
-                // 2. Configuration / geometry and sizing
-                Tab::Geometry,
-                Tab::Weight,
-                Tab::Library,
-                // 3. Aerodynamics
-                Tab::Aero,
-                Tab::DesignPoint,
-                Tab::WindTunnel,
-                Tab::FlowTunnel,
-                Tab::Downwash,
-                // 4. Propulsion and energy
-                Tab::Propulsion,
-                Tab::PropCurves,
-                Tab::Endurance,
-                Tab::MissionEnergy,
-                Tab::ThermalPower,
-                // 5. Stability and control
-                Tab::Stability,
-                Tab::ControlTuning,
-                // 6. Structure
-                Tab::Structure,
-                Tab::StructFea,
-                Tab::Topology,
-                // 7. Systems and integration
-                Tab::Wiring,
-                Tab::RfEmi,
-                Tab::SensorFov,
-                Tab::ComputeBudget,
-                Tab::Acoustics,
-                Tab::Signature,
-                Tab::Reliability,
-                // 8. Verification and testing
-                Tab::FlightSim,
-                Tab::ThrustStand,
-                Tab::FlightLog,
-                Tab::Swarm,
-                // 9. Output
-                Tab::Schematic,
-                Tab::Bom,
-            ],
-        }
-    }
 }
 
 pub struct App {
@@ -411,7 +191,7 @@ impl App {
         let mut app = App {
             project: Project::default(),
             lib: Library::load(),
-            tab: Tab::Summary,
+            tab: Tab::Mission,
             path: None,
             status: t("status_ready").into(),
             show_type_modal: !start_uninstall,
@@ -460,7 +240,7 @@ impl App {
             ),
             ai_config: settings.ai_config,
             teacher_state: crate::ui::teach::TeacherUiState::new(settings.teacher),
-            shell: shell::ShellState::new(settings.theme),
+            shell: shell::ShellState::with_settings(settings.theme, settings.nav_phases_open, true),
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
         };
@@ -498,7 +278,7 @@ impl App {
         App {
             project,
             lib: Library::embedded(),
-            tab: Tab::Summary,
+            tab: Tab::Mission,
             path: None,
             status: String::new(),
             show_type_modal: false,
@@ -602,6 +382,11 @@ impl App {
         match crate::project::load_example(filename) {
             Ok(p) => {
                 self.project = p;
+                if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
+                    .contains(&self.tab)
+                {
+                    self.tab = Tab::Mission;
+                }
                 self.show_type_modal = false;
                 self.path = None;
                 self.prev_json.clear();
@@ -618,7 +403,7 @@ impl App {
         self.project = Project::default();
         self.path = None;
         self.show_type_modal = true;
-        self.tab = Tab::Summary;
+        self.tab = Tab::Mission;
         self.status = t("status_new_project").into();
         self.prev_json.clear();
     }
@@ -636,6 +421,11 @@ impl App {
         {
             Ok(p) => {
                 self.project = p;
+                if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
+                    .contains(&self.tab)
+                {
+                    self.tab = Tab::Mission;
+                }
                 self.show_type_modal = false;
                 self.status = tf("status_opened", &[path.display().to_string()]);
                 self.path = Some(path);
@@ -762,15 +552,8 @@ impl App {
             self.ai_state.is_panel_open = !self.ai_state.is_panel_open;
         }
 
+        self.project.sync_ui_level_fields();
         let model: Model = calc::evaluate(&self.project, &self.lib);
-
-        // Uzman modu kilidi kontrolü:
-        // Eğer kullanıcı bir şekilde uzman modundayken adımlardan biri bozulursa uzman modu otomatik kapanmalı ve ilk geçersiz adıma yönlendirmeli.
-        if let Some((_inv_idx, inv_step, _err)) =
-            wizard::enforce_expert_gate(&mut self.project, &model)
-        {
-            self.status = tf("status_expert_mode_reverted", &[inv_step.title()]);
-        }
 
         // Dirty tracking: Kullanıcı tamamlanmış adıma dönüp değer değiştirirse, sonraki adımları "NeedsUpdate" yap
         let current_json = self.project.to_json().unwrap_or_default();
@@ -808,7 +591,7 @@ impl App {
                                     self.project.tail_kind = self.vtol_modal_tail;
                                 }
                                 self.show_type_modal = false;
-                                self.tab = Tab::Summary;
+                                self.tab = Tab::Mission;
                                 self.status = tf("status_platform_selected", &[dt.label()]);
                             }
                         });
@@ -1315,11 +1098,11 @@ mod tests {
         }
     }
 
-    /// Every tab has a translated, unique label and is offered by `tabs_for` for at least one
-    /// drone type (so it can be reached from the expert-mode tab bar).
+    /// Every tab appears in `TAB_META` exactly once, has a translated unique label, and is
+    /// reachable at `UiLevel::Expert` for at least one vehicle type.
     #[test]
     fn every_tab_has_a_label_and_is_reachable() {
-        use crate::project::DroneType;
+        use crate::project::{DroneType, UiLevel};
         use std::collections::HashSet;
         let values = |src: &str| -> HashSet<String> {
             let map: serde_json::Map<String, serde_json::Value> =
@@ -1331,7 +1114,13 @@ mod tests {
         let tr = values(include_str!("../../assets/i18n/tr.json"));
         let en = values(include_str!("../../assets/i18n/en.json"));
         let mut labels = HashSet::new();
+        assert_eq!(super::TAB_META.len(), ALL_TABS.len());
         for tab in ALL_TABS {
+            assert_eq!(
+                super::TAB_META.iter().filter(|m| m.tab == tab).count(),
+                1,
+                "{tab:?} must appear in TAB_META exactly once"
+            );
             let label = tab.label();
             assert!(!label.trim().is_empty(), "{tab:?} has an empty label");
             assert!(
@@ -1344,20 +1133,26 @@ mod tests {
             );
             let reachable: Vec<DroneType> = DroneType::ALL
                 .into_iter()
-                .filter(|dt| super::Tab::tabs_for(*dt).contains(&tab))
+                .filter(|dt| super::Tab::tabs_for_level(*dt, UiLevel::Expert).contains(&tab))
                 .collect();
             assert!(
                 !reachable.is_empty(),
-                "{tab:?} is not offered for any drone type"
+                "{tab:?} is not offered at Expert for any drone type"
             );
             for dt in reachable {
                 let _ = super::steps::screen_for_tab(tab, dt);
             }
         }
         for dt in DroneType::ALL {
-            let tabs = super::Tab::tabs_for(dt);
-            let unique: HashSet<_> = tabs.iter().map(|t| format!("{t:?}")).collect();
-            assert_eq!(unique.len(), tabs.len(), "{dt:?} lists a tab twice");
+            let simple = super::Tab::tabs_for_level(dt, UiLevel::Simple);
+            let advanced = super::Tab::tabs_for_level(dt, UiLevel::Advanced);
+            let expert = super::Tab::tabs_for_level(dt, UiLevel::Expert);
+            let unique: HashSet<_> = expert.iter().map(|t| format!("{t:?}")).collect();
+            assert_eq!(unique.len(), expert.len(), "{dt:?} lists a tab twice");
+            assert!(simple.len() < advanced.len(), "{dt:?}: Simple < Advanced");
+            assert!(advanced.len() < expert.len(), "{dt:?}: Advanced < Expert");
+            assert!(simple.iter().all(|t| advanced.contains(t)));
+            assert!(advanced.iter().all(|t| expert.contains(t)));
         }
     }
 
@@ -1544,35 +1339,31 @@ mod tests {
 
     #[test]
     fn shell_renders_every_step_for_every_type() {
-        use crate::project::{DroneType, WizardStepState};
+        use crate::project::{DroneType, UiLevel, WizardStepState};
         for dt in DroneType::ALL {
             let ctx = egui::Context::default();
             let mut app = super::App::new_headless(&ctx, dt);
             let n = super::wizard::steps_for(dt).len();
             app.project.step_states = vec![WizardStepState::Completed; n];
-            let before = app.project.clone();
-            for step in 0..n {
-                app.project.wizard_step = step;
-                run_app_frames(&mut app, &ctx, 1440.0, 2);
-                assert_eq!(
-                    app.project.wizard_step, step,
-                    "{dt:?} adım {step} korunmalı"
-                );
-            }
-            // Gelişmiş modda (basit mod türetmesi kapalı) yalnız çizim hesap girdilerini değiştirmez.
-            if !before.aero_simple.simple_mode {
-                let mut a = app.project.clone();
-                a.wizard_step = before.wizard_step;
-                a.step_states = before.step_states.clone();
-                assert_eq!(a.to_json().unwrap(), before.to_json().unwrap(), "{dt:?}");
-            }
-            // Uzman modu: tüm sekmeler.
-            app.project.expert_mode = true;
-            for tab in super::Tab::tabs_for(dt) {
-                app.tab = tab;
-                run_app_frames(&mut app, &ctx, 1440.0, 2);
-                assert!(app.project.expert_mode, "{dt:?} {tab:?}");
-                assert_eq!(app.tab, tab);
+            for level in UiLevel::ALL {
+                app.project.set_ui_level(level);
+                let before = app.project.clone();
+                for tab in super::Tab::tabs_for_level(dt, level) {
+                    app.tab = tab;
+                    run_app_frames(&mut app, &ctx, 1440.0, 2);
+                    assert_eq!(app.project.ui_level, level, "{dt:?} {level:?} {tab:?}");
+                    assert_eq!(app.tab, tab, "{dt:?} {level:?} {tab:?}");
+                }
+                if level != UiLevel::Simple {
+                    let mut a = app.project.clone();
+                    a.wizard_step = before.wizard_step;
+                    a.step_states = before.step_states.clone();
+                    assert_eq!(
+                        a.to_json().unwrap(),
+                        before.to_json().unwrap(),
+                        "{dt:?} {level:?}"
+                    );
+                }
             }
         }
     }
@@ -1658,6 +1449,7 @@ satır 2"
     #[test]
     fn simple_mode_flight_simulator_renders_in_both_themes_and_languages() {
         use crate::i18n::Lang;
+        use crate::project::UiLevel;
         let samples = [
             include_str!("../../examples/fixed_wing_2kg_1600mm.json"),
             include_str!("../../examples/flying_wing_1200mm.json"),
@@ -1668,6 +1460,7 @@ satır 2"
         ];
         for src in samples {
             let sample = crate::project::Project::from_json(src).expect("sample project");
+            assert_eq!(sample.ui_level, UiLevel::Simple);
             for choice in [
                 super::theme::ThemeChoice::Dark,
                 super::theme::ThemeChoice::Light,
@@ -1677,7 +1470,7 @@ satır 2"
                     super::theme::install(&ctx, choice);
                     let mut app = super::App::new_headless(&ctx, sample.drone_type);
                     app.project = sample.clone();
-                    app.project.expert_mode = false;
+                    app.project.set_ui_level(UiLevel::Simple);
                     app.tab = super::Tab::FlightSim;
                     crate::i18n::with_lang(lang, || {
                         for w in [1440.0, 640.0] {
@@ -1686,7 +1479,7 @@ satır 2"
                     });
                     assert_eq!(app.tab, super::Tab::FlightSim, "{:?}", sample.drone_type);
                     assert!(app.flightsim_state.sim().is_some());
-                    assert!(!app.project.expert_mode);
+                    assert_eq!(app.project.ui_level, UiLevel::Simple);
                 }
             }
         }
@@ -1695,7 +1488,7 @@ satır 2"
             let ctx = egui::Context::default();
             let mut app = super::App::new_headless(&ctx, dt);
             app.project.m_avionics = 0.0;
-            app.project.expert_mode = false;
+            app.project.set_ui_level(UiLevel::Simple);
             app.tab = super::Tab::FlightSim;
             run_app_frames(&mut app, &ctx, 1440.0, 3);
             assert_eq!(app.tab, super::Tab::Summary, "{dt:?}");
@@ -1708,20 +1501,19 @@ satır 2"
         use crate::project::DroneType;
         let ctx = egui::Context::default();
         let mut app = super::App::new_headless(&ctx, DroneType::FixedWingVTail);
-        app.project.wizard_step = 2; // Geometri
+        app.tab = super::Tab::Geometry;
         app.project.b = f64::NAN;
         app.project.s = 0.0;
         app.project.taper = f64::NAN;
         run_app_frames(&mut app, &ctx, 1440.0, 3);
-        // Geçersiz geometri: adım kilidi geometri adımında tutar.
-        assert_eq!(app.project.wizard_step, 2);
+        assert_eq!(app.tab, super::Tab::Geometry);
     }
 
-    /// Bozuk girdilerle (sıfır açıklık, NaN, negatif veter...) her tür × her adım: tam kabuk
-    /// karesi (3D sahne, analiz kartları, sol panel) panik yapmamalı.
+    /// Bozuk girdilerle (sıfır açıklık, NaN, negatif veter...) her tür × her seviye × her sekme:
+    /// tam kabuk karesi panik yapmamalı.
     #[test]
     fn shell_renders_every_step_for_every_type_with_garbage_inputs() {
-        use crate::project::{DroneType, WizardStepState};
+        use crate::project::{DroneType, UiLevel, WizardStepState};
         for dt in DroneType::ALL {
             let ctx = egui::Context::default();
             let mut app = super::App::new_headless(&ctx, dt);
@@ -1741,16 +1533,13 @@ satır 2"
                 p.airfoil.points.clear();
             }
             let n = super::wizard::steps_for(dt).len();
-            app.project.expert_mode = true;
-            for tab in super::Tab::tabs_for(dt) {
-                app.tab = tab;
-                run_app_frames(&mut app, &ctx, 1200.0, 2);
-            }
-            app.project.expert_mode = false;
             app.project.step_states = vec![WizardStepState::Completed; n];
-            for step in 0..n {
-                app.project.wizard_step = step;
-                run_app_frames(&mut app, &ctx, 1200.0, 2);
+            for level in UiLevel::ALL {
+                app.project.set_ui_level(level);
+                for tab in super::Tab::tabs_for_level(dt, level) {
+                    app.tab = tab;
+                    run_app_frames(&mut app, &ctx, 1200.0, 2);
+                }
             }
         }
     }
