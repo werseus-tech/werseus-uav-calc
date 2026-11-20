@@ -296,6 +296,9 @@ pub struct Project {
     pub motor_margin: f64,
     pub prop_pitch: f64,
     pub prop_slip: f64,
+    /// Sabit kanat pervane pal sayısı (varsayılan 2; eski proje dosyalarında yoksa 2).
+    #[serde(default = "default_fw_blades")]
+    pub prop_blades: u32,
 
     // --- Stabilite
     pub components: Vec<Component>,
@@ -343,6 +346,12 @@ pub struct Project {
     pub mr_arm_fs: f64,
     pub mr_hover_rpm_override: f64,
     pub mr_prop_blades: u32,
+    /// Multirotor pervane hatvesi [m] (0 veya negatifse model varsayılanı 0.5 × çap kullanılır).
+    #[serde(default)]
+    pub mr_prop_pitch: f64,
+    /// Kullanıcının tasarım eniyileyiciye eklediği özel pervane boyutları.
+    #[serde(default)]
+    pub opt_user_props: Vec<crate::optimize::prop_catalog::UserProp>,
 
     // --- Batarya Kaynağı ve Özel Batarya girdileri
     pub battery_source: crate::calc::custom_battery::BatterySourceKind,
@@ -355,6 +364,10 @@ pub struct Project {
     pub expert_mode: bool,
     pub wizard_step: usize,
     pub step_states: Vec<WizardStepState>,
+}
+
+fn default_fw_blades() -> u32 {
+    2
 }
 
 impl Default for Project {
@@ -436,6 +449,7 @@ impl Default for Project {
             motor_margin: 1.10,
             prop_pitch: 0.1524,
             prop_slip: 0.20,
+            prop_blades: 2,
             components: vec![
                 comp(
                     crate::i18n::t("comp.default.payload_camera"),
@@ -502,6 +516,8 @@ impl Default for Project {
             mr_arm_fs: 1.5,
             mr_hover_rpm_override: 0.0,
             mr_prop_blades: 2,
+            mr_prop_pitch: 0.0,
+            opt_user_props: Vec::new(),
 
             // Batarya Kaynağı varsayılanları
             battery_source: crate::calc::custom_battery::BatterySourceKind::Library,
@@ -564,6 +580,24 @@ pub fn load_example(filename: &str) -> Result<Project, String> {
 }
 
 impl Project {
+    /// Sabit kanat pervane pal sayısı (en az 1; varsayılan 2).
+    pub fn effective_prop_blades(&self) -> u32 {
+        if self.prop_blades > 0 {
+            self.prop_blades
+        } else {
+            crate::propcurves::setup::FW_BLADES
+        }
+    }
+
+    /// Multirotor pervane hatvesi [m] (girilmemişse model varsayılanı 0.5 × çap).
+    pub fn effective_mr_pitch(&self) -> f64 {
+        if self.mr_prop_pitch.is_finite() && self.mr_prop_pitch > 0.0 {
+            self.mr_prop_pitch
+        } else {
+            crate::propcurves::setup::MR_PITCH_RATIO * self.mr_d_prop
+        }
+    }
+
     /// Kuyruk sürüklemesinde kullanılan t/c'nin profillerden otomatik değeri. Klasik kuyrukta
     /// yatay ve dikey yüzeyin profil t/c'leri alanla ağırlıklandırılır (S_h·tc_h + S_v·tc_v)/(S_h+S_v);
     /// V kuyrukta V profili; uçan kanatta mevcut değer korunur.

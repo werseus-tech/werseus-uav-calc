@@ -268,7 +268,7 @@ pub fn fw_cruise_sized_static_thrust(p: &Project, m: &Model) -> Option<f64> {
     if !(ok(p.d_prop) && ok(p.prop_pitch) && ok(p.v_cr) && ok(m.atmo.rho)) {
         return None;
     }
-    let prop = Propeller::new(p.d_prop, p.prop_pitch, FW_BLADES, p.fm);
+    let prop = Propeller::new(p.d_prop, p.prop_pitch, p.effective_prop_blades(), p.fm);
     let n = FW_MIN_PITCH_SPEED_RATIO * p.v_cr / prop.pitch_m;
     let t = prop.ct(0.0, n) * m.atmo.rho.max(0.1) * n * n * prop.diameter_m.powi(4);
     ok(t).then_some(t)
@@ -301,7 +301,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
         lift = Some(build_unit(
             UnitSpec {
                 d_prop: d,
-                pitch: MR_PITCH_RATIO * d,
+                pitch: p.effective_mr_pitch(),
                 blades: p.mr_prop_blades,
                 fm: fm_eff,
                 eta_mot: p.eta_mot,
@@ -324,7 +324,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
             UnitSpec {
                 d_prop: d,
                 pitch: p.prop_pitch,
-                blades: FW_BLADES,
+                blades: p.effective_prop_blades(),
                 fm: p.fm,
                 eta_mot: p.eta_mot,
                 eta_esc: p.eta_esc,

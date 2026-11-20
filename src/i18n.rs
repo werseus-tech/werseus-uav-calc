@@ -517,6 +517,8 @@ mod tests {
             include_str!("formulas/registry.rs"),
             include_str!("ui/rfemi.rs"),
             include_str!("ui/thruststand.rs"),
+            include_str!("ui/optimizer.rs"),
+            include_str!("optimize/prop_catalog.rs"),
             include_str!("thruststand/sitl.rs"),
         ];
 

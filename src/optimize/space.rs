@@ -49,6 +49,7 @@
 //! When the new masses push a fixed wing's static margin out of its band, the battery is slid
 //! to the target centre of gravity with the existing balance solver (what a builder does);
 //! otherwise the user's battery position is kept.
+use super::prop_catalog::{self, CatalogProp, UserProp};
 use crate::calc::custom_battery::BatterySourceKind;
 use crate::calc::geometry::TailKind;
 use crate::calc::{Library, Model, evaluate};
@@ -206,10 +207,12 @@ pub struct SearchSpace {
     pub parallel: IntRange,
     /// Fixed wing: static thrust / weight. Multirotor: total full-throttle thrust / weight.
     pub tw: Range,
-    /// Propeller diameter [inch].
+    /// Propeller diameter filter [inch] applied to catalog entries.
     pub prop_d_in: Range,
-    /// Propeller pitch / diameter (fixed wing; multirotor pitch is fixed by the model).
+    /// Pitch / diameter filter applied to fixed-wing catalog entries (ignored for multirotor).
     pub pitch_ratio: Range,
+    /// User-added propeller sizes from the project (`opt_user_props`), included in the sweep.
+    pub user_props: Vec<CatalogProp>,
 }
 
 /// One concrete candidate.
@@ -223,6 +226,8 @@ pub struct Design {
     pub tw: f64,
     pub prop_d_m: f64,
     pub pitch_m: f64,
+    pub prop_blades: u32,
+    pub prop_label: String,
 }
 
 impl Design {
@@ -320,6 +325,11 @@ impl SearchSpace {
             hi: (p0 + 1).min(8),
         };
         let cells = default_cells(p, lib, 2);
+        let user_props: Vec<CatalogProp> = p
+            .opt_user_props
+            .iter()
+            .filter_map(CatalogProp::from_user)
+            .collect();
         match fam {
             Family::FixedWing => {
                 let b0 = if p.b.is_finite() && p.b > 0.1 {
@@ -345,18 +355,19 @@ impl SearchSpace {
                     parallel,
                     // The lower end is the hand-launch minimum checked by the evaluator.
                     tw: Range::new(0.5, 0.9, 3),
-                    prop_d_in: Range::new((d0 - 2.0).max(4.0), d0 + 2.0, 3),
-                    pitch_ratio: Range::new(0.5, 0.8, 3),
+                    prop_d_in: Range::new((d0 - 2.0).max(4.0), d0 + 2.0, 1),
+                    pitch_ratio: Range::new(0.5, 0.8, 1),
+                    user_props,
                 }
             }
             Family::Multirotor => {
                 let d0 = (p.mr_d_prop / INCH).round().max(3.0);
-                let mut prop_d_in = Range::new((d0 - 2.0).max(3.0), d0 + 2.0, 5);
-                let fit_in = (frame_max_prop_m(p) / INCH + 1e-9).floor();
+                let mut prop_d_in = Range::new((d0 - 2.0).max(3.0), d0 + 2.0, 1);
+                let fit_in = ((frame_max_prop_m(p) / INCH) * 10.0 + 1e-9).floor() / 10.0;
                 if !allow_frame_resize && fit_in.is_finite() && fit_in >= PROP_BOUNDS_IN.0 {
                     let hi = prop_d_in.hi.min(fit_in);
                     let lo = prop_d_in.lo.min(hi);
-                    prop_d_in = Range::new(lo, hi, ((hi - lo).round() as u32 + 1).clamp(1, 5));
+                    prop_d_in = Range::new(lo, hi, 1);
                 }
                 SearchSpace {
                     span_m: Range::new(0.0, 0.0, 1),
@@ -371,9 +382,33 @@ impl SearchSpace {
                     tw: Range::new(2.0, 3.2, 3),
                     prop_d_in,
                     pitch_ratio: Range::new(0.0, 0.0, 1),
+                    user_props,
                 }
             }
         }
+    }
+
+    /// Refresh the sweep's custom propeller list from the project.
+    pub fn sync_user_props(&mut self, user_props: &[UserProp]) {
+        self.user_props = user_props
+            .iter()
+            .filter_map(CatalogProp::from_user)
+            .collect();
+    }
+
+    /// Catalog and user propellers matching `fam` and the configured diameter / pitch-ratio
+    /// filters, sorted by diameter then pitch.
+    pub fn matching_props(&self, fam: Family) -> Vec<CatalogProp> {
+        let pitch_filter = match fam {
+            Family::FixedWing => Some((self.pitch_ratio.lo, self.pitch_ratio.hi)),
+            Family::Multirotor => None,
+        };
+        prop_catalog::matching_catalog(
+            fam,
+            (self.prop_d_in.lo, self.prop_d_in.hi),
+            pitch_filter,
+            &self.user_props,
+        )
     }
 
     fn axes(&self, fam: Family) -> [usize; DIMS] {
@@ -386,8 +421,9 @@ impl SearchSpace {
             self.series.values().len(),
             self.parallel.values().len(),
             self.tw.values().len(),
-            self.prop_d_in.values().len(),
-            one(self.pitch_ratio.values().len(), fw),
+            self.matching_props(fam).len(),
+            // Pitch is fixed per catalog propeller entry on DIM_PROP.
+            1,
         ]
     }
 
@@ -406,12 +442,10 @@ impl SearchSpace {
         let series = self.series.values();
         let parallel = self.parallel.values();
         let tws = self.tw.values();
-        let props = self.prop_d_in.values();
-        let pitches = if fw {
-            self.pitch_ratio.values()
-        } else {
-            vec![0.0]
-        };
+        let props = self.matching_props(fam);
+        if props.is_empty() {
+            return Vec::new();
+        }
         let mut out = Vec::with_capacity(self.size(fam).min(MAX_GRID));
         for (i0, &b) in spans.iter().enumerate() {
             for (i1, &ar) in aspects.iter().enumerate() {
@@ -419,25 +453,26 @@ impl SearchSpace {
                     for (i3, &s) in series.iter().enumerate() {
                         for (i4, &par) in parallel.iter().enumerate() {
                             for (i5, &tw) in tws.iter().enumerate() {
-                                for (i6, &d_in) in props.iter().enumerate() {
-                                    for (i7, &pr) in pitches.iter().enumerate() {
-                                        let d = d_in * INCH;
-                                        let idx = [i0, i1, i2, i3, i4, i5, i6, i7]
-                                            .map(|i| i.min(u16::MAX as usize) as u16);
-                                        out.push((
-                                            idx,
-                                            Design {
-                                                span_m: b,
-                                                aspect: ar,
-                                                cell: cell.clone(),
-                                                series: s,
-                                                parallel: par,
-                                                tw,
-                                                prop_d_m: d,
-                                                pitch_m: pr * d,
-                                            },
-                                        ));
-                                    }
+                                for (i6, prop) in props.iter().enumerate() {
+                                    let d = prop.diameter_in * INCH;
+                                    let pitch = prop.pitch_in * INCH;
+                                    let idx = [i0, i1, i2, i3, i4, i5, i6, 0]
+                                        .map(|i| i.min(u16::MAX as usize) as u16);
+                                    out.push((
+                                        idx,
+                                        Design {
+                                            span_m: b,
+                                            aspect: ar,
+                                            cell: cell.clone(),
+                                            series: s,
+                                            parallel: par,
+                                            tw,
+                                            prop_d_m: d,
+                                            pitch_m: pitch,
+                                            prop_blades: prop.blades,
+                                            prop_label: prop.label.clone(),
+                                        },
+                                    ));
                                 }
                             }
                         }
@@ -625,7 +660,7 @@ fn size_multirotor(t: &mut Project, m: &Model, tw: f64) {
     // Full-throttle shaft torque: shaft power at the rotation speed of the static thrust.
     let ct0 = crate::propcurves::model::Propeller::new(
         t.mr_d_prop,
-        crate::propcurves::setup::MR_PITCH_RATIO * t.mr_d_prop,
+        t.effective_mr_pitch(),
         t.mr_prop_blades,
         t.fm,
     )
@@ -640,6 +675,8 @@ fn size_multirotor(t: &mut Project, m: &Model, tw: f64) {
         0.0
     };
     t.mr_t_max_motor = t_max;
+    // Note: prop_mass_kg depends only on diameter (blade count is ignored in the mass estimate
+    // to keep the existing mass scaling rule unchanged; blade count enters propcurves via `ct0`).
     t.mr_m_motor = motor_mass_kg(p_rated, q_full * margin) + prop_mass_kg(t.mr_d_prop);
     t.mr_m_esc_tot = n * esc_mass_kg(p_rated / v);
     sync_mr_components(t, m.weight.m_battery);
@@ -664,6 +701,9 @@ pub fn trial(base: &Project, req: &Requirements, d: &Design, lib: &Library) -> T
             t.tw_static = d.tw;
             t.d_prop = d.prop_d_m;
             t.prop_pitch = d.pitch_m;
+            if d.prop_blades >= 1 {
+                t.prop_blades = d.prop_blades;
+            }
             for _ in 0..MASS_PASSES {
                 let m = evaluate(&t, lib);
                 size_fixed_wing(&mut t, &m, d.tw);
@@ -678,6 +718,12 @@ pub fn trial(base: &Project, req: &Requirements, d: &Design, lib: &Library) -> T
         }
         Some(Family::Multirotor) => {
             t.mr_d_prop = d.prop_d_m;
+            if d.pitch_m.is_finite() && d.pitch_m > 0.0 {
+                t.mr_prop_pitch = d.pitch_m;
+            }
+            if d.prop_blades >= 1 {
+                t.mr_prop_blades = d.prop_blades;
+            }
             if req.allow_frame_resize {
                 fit_frame(&mut t, base);
             }
@@ -710,6 +756,18 @@ pub fn design_of(p: &Project, m: &Model) -> Design {
         .round()
         .max(1.0) as u32;
     let parallel = (m.weight.n_cells / series).max(1);
+    let prop_d_m = if mr { p.mr_d_prop } else { p.d_prop };
+    let pitch_m = if mr {
+        p.effective_mr_pitch()
+    } else {
+        p.prop_pitch
+    };
+    let prop_blades = if mr {
+        p.mr_prop_blades.max(1)
+    } else {
+        p.effective_prop_blades()
+    };
+    let prop_label = prop_catalog::format_prop_label(prop_d_m / INCH, pitch_m / INCH, prop_blades);
     Design {
         span_m: if mr { 0.0 } else { p.b },
         aspect: if mr || p.s <= 0.0 {
@@ -721,11 +779,9 @@ pub fn design_of(p: &Project, m: &Model) -> Design {
         series,
         parallel,
         tw,
-        prop_d_m: if mr { p.mr_d_prop } else { p.d_prop },
-        pitch_m: if mr {
-            crate::propcurves::setup::MR_PITCH_RATIO * p.mr_d_prop
-        } else {
-            p.prop_pitch
-        },
+        prop_d_m,
+        pitch_m,
+        prop_blades,
+        prop_label,
     }
 }

@@ -32,6 +32,8 @@ fn fw_design(p: &Project) -> Design {
         tw: 0.6,
         prop_d_m: 10.0 * INCH,
         pitch_m: 6.0 * INCH,
+        prop_blades: 2,
+        prop_label: "10x6".into(),
     }
 }
 
@@ -43,8 +45,10 @@ fn small_fw_space(p: &Project) -> SearchSpace {
         series: IntRange { lo: 3, hi: 4 },
         parallel: IntRange { lo: 1, hi: 3 },
         tw: Range::new(0.5, 0.7, 2),
-        prop_d_in: Range::new(9.0, 11.0, 2),
-        pitch_ratio: Range::new(0.6, 0.6, 1),
+        prop_d_in: Range::new(9.0, 11.0, 1),
+        // Filter standard fixed-wing catalog props in 9..11 in with moderate pitch/D.
+        pitch_ratio: Range::new(0.55, 0.70, 1),
+        user_props: Vec::new(),
     }
 }
 
@@ -204,6 +208,8 @@ fn bigger_battery_flies_longer_until_mass_penalty() {
             tw: 2.5,
             prop_d_m: q.mr_d_prop,
             pitch_m: 0.0,
+            prop_blades: 2,
+            prop_label: "5x2.5".into(),
         };
         let o = evaluate_design(&q, &loose_req(&q), &d, [0; space::DIMS], &prices, &l);
         e_mr.push(o.endurance_min);
@@ -227,11 +233,13 @@ fn motor_and_prop_choices_change_endurance_and_kv() {
     });
     let pitch = ev(&Design {
         pitch_m: 8.0 * INCH,
+        prop_label: "10x8".into(),
         ..fw_design(&p)
     });
     let big = ev(&Design {
         prop_d_m: 12.0 * INCH,
         pitch_m: 7.2 * INCH,
+        prop_label: "12x7.2".into(),
         ..fw_design(&p)
     });
     for o in [&base, &strong, &pitch, &big] {
@@ -425,6 +433,7 @@ fn every_optimizer_key_is_translated() {
         include_str!("explain.rs"),
         include_str!("pareto.rs"),
         include_str!("prices.rs"),
+        include_str!("prop_catalog.rs"),
         include_str!("search.rs"),
         include_str!("space.rs"),
         include_str!("../ui/optimizer.rs"),
@@ -458,7 +467,10 @@ fn default_space_is_affordable() {
         let p = load_example(name).unwrap();
         let s = SearchSpace::default_for(&p, &l);
         let n = s.size(Family::of(p.drone_type).unwrap());
-        assert!(n > 50 && n <= 10_000, "{name}: {n}");
+        // With the standard catalog, all 12 fixed-wing sizes in 8..12 in are swept
+        // (10,368 points for fixed-wing examples, vs 9 synthetic grid points before),
+        // still well below MAX_GRID (40,000).
+        assert!(n > 50 && n <= 12_000, "{name}: {n}");
     }
 }
 
@@ -485,7 +497,11 @@ fn multirotor_best_endurance_is_not_the_smallest_rotor() {
         // Both default cells: with the frame kept, the small default packs cannot deliver the
         // current of every rotor size, so the high-current cell is needed for a feasible set.
         let space = SearchSpace::default_for(&p, &l);
-        let smallest = space.prop_d_in.values()[0];
+        let smallest = space
+            .matching_props(Family::Multirotor)
+            .first()
+            .expect("at least one matching MR catalog prop")
+            .diameter_in;
         let r = run_job(&job(p.clone(), loose_req(&p), space));
         let best = best_endurance(&r);
         let d_in = best.design.prop_d_m / INCH;
@@ -526,10 +542,16 @@ fn fixed_wing_best_endurance_has_a_sensible_pitch_speed() {
 fn invalid_ranges_never_reach_results() {
     let p = Project::default();
     let mut space = small_fw_space(&p);
+    // An out-of-range diameter window matches zero catalog props, so the sweep refuses to run.
     space.prop_d_in = Range::new(-2.0, 0.0, 2);
-    space.pitch_ratio = Range::new(0.0, 0.0, 1);
-    space.tw = Range::new(0.0, 0.0, 1);
-    let r = run_job(&job(p.clone(), loose_req(&p), space));
+    assert_eq!(
+        search::check(&job(p.clone(), loose_req(&p), space)),
+        Err(SweepError::Empty)
+    );
+    // An invalid swept T/W with valid catalog props still produces only model errors.
+    let mut bad_tw = small_fw_space(&p);
+    bad_tw.tw = Range::new(0.0, 0.0, 1);
+    let r = run_job(&job(p.clone(), loose_req(&p), bad_tw));
     assert!(r.front.is_empty());
     assert!(r.outcomes.iter().all(|o| o.model_error()));
     assert!(r.picks.closest.is_none());
@@ -598,6 +620,8 @@ fn stricter_thrust_limits_are_checked() {
         tw: 1.8,
         prop_d_m: q.mr_d_prop,
         pitch_m: 0.0,
+        prop_blades: 2,
+        prop_label: "5x2.5".into(),
     };
     let o = evaluate_design(&q, &loose_req(&q), &d, [0; space::DIMS], &prices, &l);
     assert!(o.slack(Limit::HoverThrottle).unwrap() < 0.0);
@@ -616,6 +640,8 @@ fn multirotor_resize_moves_components_and_plate() {
         tw: 2.5,
         prop_d_m: q.mr_d_prop * 1.4,
         pitch_m: 0.0,
+        prop_blades: 2,
+        prop_label: "7x3.5".into(),
     };
     let req = Requirements {
         allow_frame_resize: true,
@@ -642,10 +668,9 @@ fn quad_250_keeps_its_frame_unless_resize_is_allowed() {
     let default_space = SearchSpace::default_for(&q, &l);
     assert!(
         default_space
-            .prop_d_in
-            .values()
+            .matching_props(Family::Multirotor)
             .iter()
-            .all(|&d| d * INCH <= fit_m + 1e-9),
+            .all(|pr| pr.diameter_in * INCH <= fit_m + 1e-9),
         "{:?}",
         default_space.prop_d_in
     );
@@ -726,4 +751,161 @@ fn invalid_climb_or_launch_speed_fails() {
             "v_y {v_y} v_launch {v_launch}"
         );
     }
+}
+
+#[test]
+fn catalog_has_no_duplicates_and_all_values_positive() {
+    let cat = prop_catalog::standard_catalog();
+    assert!(cat.len() >= 40, "expected full catalog, got {}", cat.len());
+    let mut labels = std::collections::HashSet::new();
+    for entry in cat {
+        assert!(!entry.label.trim().is_empty());
+        assert!(
+            labels.insert(entry.label.as_str()),
+            "duplicate catalog label: {}",
+            entry.label
+        );
+        assert!(
+            entry.diameter_in.is_finite() && entry.diameter_in > 0.0,
+            "{}",
+            entry.label
+        );
+        assert!(
+            entry.pitch_in.is_finite() && entry.pitch_in > 0.0,
+            "{}",
+            entry.label
+        );
+        assert!(entry.blades >= 1, "{}", entry.label);
+    }
+    // Verify required standard sizes are present for their categories.
+    for fw_label in [
+        "6x4", "7x4", "7x5", "8x4", "8x6", "9x4.5", "9x6", "10x5", "10x6", "10x7", "11x5.5",
+        "11x7", "11x8", "12x6", "12x8", "13x6.5", "13x8", "14x7", "14x8.5", "15x8", "16x8",
+    ] {
+        assert!(
+            cat.iter()
+                .any(|e| e.label == fw_label && e.matches_family(Family::FixedWing)),
+            "missing fixed-wing prop {fw_label}"
+        );
+    }
+    for mr_label in [
+        "3x3x3",
+        "4x4.3x3",
+        "5x4.3x3",
+        "5x4.5",
+        "5.1x4.6x3",
+        "6x4",
+        "6x4.5x3",
+        "7x3.5",
+        "7x4x3",
+        "8x4.5",
+        "9x4.5",
+        "10x3.3",
+        "10x4.5",
+        "11x4.5",
+        "12x4",
+        "12x4.5",
+        "13x4.4",
+        "14x4.8",
+        "15x5",
+        "15x5.5",
+        "16x5.4",
+        "17x5.8",
+        "18x6.1",
+    ] {
+        assert!(
+            cat.iter()
+                .any(|e| e.label == mr_label && e.matches_family(Family::Multirotor)),
+            "missing multirotor prop {mr_label}"
+        );
+    }
+}
+
+#[test]
+fn optimizer_picks_are_catalog_or_user_sizes() {
+    let l = lib();
+    let mut default_mr = Project::default();
+    default_mr.set_drone_type(DroneType::Multirotor);
+    let cases = [
+        ("default_fixed_wing", Project::default()),
+        ("default_multirotor", default_mr),
+        ("quad_250_x", load_example("quad_250_x.json").unwrap()),
+    ];
+    for (name, p) in cases {
+        let fam = Family::of(p.drone_type).unwrap();
+        let req = loose_req(&p);
+        let space = SearchSpace::default_for(&p, &l);
+        let r = run_job(&job(p.clone(), req, space));
+        let picks = [
+            ("balanced", r.picks.balanced),
+            ("cheapest", r.picks.cheapest),
+            ("longest", r.picks.longest),
+            ("lightest", r.picks.lightest),
+        ];
+        for (role_name, idx) in picks {
+            let i = idx.unwrap_or_else(|| panic!("{name}: missing {role_name} pick"));
+            let o = &r.outcomes[i];
+            let d = &o.design;
+            assert!(
+                prop_catalog::is_catalog_or_user_prop(
+                    d.prop_d_m,
+                    d.pitch_m,
+                    d.prop_blades,
+                    fam,
+                    &p.opt_user_props,
+                ),
+                "{name} {role_name} pick {:?} ({} blades) is not in catalog",
+                d.prop_label,
+                d.prop_blades
+            );
+            eprintln!(
+                "PICK {name} {role_name}: {} ({:.2} min, {:.2} kg)",
+                d.prop_label, o.endurance_min, o.mtow_kg
+            );
+        }
+    }
+}
+
+#[test]
+fn user_props_persist_and_enter_sweep() {
+    let l = lib();
+    // Old project JSON without opt_user_props / mr_prop_pitch / prop_blades loads cleanly.
+    let old_json = r#"{"name":"Legacy","drone_type":"FixedWingConventional"}"#;
+    let legacy = Project::from_json(old_json).expect("legacy project loads");
+    assert!(legacy.opt_user_props.is_empty());
+    assert_eq!(legacy.effective_prop_blades(), 2);
+
+    // User entry round-trips through JSON and enters the sweep.
+    let mut p = Project::default();
+    p.opt_user_props.push(UserProp {
+        diameter_in: 10.5,
+        pitch_in: 6.3,
+        blades: 3,
+        category: PropCategory::FixedWing,
+    });
+    let json = p.to_json().unwrap();
+    let loaded = Project::from_json(&json).unwrap();
+    assert_eq!(loaded.opt_user_props.len(), 1);
+    assert_eq!(loaded.opt_user_props[0].label(), "10.5x6.3x3");
+
+    let space = SearchSpace::default_for(&loaded, &l);
+    let matched = space.matching_props(Family::FixedWing);
+    assert!(
+        matched
+            .iter()
+            .any(|m| m.label == "10.5x6.3x3" && m.user_added),
+        "user prop should be in matching_props"
+    );
+    assert!(
+        space
+            .matching_props(Family::Multirotor)
+            .iter()
+            .all(|m| m.label != "10.5x6.3x3"),
+        "FixedWing-only user prop must not enter Multirotor sweep"
+    );
+    let has_in_grid = space
+        .enumerate(Family::FixedWing)
+        .iter()
+        .any(|(_, d)| d.prop_label == "10.5x6.3x3" && d.prop_blades == 3);
+    assert!(has_in_grid);
 }
