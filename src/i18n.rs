@@ -515,6 +515,7 @@ mod tests {
             include_str!("cad/freecad.rs"),
             include_str!("cad/runner.rs"),
             include_str!("report.rs"),
+            include_str!("report_pack.rs"),
             include_str!("export/xlsx.rs"),
             include_str!("support.rs"),
             include_str!("footprint.rs"),

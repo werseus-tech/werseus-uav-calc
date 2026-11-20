@@ -483,6 +483,34 @@ impl App {
         }
     }
 
+    /// Yarışma teknik rapor paketini kullanıcının seçtiği klasöre yazar.
+    fn export_report_package(&mut self, model: &Model, tpl: crate::report_pack::ReportTemplate) {
+        let Some(parent) = rfd::FileDialog::new()
+            .set_title(t("menu_report_pack_pick"))
+            .pick_folder()
+        else {
+            return;
+        };
+        let lang = crate::i18n::current_lang();
+        match crate::report_pack::write_package(
+            &parent,
+            &self.project,
+            model,
+            lang,
+            tpl,
+            &self.bom_state.overrides,
+        ) {
+            Ok(dir) => {
+                crate::support::log_info(&format!("Rapor paketi yazıldı: {}", dir.display()));
+                self.status = tf("status_report_pack_exported", &[dir.display().to_string()]);
+            }
+            Err(e) => {
+                crate::support::log_error(&format!("Rapor paketi hatası: {e}"));
+                self.status = tf("status_report_failed", &[e]);
+            }
+        }
+    }
+
     fn export_report_excel(&mut self, model: &Model) {
         let default_name = format!(
             "{}_tasarim_hesaplari.xlsx",

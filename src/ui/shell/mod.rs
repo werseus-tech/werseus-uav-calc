@@ -264,6 +264,7 @@ impl App {
                         self.export_report_excel(model);
                         ui.close();
                     }
+                    self.report_pack_menu(ui, model);
                     ui.separator();
                     if ui.button(t("ui.top.export_outputs")).clicked() {
                         let mut tab = self.tab;
@@ -381,6 +382,7 @@ impl App {
                 self.export_report_excel(model);
                 ui.close();
             }
+            self.report_pack_menu(ui, model);
             if self.project.ui_level != UiLevel::Simple
                 && ui
                     .button(t("menu_sensitivity"))
@@ -398,6 +400,20 @@ impl App {
                     }
                 }
             });
+        });
+    }
+
+    /// Dışa aktar → yarışma teknik rapor paketi (şablon seçimi).
+    fn report_pack_menu(&mut self, ui: &mut Ui, model: &Model) {
+        ui.menu_button(t("menu_report_pack"), |ui| {
+            ui.label(RichText::new(t("menu_report_pack_tip")).size(font::CAPTION));
+            let lang = crate::i18n::current_lang();
+            for tpl in crate::report_pack::ReportTemplate::ALL {
+                if ui.button(tpl.label(lang)).clicked() {
+                    self.export_report_package(model, tpl);
+                    ui.close();
+                }
+            }
         });
     }
 

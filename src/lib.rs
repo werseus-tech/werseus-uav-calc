@@ -27,6 +27,7 @@ pub mod propcurves;
 pub mod regulation;
 pub mod reliability;
 pub mod report;
+pub mod report_pack;
 pub mod rfemi;
 pub mod sensorfov;
 pub mod signature;
