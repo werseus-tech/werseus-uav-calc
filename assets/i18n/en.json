@@ -802,6 +802,7 @@
   "geo.btn_apply_to_wing": "Apply to Wing",
   "geo.btn_apply_to_winglet": "Apply to winglet",
   "geo.btn_derive_winglet_from_wing": "Use Wingtip Profile",
+  "geo.err.dat_load_fmt": "Could not load airfoil file: {0}",
   "geo.btn_load_dat": "[File] Choose .dat File...",
   "geo.btn_load_dat_tail": "Load .DAT for Tail",
   "geo.btn_load_dat_tail_h": "Load .DAT for Horizontal Tail",

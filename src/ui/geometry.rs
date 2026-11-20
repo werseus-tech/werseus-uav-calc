@@ -293,18 +293,30 @@ fn airfoil_selector(ui: &mut Ui, p: &mut Project) {
         });
     } else {
         ui.label(tf("geo.current_profile_name", &[&p.airfoil.name]));
+        let err_id = ui.make_persistent_id("geo_dat_load_error");
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("geo.btn_load_dat")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Airfoil DAT (*.dat)", &["dat"])
                     .pick_file()
                 {
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        if let Ok(prof) = crate::competition::interop::parse_airfoil_dat(
-                            &content,
-                            crate::i18n::current_lang(),
-                        ) {
+                    let res = std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|content| {
+                            crate::competition::interop::parse_airfoil_dat(
+                                &content,
+                                crate::i18n::current_lang(),
+                            )
+                            .map_err(|e| e.to_string())
+                        });
+                    match res {
+                        Ok(prof) => {
                             p.airfoil = prof;
+                            ui.data_mut(|d| d.remove::<String>(err_id));
+                        }
+                        Err(e) => {
+                            let msg = tf("geo.err.dat_load_fmt", &[e]);
+                            ui.data_mut(|d| d.insert_temp(err_id, msg));
                         }
                     }
                 }
@@ -326,6 +338,10 @@ fn airfoil_selector(ui: &mut Ui, p: &mut Project) {
                 }
             }
         });
+        if let Some(msg) = ui.data(|d| d.get_temp::<String>(err_id)) {
+            let tk = theme::tokens(ui);
+            ui.colored_label(tk.danger, msg);
+        }
     }
     ui.add_space(theme::space::XS);
     components::airfoil_preview(

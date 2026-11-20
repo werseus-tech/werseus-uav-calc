@@ -802,6 +802,7 @@
   "geo.btn_apply_to_wing": "Kanada uygula",
   "geo.btn_apply_to_winglet": "Winglet'e uygula",
   "geo.btn_derive_winglet_from_wing": "Kanat Ucu Profilini Kullan",
+  "geo.err.dat_load_fmt": "Profil dosyası yüklenemedi: {0}",
   "geo.btn_load_dat": "[Dosya] .dat Dosyası Seç...",
   "geo.btn_load_dat_tail": "Kuyruk İçin .DAT Yükle",
   "geo.btn_load_dat_tail_h": "Yatay Kuyruk İçin .DAT Yükle",
