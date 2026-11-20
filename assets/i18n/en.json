@@ -5317,5 +5317,11 @@
   "cal.poor_fit": "The measured data fit the model poorly (R² < 0.9 or fewer than 3 points). The suggested factors may be unreliable; check your data before applying.",
   "cal.clamped": "Some factors fell outside their physically plausible range and were limited. Check the measurement setup and column mapping.",
   "cal.tab_thruststand_title": "3. Calibrate model from thrust stand",
-  "cal.tab_flightlog_title": "Model calibration from flight log"
+  "cal.tab_flightlog_title": "Model calibration from flight log",
+  "view3d.diag_toggle": "Diagnostics",
+  "view3d.diag_thrust": "Thrust vectors",
+  "view3d.diag_clearance": "Prop clearance (10%)",
+  "view3d.diag_clearance_warn": "Tight clearance: {0} mm",
+  "view3d.diag_cg_np": "CG–NP margin (5–15%)",
+  "view3d.mat_canopy": "Canopy glass"
 }

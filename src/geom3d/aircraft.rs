@@ -6,10 +6,19 @@
 //! aynı ölçüleri gösterir. Bu dosya `Project`/`Model` okumaz: girdi [`AircraftSpec`]'tir,
 //! dönüşüm `spec.rs` içindedir. Böylece mesh üretimi bağımsız test edilir.
 use super::math::Vec3;
-use super::mesh::{Mesh, push_box, push_cylinder, push_disc, push_flat_cap, push_grid};
-use super::parts::{push_fuselage, push_propeller, push_wheel};
+use super::mesh::{
+    Mesh, push_beveled_box, push_box, push_cylinder, push_disc, push_flat_cap, push_grid,
+    push_tri_oriented,
+};
+use super::parts::{
+    push_aero_strut, push_boom_tube, push_fuselage, push_fuselage_canopy, push_motor,
+    push_multirotor_arm, push_multirotor_canopy, push_multirotor_chassis, push_propeller,
+    push_skid_crossbar, push_skid_rod, push_tail_fairing, push_wheel, push_wheel_pant,
+    push_wing_fillet, push_winglet_blend,
+};
 use super::structure::{
-    ControlRole, FuselageStructure, SurfaceStructure, fuselage_shell, surface_parts_with_hinge,
+    ControlRole, FuselageStructure, SurfaceStructure, fuselage_shell, mid_at,
+    surface_parts_with_hinge,
 };
 
 /// Taşıyıcı yüzey (kanat, yatay/V kuyruk, dikey kuyruk, winglet) — tek yarı tanımlanır.
@@ -118,10 +127,12 @@ pub enum PartKind {
     Bay,
     /// Yarı saydam pervane diskleri.
     Rotor,
+    /// Kanopi ve FPV kamera kaportası.
+    Canopy,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 15] = [
+    pub const ALL: [PartKind; 16] = [
         PartKind::Wing,
         PartKind::Tail,
         PartKind::Body,
@@ -137,10 +148,11 @@ impl PartKind {
         PartKind::Former,
         PartKind::Bay,
         PartKind::Rotor,
+        PartKind::Canopy,
     ];
 
     pub fn translucent(self) -> bool {
-        self == PartKind::Rotor
+        matches!(self, PartKind::Rotor | PartKind::Canopy)
     }
 }
 
@@ -327,24 +339,30 @@ pub fn surface_half(s: &SurfaceSpec) -> Mesh {
         .collect();
 
     const STATIONS: usize = 10;
+    const F_BASE: f32 = 0.975;
     let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(STATIONS + 1);
     let mut refs: Vec<Vec<Vec3>> = Vec::with_capacity(STATIONS + 1);
-    for k in 0..=STATIONS {
-        let f = k as f32 / STATIONS as f32;
+    let pt_at = |f: f32, p: [f32; 2]| -> Vec3 {
         let span = s.semi_span * f;
         let chord = s.c_root + (c_tip - s.c_root) * f;
         let le = s.root_le + span_dir * span + chord_dir * (span * sweep.tan());
         let (st, ct) = (twist * f).sin_cos();
+        let a = (p[0] - 0.25) * chord;
+        let h = p[1] * chord;
+        let (a2, h2) = (a * ct + h * st, h * ct - a * st);
+        le + chord_dir * (0.25 * chord + a2) + up_dir * h2
+    };
+    let nrm_at = |f: f32, nn: [f32; 2]| -> Vec3 {
+        let (st, ct) = (twist * f).sin_cos();
+        chord_dir * (nn[0] * ct + nn[1] * st) + up_dir * (nn[1] * ct - nn[0] * st)
+    };
+    for k in 0..=STATIONS {
+        let f = F_BASE * (k as f32 / STATIONS as f32);
         let mut ring = Vec::with_capacity(n);
         let mut rf = Vec::with_capacity(n);
         for (i, p) in prof.iter().enumerate() {
-            // Burulma çeyrek veter etrafında: ileri (a < 0) noktalar yukarı kalkar.
-            let a = (p[0] - 0.25) * chord;
-            let h = p[1] * chord;
-            let (a2, h2) = (a * ct + h * st, h * ct - a * st);
-            ring.push(le + chord_dir * (0.25 * chord + a2) + up_dir * h2);
-            let (nx, ny) = (normals2[i][0], normals2[i][1]);
-            rf.push(chord_dir * (nx * ct + ny * st) + up_dir * (ny * ct - nx * st));
+            ring.push(pt_at(f, *p));
+            rf.push(nrm_at(f, normals2[i]));
         }
         rows.push(ring);
         refs.push(rf);
@@ -355,25 +373,142 @@ pub fn surface_half(s: &SurfaceSpec) -> Mesh {
     let gap = rows[0][first] - rows[0][last];
     if gap.length() > 1e-5 * s.c_root {
         let strip: Vec<Vec<Vec3>> = rows.iter().map(|r| vec![r[first], r[last]]).collect();
-        let sref: Vec<Vec<Vec3>> = rows.iter().map(|_| vec![chord_dir * -1.0; 2]).collect();
+        let sref: Vec<Vec<Vec3>> = rows.iter().map(|_| vec![chord_dir; 2]).collect();
         push_grid(&mut mesh, &strip, &sref, false);
     }
-    // Uç kapağı (ve aynasız yüzeyde kök kapağı): düz normal, merkezden yelpaze.
-    let caps: &[(usize, f32)] = if s.mirrored {
-        &[(STATIONS, 1.0)]
-    } else {
-        &[(0, -1.0), (STATIONS, 1.0)]
-    };
-    for &(k, dir) in caps {
-        // Merkez: kesitin ağırlık merkezi (dışbükey olmayan profilde de yelpaze taşmaz).
+    if !s.mirrored {
         let mut center = Vec3::ZERO;
-        for p in &rows[k] {
+        for p in &rows[0] {
             center += *p;
         }
         center = center * (1.0 / n as f32);
-        push_flat_cap(&mut mesh, center, &rows[k], span_dir * dir);
+        push_flat_cap(&mut mesh, center, &rows[0], span_dir * -1.0);
     }
+    push_surface_tip_dome(
+        &mut mesh, &prof, &normals2, F_BASE, &pt_at, &nrm_at, span_dir,
+    );
     mesh
+}
+
+/// Semi-elliptical wingtip dome closing `prof` from `f_base` to `f = 1.0` strictly within
+/// the surface's `semi_span` and chord.
+pub(crate) fn push_surface_tip_dome(
+    mesh: &mut Mesh,
+    prof: &[[f32; 2]],
+    nrm: &[[f32; 2]],
+    f_base: f32,
+    pt_at: &dyn Fn(f32, [f32; 2]) -> Vec3,
+    nrm_at: &dyn Fn(f32, [f32; 2]) -> Vec3,
+    span_dir: Vec3,
+) {
+    let n = prof.len();
+    if n < 3 || nrm.len() != n || !(0.5..1.0).contains(&f_base) {
+        return;
+    }
+    let le = prof
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1[0].total_cmp(&b.1[0]))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let te_mid = 0.5 * (prof[0][1] + prof[n - 1][1]);
+    let mids: Vec<f32> = (0..n)
+        .map(|i| {
+            if i == 0 || i == n - 1 {
+                te_mid
+            } else if i == le {
+                prof[le][1]
+            } else {
+                mid_at(prof, prof[i][0])
+            }
+        })
+        .collect();
+    let tip_dir = span_dir.normalized();
+    if tip_dir == Vec3::ZERO {
+        return;
+    }
+    const STEPS: usize = 4;
+    let mut ring_pts: Vec<Vec<Vec3>> = Vec::with_capacity(STEPS + 1);
+    let mut ring_nrm: Vec<Vec<Vec3>> = Vec::with_capacity(STEPS + 1);
+    let mut ring_idx: Vec<Vec<u32>> = Vec::with_capacity(STEPS + 1);
+    for s in 0..=STEPS {
+        let alpha = std::f32::consts::FRAC_PI_2 * (s as f32 / STEPS as f32);
+        let (sa, ca) = alpha.sin_cos();
+        let f = f_base + (1.0 - f_base) * sa;
+        let t_scale = if s == STEPS { 0.0 } else { ca };
+        let mut pts = Vec::with_capacity(n);
+        let mut nrms = Vec::with_capacity(n);
+        let mut idxs = Vec::with_capacity(n);
+        for (i, p) in prof.iter().enumerate() {
+            let py = mids[i] + (p[1] - mids[i]) * t_scale;
+            let pos = pt_at(f, [p[0], py]);
+            let nn = if s == STEPS {
+                tip_dir
+            } else {
+                let ns = nrm_at(f, nrm[i]).normalized();
+                let mix = (ns * ca + tip_dir * sa).normalized();
+                if mix == Vec3::ZERO { tip_dir } else { mix }
+            };
+            let idx = mesh.push_vertex(pos, nn);
+            pts.push(pos);
+            nrms.push(nn);
+            idxs.push(idx);
+        }
+        ring_pts.push(pts);
+        ring_nrm.push(nrms);
+        ring_idx.push(idxs);
+    }
+    let tri = |mesh: &mut Mesh,
+               a_s: usize,
+               a_j: usize,
+               b_s: usize,
+               b_j: usize,
+               c_s: usize,
+               c_j: usize| {
+        let (pa, pb, pc) = (ring_pts[a_s][a_j], ring_pts[b_s][b_j], ring_pts[c_s][c_j]);
+        if (pb - pa).cross(pc - pa).length() < 1e-12 {
+            return;
+        }
+        let out = ring_nrm[a_s][a_j] + ring_nrm[b_s][b_j] + ring_nrm[c_s][c_j];
+        push_tri_oriented(
+            mesh,
+            ring_idx[a_s][a_j],
+            ring_idx[b_s][b_j],
+            ring_idx[c_s][c_j],
+            out,
+        );
+    };
+    for s in 0..STEPS {
+        for j in 0..n - 1 {
+            tri(mesh, s, j, s, j + 1, s + 1, j + 1);
+            tri(mesh, s, j, s + 1, j + 1, s + 1, j);
+        }
+        if (prof[0][1] - prof[n - 1][1]).abs() > 1e-4 {
+            tri(mesh, s, n - 1, s, 0, s + 1, 0);
+            tri(mesh, s, n - 1, s + 1, 0, s + 1, n - 1);
+        }
+    }
+}
+
+/// Contoured fuselage cross-section offset `(y, z - z_axis)` at angle `t` and local radius `r`:
+/// arched upper turtledeck (`s >= 0`) and flatter cabin floor with rounded chine (`s < 0`).
+pub(crate) fn fuselage_ring_offset(t: f32, r: f32) -> (f32, f32) {
+    let (c, s) = (t.cos(), t.sin());
+    let pow_signed = |v: f32, exp: f32| v.signum() * v.abs().powf(exp);
+    let (ey, ez) = if s >= 0.0 { (0.90, 0.94) } else { (0.84, 0.74) };
+    (r * pow_signed(c, ey), r * 0.92 * pow_signed(s, ez))
+}
+
+/// Upper fuselage turtledeck Z coordinate at lateral offset `y` for local radius `r`.
+pub(crate) fn fuselage_deck_z(f: &FuselageSpec, r: f32, y: f32) -> f32 {
+    let zc = if f.z_axis.is_finite() { f.z_axis } else { 0.0 };
+    if r <= 1e-6 {
+        return zc;
+    }
+    let u = (y.abs() / r).clamp(0.0, 1.0);
+    let c = u.powf(1.0 / 0.90);
+    let s = (1.0 - c * c).max(0.0).sqrt();
+    zc + r * 0.92 * s.powf(0.94)
 }
 
 /// Y = 0 düzlemine göre ayna kopyası (sarım ters çevrilir).
@@ -407,16 +542,15 @@ pub fn fuselage_profile(f: &FuselageSpec, n: usize) -> Vec<(f32, f32)> {
     // t: 0 = kuyruk, 1 = burun
     let shape = |t: f32| -> f32 {
         let from_nose = 1.0 - t;
-        if from_nose < 0.18 {
-            // burun: yarım elips
-            let u = from_nose / 0.18;
-            (1.0 - (1.0 - u) * (1.0 - u)).max(0.0).sqrt()
-        } else if from_nose < 0.6 {
+        if from_nose < 0.23 {
+            let u = from_nose / 0.23;
+            (1.0 - (1.0 - u) * (1.0 - u)).max(0.0).powf(0.58)
+        } else if from_nose <= 0.54 {
             1.0
         } else {
-            // kuyruğa doğru incelme (r → 0.1 r), sonra düz kapak
-            let u = (from_nose - 0.6) / 0.4;
-            1.0 - 0.9 * u * u * (3.0 - 2.0 * u)
+            // kuyruğa doğru incelme (r → 0.14 r), sonra düz kapak
+            let u = (from_nose - 0.54) / 0.46;
+            1.0 - 0.86 * u * u * (3.0 - 2.0 * u)
         }
     };
     (0..=n)
@@ -479,9 +613,21 @@ pub fn build(spec: &AircraftSpec) -> Scene {
                 }
             }
         }
+        if *kind == PartKind::Tail && s.mirrored && s.dihedral_deg >= 85.0 && s.root_le.y > 0.05 {
+            let mut blend = Mesh::new();
+            push_winglet_blend(&mut blend, s);
+            if !blend.is_empty() {
+                add(PartKind::Tail, &blend);
+                add(PartKind::Tail, &mirror_y(&blend));
+            }
+        }
     }
 
-    if let Some(f) = &spec.fuselage {
+    let valid_fuse = spec
+        .fuselage
+        .as_ref()
+        .filter(|f| finite_pos(f.length) && finite_pos(f.diameter) && f.x_nose.is_finite());
+    if let Some(f) = valid_fuse {
         let mut m = Mesh::new();
         push_fuselage(&mut m, f);
         if let Some(st) = &f.structure {
@@ -489,40 +635,122 @@ pub fn build(spec: &AircraftSpec) -> Scene {
             m.append(&inner);
             add(PartKind::Former, &formers);
         }
+        for (kind, s) in &spec.surfaces {
+            if *kind == PartKind::Wing && s.root_le.y.abs() < f.diameter * 0.45 {
+                let mut fillet = Mesh::new();
+                push_wing_fillet(&mut fillet, f, s);
+                if !fillet.is_empty() {
+                    m.append(&fillet);
+                    if s.mirrored {
+                        m.append(&mirror_y(&fillet));
+                    }
+                }
+            } else if *kind == PartKind::Tail && s.root_le.y.abs() < 1e-3 {
+                push_tail_fairing(&mut m, f, s);
+            }
+        }
         add(PartKind::Body, &m);
+
+        let mut canopy = Mesh::new();
+        push_fuselage_canopy(&mut canopy, f);
+        add(PartKind::Canopy, &canopy);
     }
 
-    for (kind, r) in &spec.rods {
-        let mut m = Mesh::new();
-        push_cylinder(&mut m, r.a, r.b, r.radius, 20, true);
-        add(*kind, &m);
+    let is_multirotor_deck = valid_fuse.is_none()
+        && spec
+            .plate
+            .is_some_and(|(c, r, t)| c.is_finite() && finite_pos(r) && finite_pos(t));
+
+    if is_multirotor_deck {
+        if let Some((c, r, t)) = spec.plate {
+            let mut m_body = Mesh::new();
+            let mut m_bay = Mesh::new();
+            push_multirotor_chassis(&mut m_body, &mut m_bay, c, r, t);
+            add(PartKind::Body, &m_body);
+            add(PartKind::Bay, &m_bay);
+
+            let mut m_canopy = Mesh::new();
+            push_multirotor_canopy(&mut m_canopy, c, r, t);
+            add(PartKind::Canopy, &m_canopy);
+        }
+    } else {
+        if let Some((c, r, t)) = spec.plate {
+            let mut m = Mesh::new();
+            push_cylinder(
+                &mut m,
+                c - Vec3::Z * (t * 0.5),
+                c + Vec3::Z * (t * 0.5),
+                r,
+                32,
+                true,
+            );
+            add(PartKind::Body, &m);
+        }
+        for (c, size) in &spec.boxes {
+            if c.is_finite() && size.is_finite() && size.x > 0.0 && size.y > 0.0 && size.z > 0.0 {
+                let mut m = Mesh::new();
+                push_box(&mut m, *c, *size);
+                add(PartKind::Body, &m);
+            }
+        }
     }
 
-    if let Some((c, r, t)) = spec.plate {
-        let mut m = Mesh::new();
-        push_cylinder(
-            &mut m,
-            c - Vec3::Z * (t * 0.5),
-            c + Vec3::Z * (t * 0.5),
-            r,
-            32,
-            true,
-        );
-        add(PartKind::Body, &m);
-    }
     for (c, size) in &spec.bays {
         if c.is_finite() && size.is_finite() && size.x > 0.0 && size.y > 0.0 && size.z > 0.0 {
             let mut m = Mesh::new();
-            push_box(&mut m, *c, *size);
+            let bevel = 0.08 * size.x.min(size.y).min(size.z);
+            push_beveled_box(&mut m, *c, *size, bevel);
             add(PartKind::Bay, &m);
         }
     }
-    for (c, size) in &spec.boxes {
-        if c.is_finite() && size.is_finite() && size.x > 0.0 && size.y > 0.0 && size.z > 0.0 {
-            let mut m = Mesh::new();
-            push_box(&mut m, *c, *size);
-            add(PartKind::Body, &m);
+
+    let motor_at = |pt: Vec3| -> Option<f32> {
+        spec.rotors
+            .iter()
+            .filter(|rt| {
+                rt.center.is_finite() && (rt.center.x - pt.x).hypot(rt.center.y - pt.y) < 0.015
+            })
+            .map(|rt| rt.motor_radius)
+            .fold(None, |acc: Option<f32>, mr| {
+                Some(acc.map_or(mr, |prev| prev.max(mr)))
+            })
+    };
+
+    for (kind, r) in &spec.rods {
+        let mut m = Mesh::new();
+        match kind {
+            PartKind::Arm => {
+                let ma = motor_at(r.a);
+                let mb = motor_at(r.b);
+                let mr = ma.or(mb).unwrap_or(r.radius * 1.5);
+                push_multirotor_arm(&mut m, r.a, r.b, r.radius, ma.is_some(), mb.is_some(), mr);
+            }
+            PartKind::Boom => {
+                push_boom_tube(&mut m, r.a, r.b, r.radius);
+            }
+            PartKind::Gear => {
+                if !spec.wheels.is_empty() {
+                    push_aero_strut(&mut m, r.a, r.b, r.radius);
+                } else {
+                    push_skid_rod(&mut m, r.a, r.b, r.radius);
+                }
+            }
+            _ => {
+                push_cylinder(&mut m, r.a, r.b, r.radius, 20, true);
+            }
         }
+        add(*kind, &m);
+    }
+
+    if is_multirotor_deck && spec.wheels.is_empty() {
+        let mut m_cross = Mesh::new();
+        for (kind, r) in &spec.rods {
+            if *kind == PartKind::Gear && (r.a.z - r.b.z).abs() > 1e-4 && r.a.y > 1e-4 {
+                let opp = Vec3::new(r.a.x, -r.a.y, r.a.z);
+                push_skid_crossbar(&mut m_cross, opp, r.a, r.radius * 0.85);
+            }
+        }
+        add(PartKind::Gear, &m_cross);
     }
 
     for r in &spec.rotors {
@@ -531,12 +759,8 @@ pub fn build(spec: &AircraftSpec) -> Scene {
             continue;
         }
         if finite_pos(r.motor_radius) && finite_pos(r.motor_height) {
-            // Çan (üst %70) + daha ince gövde/stator (alt %30).
             let mut m = Mesh::new();
-            let (mr, h) = (r.motor_radius, r.motor_height);
-            let base = r.center - axis * h;
-            push_cylinder(&mut m, base, base + axis * (h * 0.3), mr * 0.62, 16, true);
-            push_cylinder(&mut m, base + axis * (h * 0.3), r.center, mr, 20, true);
+            push_motor(&mut m, r.center, axis, r.motor_radius, r.motor_height);
             add(PartKind::Motor, &m);
         }
         if finite_pos(r.radius) {
@@ -559,9 +783,13 @@ pub fn build(spec: &AircraftSpec) -> Scene {
         }
     }
     for w in &spec.wheels {
-        let mut m = Mesh::new();
-        push_wheel(&mut m, w.center, w.radius, w.width);
-        add(PartKind::Wheel, &m);
+        let mut m_wheel = Mesh::new();
+        push_wheel(&mut m_wheel, w.center, w.radius, w.width);
+        add(PartKind::Wheel, &m_wheel);
+
+        let mut m_pant = Mesh::new();
+        push_wheel_pant(&mut m_pant, w.center, w.radius, w.width);
+        add(PartKind::Gear, &m_pant);
     }
 
     let mut parts: Vec<Part> = by_kind

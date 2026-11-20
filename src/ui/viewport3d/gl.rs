@@ -37,8 +37,10 @@ pub struct FrameData {
     /// Yarım küre ortam ışığı: gökyüzü (yukarı bakan) ve zemin (aşağı bakan) rengi.
     pub sky: [f32; 3],
     pub ground: [f32; 3],
-    /// Tür → (parlama şiddeti, parlaklık üssü).
-    pub materials: Vec<(PartKind, [f32; 2])>,
+    /// Tür → [pürüzlülük, metaliklik, malzeme kimliği, detay ölçeği].
+    pub materials: Vec<(PartKind, [f32; 4])>,
+    /// Sahne sınır küresi: [merkez.x, merkez.y, merkez.z, yarıçap].
+    pub scene_bounds: [f32; 4],
     /// Patlatılmış görünümde tür başına kayma.
     pub offsets: Vec<(PartKind, [f32; 3])>,
     /// Zemin temas gölgesi: (merkez x, merkez y, yarı boy x, yarı boy y), zemin z'si, koyuluk.
@@ -137,6 +139,7 @@ pub struct Renderer {
     u_fog_range: Option<glow::UniformLocation>,
     u_world_kind: Option<glow::UniformLocation>,
     u_mat: Option<glow::UniformLocation>,
+    u_scene_bounds: Option<glow::UniformLocation>,
     u_mode: Option<glow::UniformLocation>,
     u_shadow: Option<glow::UniformLocation>,
     u_ground: Option<glow::UniformLocation>,
@@ -171,6 +174,7 @@ uniform float u_ground;
 uniform vec3 u_off;
 out vec3 v_nrm;
 out vec3 v_pos;
+out vec3 v_local;
 out vec2 v_uv;
 out vec4 v_col;
 void main() {
@@ -178,6 +182,7 @@ void main() {
         vec4 wp = u_inv_vp * vec4(a_pos.xy, 1.0, 1.0);
         v_pos = wp.xyz / max(abs(wp.w), 1e-5) * sign(wp.w == 0.0 ? 1.0 : wp.w);
         v_nrm = vec3(0.0, 0.0, 1.0);
+        v_local = vec3(0.0);
         v_uv = a_pos.xy;
         v_col = vec4(1.0);
         gl_Position = vec4(a_pos.xy, 0.9999, 1.0);
@@ -188,6 +193,7 @@ void main() {
         vec3 p = vec3(u_shadow.xy + a_pos.xy * u_shadow.zw, u_ground);
         v_nrm = a_nrm;
         v_pos = p;
+        v_local = vec3(0.0);
         v_uv = a_pos.xy;
         v_col = a_col;
         gl_Position = u_vp * vec4(p, 1.0);
@@ -196,6 +202,7 @@ void main() {
     vec4 wp = u_model * vec4(a_pos + u_off, 1.0);
     v_nrm = mat3(u_model) * a_nrm;
     v_pos = wp.xyz;
+    v_local = a_pos;
     v_uv = a_pos.xy;
     v_col = a_col;
     gl_Position = u_vp * wp;
@@ -207,6 +214,7 @@ const FS: &str = r#"
 precision highp float;
 in vec3 v_nrm;
 in vec3 v_pos;
+in vec3 v_local;
 in vec2 v_uv;
 in vec4 v_col;
 uniform vec4 u_color;
@@ -220,7 +228,8 @@ uniform vec3 u_sky_mid;
 uniform vec3 u_fog_col;
 uniform vec2 u_fog_range;
 uniform float u_world_kind;
-uniform vec2 u_mat;
+uniform vec4 u_mat;
+uniform vec4 u_scene_bounds;
 uniform float u_mode;
 out vec4 o_color;
 
@@ -309,13 +318,199 @@ vec3 shade_world_albedo(vec3 base, vec3 n) {
     return base;
 }
 
+float ggx_d(float noh, float a2) {
+    float d = noh * noh * (a2 - 1.0) + 1.0;
+    return a2 / (3.14159265 * d * d + 1e-5);
+}
+
+float smith_g1(float nov, float k) {
+    return nov / (nov * (1.0 - k) + k + 1e-5);
+}
+
+vec3 ggx_spec(vec3 n, vec3 v, vec3 l, float r, vec3 f0) {
+    float nol = max(dot(n, l), 0.0);
+    if (nol <= 0.001) {
+        return vec3(0.0);
+    }
+    vec3 hv = l + v;
+    float h2 = dot(hv, hv);
+    if (h2 <= 1e-8) {
+        return vec3(0.0);
+    }
+    vec3 h = hv * inversesqrt(h2);
+    float nov = max(dot(n, v), 1e-4);
+    float noh = max(dot(n, h), 0.0);
+    float voh = max(dot(v, h), 0.0);
+    float a = r * r;
+    float a2 = a * a;
+    float D = ggx_d(noh, a2);
+    float rk = r + 1.0;
+    float k = (rk * rk) * 0.125;
+    float G = smith_g1(nol, k) * smith_g1(nov, k);
+    vec3 F = f0 + (vec3(1.0) - f0) * pow(clamp(1.0 - voh, 0.0, 1.0), 5.0);
+    return (D * G * F) / (4.0 * nov * nol + 1e-4) * nol;
+}
+
+vec3 env_refl(vec3 r) {
+    float hz = r.z;
+    vec3 horizon = mix(u_gcol, u_sky, 0.62) + vec3(0.18, 0.21, 0.26);
+    vec3 zenith = u_sky * 1.18 + vec3(0.04, 0.07, 0.12);
+    vec3 nadir = u_gcol * 0.78;
+    vec3 col = hz >= 0.0
+        ? mix(horizon, zenith, smoothstep(0.0, 0.65, hz))
+        : mix(horizon, nadir, smoothstep(0.0, 0.55, -hz));
+    float hband = 1.0 - smoothstep(0.0, 0.16, abs(hz));
+    return col + vec3(0.16, 0.19, 0.24) * hband;
+}
+
+float triplanar_noise(vec3 p, vec3 w, float scale) {
+    float nxy = vnoise(p.xy * scale);
+    float nxz = vnoise(p.xz * scale);
+    float nyz = vnoise(p.yz * scale);
+    return nxy * w.z + nxz * w.y + nyz * w.x;
+}
+
+vec3 twill_2x2(vec2 uv) {
+    vec2 cell = floor(uv);
+    vec2 f = fract(uv);
+    float m = fract((cell.x + cell.y + 0.5) * 0.25) * 4.0;
+    float is_warp = step(m, 2.0);
+    float cu = sin(clamp(f.y, 0.0, 1.0) * 3.14159265);
+    float cv = sin(clamp(f.x, 0.0, 1.0) * 3.14159265);
+    float crown = mix(cv, cu, is_warp);
+    float valley = smoothstep(0.0, 0.36, cu * cv);
+    float luma = mix(0.62, 0.76, is_warp) + 0.28 * crown;
+    return vec3(luma, mix(0.66, 1.0, valley), is_warp);
+}
+
+vec4 shade_aircraft(vec3 base, vec3 n, vec3 v, float base_alpha) {
+    float roughness = clamp(u_mat.x, 0.04, 0.98);
+    float metallic = clamp(u_mat.y, 0.0, 1.0);
+    float mat_id = u_mat.z;
+    float detail_scale = max(u_mat.w, 0.1);
+
+    float sc_r = max(u_scene_bounds.w, 0.05);
+    float dist = length(u_eye - v_pos);
+
+    vec3 w = abs(n);
+    w = max(w, vec3(1e-4));
+    w = pow(w, vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+
+    vec3 albedo = base;
+    float r_eff = roughness;
+    float micro_ao = 1.0;
+    float aniso_shift = 1.0;
+
+    if (mat_id >= 0.5 && mat_id < 1.5) {
+        // Carbon fiber 2x2 twill weave in aircraft object space
+        float freq = (88.0 * detail_scale) / clamp(sc_r, 0.25, 2.4);
+        vec3 tw_xy = twill_2x2(v_local.xy * freq);
+        vec3 tw_xz = twill_2x2(v_local.xz * freq);
+        vec3 tw_yz = twill_2x2(v_local.yz * freq);
+        vec3 tw = tw_xy * w.z + tw_xz * w.y + tw_yz * w.x;
+        float w_fade = 1.0 - smoothstep(sc_r * 1.5, sc_r * 4.8, dist);
+        albedo *= mix(0.84, tw.x, w_fade);
+        micro_ao = mix(1.0, tw.y, w_fade);
+        vec3 hv = u_light + v;
+        float h2 = dot(hv, hv);
+        vec3 h_dir = h2 > 1e-8 ? hv * inversesqrt(h2) : n;
+        vec3 t_warp = abs(n.z) < 0.9 ? normalize(cross(n, vec3(0.0, 0.0, 1.0))) : vec3(1.0, 0.0, 0.0);
+        float th = abs(dot(t_warp, h_dir));
+        float aniso = mix(th, 1.0 - th, tw.z);
+        aniso_shift = mix(1.0, 0.85 + 0.35 * aniso, w_fade);
+        r_eff = clamp(roughness * mix(1.12, 0.86, tw.z), 0.06, 0.96);
+    } else if (mat_id < 0.5) {
+        // Matte/satin composite with scale-adaptive panel seam grooves and micro-grain
+        float spacing = max(sc_r * 0.30, 0.08) / detail_scale;
+        float gw = clamp(0.022 + dist / (spacing * 520.0), 0.018, 0.13);
+        vec3 cell_d = abs(fract(v_local / spacing) - 0.5);
+        vec3 edge_d = 0.5 - cell_d;
+        vec3 groove = 1.0 - smoothstep(vec3(0.0), vec3(gw), edge_d);
+        vec3 axis_mask = clamp(1.0 - abs(n) * 0.85, 0.0, 1.0);
+        float p_fade = 1.0 - smoothstep(sc_r * 3.0, sc_r * 9.0, dist);
+        float seam = max(groove.x * axis_mask.x, max(groove.y * axis_mask.y, groove.z * axis_mask.z)) * p_fade;
+        float grain = triplanar_noise(v_local, w, (95.0 * detail_scale) / clamp(sc_r, 0.25, 2.5));
+        albedo *= (0.97 + 0.06 * grain) * (1.0 - 0.16 * seam);
+        micro_ao = 1.0 - 0.25 * seam;
+        r_eff = clamp(mix(roughness + (grain - 0.5) * 0.04, 0.88, seam), 0.06, 0.96);
+    } else if (mat_id >= 1.5 && mat_id < 2.5) {
+        // Dark tinted canopy glazing
+        albedo = base * 0.55;
+        r_eff = clamp(roughness, 0.04, 0.25);
+    } else if (mat_id >= 2.5 && mat_id < 3.5) {
+        // Brushed anodized aluminum / alloy hardware
+        float bfreq = (220.0 * detail_scale) / clamp(sc_r, 0.25, 2.4);
+        float bz = vnoise(vec2(v_local.z * bfreq, (v_local.x + v_local.y) * bfreq * 0.08));
+        float bx = vnoise(vec2(v_local.x * bfreq, (v_local.y + v_local.z) * bfreq * 0.08));
+        float lathe = mix(bx, bz, clamp(1.0 - abs(n.z) * 0.85, 0.0, 1.0));
+        float micro_groove = 0.5 + 0.5 * sin(mix(v_local.x, v_local.z, 1.0 - abs(n.z)) * bfreq * 1.6);
+        float b_fade = 1.0 - smoothstep(sc_r * 1.5, sc_r * 5.0, dist);
+        float band = mix(0.96, 0.88 + 0.16 * lathe + 0.04 * micro_groove, b_fade);
+        albedo *= band;
+        r_eff = clamp(roughness + (0.5 - lathe) * 0.06 * b_fade, 0.06, 0.90);
+    } else {
+        // Matte polymer / rubber / ply
+        float stipple = triplanar_noise(v_local, w, (130.0 * detail_scale) / clamp(sc_r, 0.25, 2.5));
+        float s_fade = 1.0 - smoothstep(sc_r * 1.5, sc_r * 5.0, dist);
+        albedo *= mix(1.0, 0.94 + 0.12 * stipple, s_fade);
+        r_eff = clamp(roughness + (stipple - 0.5) * 0.05 * s_fade, 0.08, 0.98);
+    }
+
+    float hemi = 0.5 + 0.5 * n.z;
+    vec3 amb = mix(u_gcol, u_sky, hemi);
+    float rel_z = (v_local.z - u_scene_bounds.z) / sc_r;
+    float belly_ao = mix(0.64, 1.0, smoothstep(-0.65, 0.35, rel_z + 0.35 * n.z));
+    float ao = clamp(belly_ao * micro_ao * (0.74 + 0.26 * hemi), 0.32, 1.0);
+
+    float nov = max(dot(n, v), 0.0);
+    float kd = max(dot(n, u_light), 0.0);
+    float fd = max(dot(n, u_fill), 0.0);
+
+    vec3 diff_light = amb * (0.60 * ao)
+        + vec3(1.0, 0.97, 0.92) * (0.54 * kd)
+        + vec3(0.80, 0.88, 1.0) * (0.20 * fd);
+
+    vec3 refl_dir = reflect(-v, n);
+    vec3 env = env_refl(refl_dir);
+
+    if (mat_id >= 1.5 && mat_id < 2.5) {
+        float fresnel = 0.06 + (1.0 - 0.06) * pow(clamp(1.0 - nov, 0.0, 1.0), 5.0);
+        vec3 spec1 = ggx_spec(n, v, u_light, r_eff, vec3(0.06)) * 1.65;
+        vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, vec3(0.06)) * 0.95;
+        vec3 col = albedo * diff_light * (1.0 - fresnel * 0.7)
+            + env * (fresnel * 1.15 * ao)
+            + (spec1 + spec2);
+        float out_a = base_alpha > 0.35
+            ? clamp(base_alpha + fresnel * 0.26, 0.0, 0.96)
+            : base_alpha;
+        return vec4(col, out_a);
+    }
+
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    vec3 fresnel_v = f0 + (vec3(1.0) - f0) * pow(clamp(1.0 - nov, 0.0, 1.0), 5.0);
+    vec3 spec1 = ggx_spec(n, v, u_light, r_eff, f0) * (1.10 * aniso_shift);
+    vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, f0) * (0.38 * aniso_shift);
+
+    float refl_amt = mix(0.18 * (1.0 - r_eff), 0.95 - 0.55 * r_eff, metallic);
+    vec3 env_term = env * fresnel_v * (refl_amt * ao);
+    vec3 diff_term = albedo * (1.0 - metallic) * diff_light;
+    vec3 rim = vec3(pow(clamp(1.0 - nov, 0.0, 1.0), 3.0) * 0.07 * ao);
+
+    return vec4(diff_term + env_term + (spec1 + spec2) * ao + rim, base_alpha);
+}
+
 void main() {
     if (u_mode > 2.5) {
-        vec3 dir = normalize(v_pos - u_eye);
+        vec3 dv = v_pos - u_eye;
+        float dlen2 = dot(dv, dv);
+        vec3 dir = dlen2 > 1e-12 ? normalize(dv) : vec3(1.0, 0.0, 0.0);
+        float llen2 = dot(u_light, u_light);
+        vec3 ldir = llen2 > 1e-12 ? normalize(u_light) : vec3(0.0, 0.0, 1.0);
         float h = clamp(dir.z, 0.0, 1.0);
         vec3 sky_c = mix(u_fog_col, u_sky_mid, smoothstep(0.0, 0.28, h));
         sky_c = mix(sky_c, u_sky_zenith, smoothstep(0.18, 0.88, h));
-        float sun = pow(max(dot(dir, normalize(u_light)), 0.0), 28.0);
+        float sun = pow(max(dot(dir, ldir), 0.0), 28.0);
         sky_c += vec3(1.0, 0.94, 0.80) * (0.28 * sun);
         if (dir.z < 0.0) {
             sky_c = mix(u_fog_col, u_gcol, clamp(-dir.z * 4.0, 0.0, 0.65));
@@ -333,17 +528,19 @@ void main() {
     }
     vec3 base = u_color.rgb * v_col.rgb;
     vec3 c = base;
+    float alpha = u_color.a * v_col.a;
     if (u_mode > 0.5) {
-        vec3 n = normalize(v_nrm);
-        vec3 v = normalize(u_eye - v_pos);
+        float nlen2 = dot(v_nrm, v_nrm);
+        vec3 n = nlen2 > 1e-12 ? normalize(v_nrm) : vec3(0.0, 0.0, 1.0);
+        vec3 ev = u_eye - v_pos;
+        float elen2 = dot(ev, ev);
+        vec3 v = elen2 > 1e-12 ? normalize(ev) : vec3(0.0, 0.0, 1.0);
         if (dot(n, v) < 0.0) { n = -n; }
         if (u_world_kind >= -0.5) {
             base = shade_world_albedo(base, n);
-        }
-        vec3 amb = mix(u_gcol, u_sky, 0.5 + 0.5 * n.z);
-        float kd = max(dot(n, u_light), 0.0);
-        float fd = max(dot(n, u_fill), 0.0);
-        if (u_world_kind >= -0.5) {
+            vec3 amb = mix(u_gcol, u_sky, 0.5 + 0.5 * n.z);
+            float kd = max(dot(n, u_light), 0.0);
+            float fd = max(dot(n, u_fill), 0.0);
             vec3 diff = amb * 0.58 + vec3(1.0, 0.96, 0.90) * (0.58 * kd) + vec3(0.78, 0.86, 1.0) * (0.18 * fd);
             c = base * diff;
             if (u_fog_range.y > u_fog_range.x) {
@@ -352,16 +549,12 @@ void main() {
                 c = mix(c, u_fog_col, fog_t);
             }
         } else {
-            vec3 diff = amb * 0.60 + vec3(1.0, 0.97, 0.92) * (0.52 * kd) + vec3(0.80, 0.88, 1.0) * (0.20 * fd);
-            float s1 = pow(max(dot(n, normalize(u_light + v)), 0.0), u_mat.y);
-            float s2 = pow(max(dot(n, normalize(u_fill + v)), 0.0), u_mat.y);
-            // Parlama yalnız ışığa bakan yüzde (kd > 0): arkadaki yansıma sızmasın.
-            float spec = u_mat.x * (s1 * step(0.001, kd) + 0.35 * s2 * step(0.001, fd));
-            float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.10;
-            c = base * diff + vec3(spec + rim);
+            vec4 res = shade_aircraft(base, n, v, alpha);
+            c = res.rgb;
+            alpha = res.a;
         }
     }
-    o_color = vec4(c, u_color.a * v_col.a);
+    o_color = vec4(c, alpha);
 }
 "#;
 
@@ -463,6 +656,7 @@ impl Renderer {
                 u_fog_range: gl.get_uniform_location(program, "u_fog_range"),
                 u_world_kind: gl.get_uniform_location(program, "u_world_kind"),
                 u_mat: gl.get_uniform_location(program, "u_mat"),
+                u_scene_bounds: gl.get_uniform_location(program, "u_scene_bounds"),
                 u_mode: gl.get_uniform_location(program, "u_mode"),
                 u_shadow: gl.get_uniform_location(program, "u_shadow"),
                 u_ground: gl.get_uniform_location(program, "u_ground"),
@@ -927,7 +1121,7 @@ impl Renderer {
                     f.world_fill[2],
                 );
                 gl.uniform_3_f32(self.u_off.as_ref(), 0.0, 0.0, 0.0);
-                gl.uniform_2_f32(self.u_mat.as_ref(), 0.04, 16.0);
+                gl.uniform_4_f32(self.u_mat.as_ref(), 0.90, 0.0, 4.0, 1.0);
                 gl.uniform_4_f32(self.u_color.as_ref(), 1.0, 1.0, 1.0, 1.0);
                 gl.uniform_1_f32(self.u_mode.as_ref(), 1.0);
                 gl.bind_vertex_array(Some(world.vao));
@@ -935,6 +1129,17 @@ impl Renderer {
             }
             gl.uniform_1_f32(self.u_world_kind.as_ref(), -1.0);
             gl.uniform_2_f32(self.u_fog_range.as_ref(), 0.0, 0.0);
+            let sb = if f.scene_bounds.iter().all(|v| v.is_finite()) {
+                [
+                    f.scene_bounds[0],
+                    f.scene_bounds[1],
+                    f.scene_bounds[2],
+                    f.scene_bounds[3].max(0.05),
+                ]
+            } else {
+                [0.0, 0.0, 0.0, 0.5]
+            };
+            gl.uniform_4_f32(self.u_scene_bounds.as_ref(), sb[0], sb[1], sb[2], sb[3]);
             gl.uniform_matrix_4_f32_slice(self.u_vp.as_ref(), false, &f.view_proj);
             gl.uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, &ident);
             gl.uniform_3_f32(
@@ -957,7 +1162,7 @@ impl Renderer {
                     .iter()
                     .find(|(c, _)| *c == k)
                     .map(|(_, m)| *m)
-                    .unwrap_or([0.2, 32.0])
+                    .unwrap_or([0.45, 0.0, 0.0, 1.0])
             };
 
             let off_of = |k: PartKind| {
@@ -981,7 +1186,7 @@ impl Renderer {
                 let o = off_of(m.kind);
                 gl.uniform_3_f32(self.u_off.as_ref(), o[0], o[1], o[2]);
                 let mt = mat_of(m.kind);
-                gl.uniform_2_f32(self.u_mat.as_ref(), mt[0], mt[1]);
+                gl.uniform_4_f32(self.u_mat.as_ref(), mt[0], mt[1], mt[2], mt[3]);
                 gl.uniform_4_f32(self.u_color.as_ref(), c[0], c[1], c[2], c[3]);
                 gl.bind_vertex_array(Some(m.buf.vao));
                 gl.draw_elements(glow::TRIANGLES, m.buf.count, glow::UNSIGNED_INT, 0);
@@ -990,7 +1195,7 @@ impl Renderer {
                 gl.uniform_3_f32(self.u_off.as_ref(), 0.0, 0.0, 0.0);
                 if let Some(c) = color_of(PartKind::Control) {
                     let mt = mat_of(PartKind::Control);
-                    gl.uniform_2_f32(self.u_mat.as_ref(), mt[0], mt[1]);
+                    gl.uniform_4_f32(self.u_mat.as_ref(), mt[0], mt[1], mt[2], mt[3]);
                     gl.uniform_4_f32(self.u_color.as_ref(), c[0], c[1], c[2], c[3]);
                     for (idx, buf_opt) in self.control_meshes.iter().enumerate() {
                         let Some(buf) = buf_opt else { continue };
@@ -1002,7 +1207,7 @@ impl Renderer {
                 }
                 if let Some(c) = color_of(PartKind::Prop) {
                     let mt = mat_of(PartKind::Prop);
-                    gl.uniform_2_f32(self.u_mat.as_ref(), mt[0], mt[1]);
+                    gl.uniform_4_f32(self.u_mat.as_ref(), mt[0], mt[1], mt[2], mt[3]);
                     gl.uniform_4_f32(self.u_color.as_ref(), c[0], c[1], c[2], c[3]);
                     for (idx, rot) in self.rotor_meshes.iter().enumerate() {
                         let Some(buf) = &rot.prop else { continue };
@@ -1081,7 +1286,7 @@ impl Renderer {
             if let Some(dynp) = &f.dynamic {
                 if let Some(c) = color_of(PartKind::Rotor) {
                     let mt = mat_of(PartKind::Rotor);
-                    gl.uniform_2_f32(self.u_mat.as_ref(), mt[0], mt[1]);
+                    gl.uniform_4_f32(self.u_mat.as_ref(), mt[0], mt[1], mt[2], mt[3]);
                     gl.uniform_3_f32(self.u_off.as_ref(), 0.0, 0.0, 0.0);
                     gl.uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, &ident);
                     for (idx, rot) in self.rotor_meshes.iter().enumerate() {
@@ -1105,7 +1310,7 @@ impl Renderer {
                 let o = off_of(m.kind);
                 gl.uniform_3_f32(self.u_off.as_ref(), o[0], o[1], o[2]);
                 let mt = mat_of(m.kind);
-                gl.uniform_2_f32(self.u_mat.as_ref(), mt[0], mt[1]);
+                gl.uniform_4_f32(self.u_mat.as_ref(), mt[0], mt[1], mt[2], mt[3]);
                 gl.uniform_4_f32(self.u_color.as_ref(), c[0], c[1], c[2], c[3]);
                 gl.bind_vertex_array(Some(m.buf.vao));
                 gl.draw_elements(glow::TRIANGLES, m.buf.count, glow::UNSIGNED_INT, 0);

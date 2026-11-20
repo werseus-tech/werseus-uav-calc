@@ -23,6 +23,7 @@ pub enum ControlRole {
     Rudder,
     Ruddervator,
     Elevon,
+    Flap,
 }
 
 /// 3D hinge line (in the unmirrored half's coordinates) for a control surface.
@@ -284,7 +285,8 @@ fn centroid(pts: &[Vec3]) -> Vec3 {
 }
 
 /// Bir parçayı [f0, f1] açıklık aralığında loft eder. `face`: (a, b, normal işareti) ile iki
-/// profil noktası arasında düz bir yüz (menteşe yüzü) eklenir.
+/// profil noktası arasında düz bir yüz (menteşe yüzü) eklenir; `bevel`: (a_bev, apex, b_bev)
+/// ile iki pah yüzü eklenir.
 struct Piece<'a> {
     l: &'a Loft,
     runs: &'a [Run],
@@ -292,6 +294,7 @@ struct Piece<'a> {
     f1: f32,
     caps: (bool, bool),
     face: Option<([f32; 2], [f32; 2], f32)>,
+    bevel: Option<([f32; 2], [f32; 2], [f32; 2])>,
 }
 
 impl Piece<'_> {
@@ -322,6 +325,19 @@ impl Piece<'_> {
                 .collect();
             push_grid(mesh, &rows, &refs, false);
         }
+        if let Some((a_bev, apex, b_bev)) = self.bevel {
+            let n_up = unit2([apex[1] - a_bev[1], a_bev[0] - apex[0]]);
+            let n_lo = unit2([b_bev[1] - apex[1], apex[0] - b_bev[0]]);
+            for (p0, p1, n2) in [(a_bev, apex, n_up), (apex, b_bev, n_lo)] {
+                let rows: Vec<Vec<Vec3>> = fs
+                    .iter()
+                    .map(|&f| vec![self.l.point(f, p0), self.l.point(f, p1)])
+                    .collect();
+                let refs: Vec<Vec<Vec3>> =
+                    fs.iter().map(|&f| vec![self.l.normal(f, n2); 2]).collect();
+                push_grid(mesh, &rows, &refs, false);
+            }
+        }
         for (on, f, dir) in [
             (self.caps.0, self.f0, -1.0_f32),
             (self.caps.1, self.f1, 1.0),
@@ -329,12 +345,22 @@ impl Piece<'_> {
             if !on {
                 continue;
             }
-            let ring: Vec<Vec3> = self
-                .runs
-                .iter()
-                .flat_map(|r| r.pts.iter())
-                .map(|p| self.l.point(f, *p))
-                .collect();
+            let mut ring: Vec<Vec3> = Vec::new();
+            if let Some((_, apex, _)) = self.bevel {
+                if self.runs.len() == 2 {
+                    ring.extend(self.runs[0].pts.iter().map(|p| self.l.point(f, *p)));
+                    ring.push(self.l.point(f, apex));
+                    ring.extend(self.runs[1].pts.iter().map(|p| self.l.point(f, *p)));
+                }
+            }
+            if ring.is_empty() {
+                ring = self
+                    .runs
+                    .iter()
+                    .flat_map(|r| r.pts.iter())
+                    .map(|p| self.l.point(f, *p))
+                    .collect();
+            }
             if ring.len() >= 3 {
                 push_flat_cap(mesh, centroid(&ring), &ring, self.l.span_dir * dir);
             }
@@ -375,20 +401,23 @@ pub fn surface_parts_with_hinge(
     let control = st.control.filter(|c| {
         c.hinge_frac > 0.3
             && c.hinge_frac < 0.92
-            && c.f0 >= 0.02
-            && c.f1 <= 0.98
-            && c.f1 > c.f0 + 0.1
+            && c.f0 >= 0.0
+            && c.f1 <= 1.0
+            && c.f1 > c.f0 + 0.05
             && finite_pos(c.gap)
     });
+    let use_tip_dome = control.is_none_or(|c| c.f1 <= 0.96);
+    let f_tip_skin = if use_tip_dome { 0.975 } else { 1.0 };
     let mut x_fixed_max = None;
     match control {
         None => Piece {
             l: &l,
             runs: &full,
             f0: 0.0,
-            f1: 1.0,
-            caps: (root_cap, true),
+            f1: f_tip_skin,
+            caps: (root_cap, !use_tip_dome),
             face: None,
+            bevel: None,
         }
         .emit(&mut skin),
         Some(c) => {
@@ -396,14 +425,29 @@ pub fn surface_parts_with_hinge(
             let xf = c.hinge_frac - gap_n;
             x_fixed_max = Some(xf);
             let dg = c.gap / l.semi;
-            for (f0, f1, caps) in [(0.0, c.f0, (root_cap, true)), (c.f1, 1.0, (true, true))] {
+            let has_inboard = c.f0 > 1e-4;
+            let has_outboard = (1.0 - c.f1) > 1e-4;
+            if has_inboard {
                 Piece {
                     l: &l,
                     runs: &full,
-                    f0,
-                    f1,
-                    caps,
+                    f0: 0.0,
+                    f1: c.f0,
+                    caps: (root_cap, true),
                     face: None,
+                    bevel: None,
+                }
+                .emit(&mut skin);
+            }
+            if has_outboard {
+                Piece {
+                    l: &l,
+                    runs: &full,
+                    f0: c.f1,
+                    f1: f_tip_skin,
+                    caps: (true, !use_tip_dome),
+                    face: None,
+                    bevel: None,
                 }
                 .emit(&mut skin);
             }
@@ -415,26 +459,58 @@ pub fn surface_parts_with_hinge(
                     runs: &fixed,
                     f0: c.f0,
                     f1: c.f1,
-                    caps: (false, false),
+                    caps: (!has_inboard && root_cap, !has_outboard),
                     face: Some((a, b, 1.0)),
+                    bevel: None,
                 }
                 .emit(&mut skin);
             }
-            let aft = runs(&prof, &nrm, c.hinge_frac, false);
-            if aft.len() == 2 {
-                let (a, b) = (*aft[0].pts.last().unwrap_or(&aft[0].pts[0]), aft[1].pts[0]);
-                Piece {
-                    l: &l,
-                    runs: &aft,
-                    f0: c.f0 + dg,
-                    f1: c.f1 - dg,
-                    caps: (true, true),
-                    face: Some((a, b, -1.0)),
+            let ctl_f0 = if has_inboard { c.f0 + dg } else { c.f0 };
+            let ctl_f1 = if has_outboard { c.f1 - dg } else { c.f1 };
+            let aft_hinge = runs(&prof, &nrm, c.hinge_frac, false);
+            if ctl_f1 > ctl_f0 + 1e-4 && aft_hinge.len() == 2 {
+                let (a_h, b_h) = (
+                    *aft_hinge[0].pts.last().unwrap_or(&aft_hinge[0].pts[0]),
+                    aft_hinge[1].pts[0],
+                );
+                let y_mid = 0.5 * (a_h[1] + b_h[1]);
+                let half_t = 0.5 * (a_h[1] - b_h[1]).abs();
+                let apex = [c.hinge_frac, y_mid];
+                let x_bevel = (c.hinge_frac + half_t)
+                    .min(0.5 * (c.hinge_frac + 1.0))
+                    .min(0.96);
+                let aft_bev = if x_bevel > c.hinge_frac + 1e-4 {
+                    runs(&prof, &nrm, x_bevel, false)
+                } else {
+                    Vec::new()
+                };
+                if aft_bev.len() == 2 {
+                    let a_bev = *aft_bev[0].pts.last().unwrap_or(&aft_bev[0].pts[0]);
+                    let b_bev = aft_bev[1].pts[0];
+                    Piece {
+                        l: &l,
+                        runs: &aft_bev,
+                        f0: ctl_f0,
+                        f1: ctl_f1,
+                        caps: (true, true),
+                        face: None,
+                        bevel: Some((a_bev, apex, b_bev)),
+                    }
+                    .emit(&mut ctl);
+                } else {
+                    Piece {
+                        l: &l,
+                        runs: &aft_hinge,
+                        f0: ctl_f0,
+                        f1: ctl_f1,
+                        caps: (true, true),
+                        face: Some((a_h, b_h, -1.0)),
+                        bevel: None,
+                    }
+                    .emit(&mut ctl);
                 }
-                .emit(&mut ctl);
-                let y_mid = 0.5 * (a[1] + b[1]);
-                let p0 = l.point(c.f0 + dg, [c.hinge_frac, y_mid]);
-                let p1 = l.point(c.f1 - dg, [c.hinge_frac, y_mid]);
+                let p0 = l.point(ctl_f0, [c.hinge_frac, y_mid]);
+                let p1 = l.point(ctl_f1, [c.hinge_frac, y_mid]);
                 let axis = (p1 - p0).normalized();
                 if axis != Vec3::ZERO {
                     hinge = Some(ControlHinge {
@@ -446,6 +522,17 @@ pub fn surface_parts_with_hinge(
             }
         }
     }
+    if use_tip_dome {
+        super::aircraft::push_surface_tip_dome(
+            &mut skin,
+            &prof,
+            &nrm,
+            f_tip_skin,
+            &|f, p| l.point(f, p),
+            &|f, nn| l.normal(f, nn),
+            l.span_dir,
+        );
+    }
 
     // İç deri (kabuk kalınlığı): ters normallerle; kontrol açıklığında yalnız sabit kısım.
     let mut parts: Vec<(PartKind, Mesh)> = Vec::new();
@@ -453,13 +540,17 @@ pub fn surface_parts_with_hinge(
         let mut segs: Vec<(f32, f32, Run)> = Vec::new();
         match (control, x_fixed_max) {
             (Some(c), Some(xf)) => {
-                segs.push((0.0, c.f0, full[0].clone()));
+                if c.f0 > 1e-4 {
+                    segs.push((0.0, c.f0, full[0].clone()));
+                }
                 if let Some(r) = runs(&prof, &nrm, xf, true).into_iter().next() {
                     segs.push((c.f0, c.f1, r));
                 }
-                segs.push((c.f1, 1.0, full[0].clone()));
+                if (1.0 - c.f1) > 1e-4 && f_tip_skin > c.f1 + 1e-4 {
+                    segs.push((c.f1, f_tip_skin, full[0].clone()));
+                }
             }
-            _ => segs.push((0.0, 1.0, full[0].clone())),
+            _ => segs.push((0.0, f_tip_skin, full[0].clone())),
         }
         const ROWS: usize = 4;
         for (fa, fb, run) in segs {
@@ -550,13 +641,12 @@ pub fn fuselage_radius_at(f: &FuselageSpec, x: f32) -> f32 {
 
 fn ring_at(f: &FuselageSpec, x: f32, r: f32) -> Vec<Vec3> {
     const SEG: usize = 32;
-    const EXP: f32 = 2.6;
     let zc = if f.z_axis.is_finite() { f.z_axis } else { 0.0 };
-    let sx = |t: f32| t.signum() * t.abs().powf(2.0 / EXP);
     (0..SEG)
         .map(|j| {
             let t = TAU * j as f32 / SEG as f32;
-            Vec3::new(x, r * sx(t.cos()), zc + r * 0.92 * sx(t.sin()))
+            let (dy, dz) = super::aircraft::fuselage_ring_offset(t, r);
+            Vec3::new(x, dy, zc + dz)
         })
         .collect()
 }
@@ -800,6 +890,35 @@ mod tests {
             let (a, b) = m.bounds().unwrap();
             assert!(a.x >= omin.x - 1e-5 && b.x <= omax.x + 1e-5);
             assert!(a.y >= omin.y && b.y <= omax.y && a.z >= omin.z && b.z <= omax.z);
+        }
+    }
+
+    #[test]
+    fn full_span_edge_controls_and_hinge_bevel_are_valid() {
+        let full_ctl = ControlSpec {
+            role: ControlRole::Elevator,
+            hinge_frac: 0.65,
+            f0: 0.0,
+            f1: 1.0,
+            gap: 0.002,
+        };
+        let mut s = wing_with(Some(full_ctl), 4);
+        s.mirrored = false;
+        let (parts, hinge) = surface_parts_with_hinge(&s, PartKind::Tail);
+        let h = hinge.expect("hinge generated for 0..1 control");
+        assert!((h.pivot.y - 0.0).abs() < 1e-5);
+        assert!((h.pivot.x - (-0.65 * 0.3)).abs() < 1e-4);
+        let ctl_mesh = &parts
+            .iter()
+            .find(|(k, _)| *k == PartKind::Control)
+            .unwrap()
+            .1;
+        assert!(!ctl_mesh.is_empty() && ctl_mesh.is_valid());
+        let (cmin, cmax) = ctl_mesh.bounds().unwrap();
+        assert!((cmin.y - 0.0).abs() < 1e-5 && (cmax.y - 1.0).abs() < 1e-5);
+        assert!((cmax.x - (-0.65 * 0.3)).abs() < 1e-4);
+        for (k, m) in &parts {
+            assert!(m.is_valid(), "{k:?}");
         }
     }
 }

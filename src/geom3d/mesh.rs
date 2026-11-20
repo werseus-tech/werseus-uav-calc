@@ -550,6 +550,112 @@ pub fn push_lathe_axis(
     }
 }
 
+/// Star-shaped 2D `outline` extruded along Z from `z_bot` to `z_top` with chamfered top/bottom
+/// rims (`bevel`). Degenerate or non-finite inputs add nothing.
+pub fn push_beveled_plate(
+    mesh: &mut Mesh,
+    z_bot: f32,
+    z_top: f32,
+    outline: &[[f32; 2]],
+    bevel: f32,
+) {
+    if outline.len() < 3
+        || !z_bot.is_finite()
+        || !z_top.is_finite()
+        || z_top <= z_bot + 1e-6
+        || !bevel.is_finite()
+        || outline
+            .iter()
+            .any(|p| !p[0].is_finite() || !p[1].is_finite())
+    {
+        return;
+    }
+    let (mut cx, mut cy) = (0.0_f32, 0.0_f32);
+    for p in outline {
+        cx += p[0];
+        cy += p[1];
+    }
+    let inv_n = 1.0 / outline.len() as f32;
+    cx *= inv_n;
+    cy *= inv_n;
+    let min_r = outline
+        .iter()
+        .map(|p| (p[0] - cx).hypot(p[1] - cy))
+        .fold(f32::INFINITY, f32::min);
+    if min_r <= 1e-6 {
+        return;
+    }
+    let bz = bevel.max(0.0).min(0.42 * (z_top - z_bot)).min(0.42 * min_r);
+    let inset_pt = |p: [f32; 2], d: f32| -> [f32; 2] {
+        let (dx, dy) = (p[0] - cx, p[1] - cy);
+        let len = dx.hypot(dy);
+        let s = ((len - d) / len).max(0.1);
+        [cx + dx * s, cy + dy * s]
+    };
+    let rad_dir = |p: [f32; 2]| -> Vec3 { Vec3::new(p[0] - cx, p[1] - cy, 0.0).normalized() };
+    let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(4);
+    let mut refs: Vec<Vec<Vec3>> = Vec::with_capacity(4);
+    let push_ring =
+        |rows: &mut Vec<Vec<Vec3>>, refs: &mut Vec<Vec<Vec3>>, z: f32, d_in: f32, nz: f32| {
+            let mut ring = Vec::with_capacity(outline.len());
+            let mut rf = Vec::with_capacity(outline.len());
+            for &p in outline {
+                let q = if d_in > 0.0 { inset_pt(p, d_in) } else { p };
+                ring.push(Vec3::new(q[0], q[1], z));
+                let rd = rad_dir(p);
+                let n = (rd + Vec3::Z * nz).normalized();
+                rf.push(if n == Vec3::ZERO { Vec3::Z } else { n });
+            }
+            rows.push(ring);
+            refs.push(rf);
+        };
+    if bz > 1e-5 {
+        push_ring(&mut rows, &mut refs, z_bot, bz, -0.75);
+        push_ring(&mut rows, &mut refs, z_bot + bz, 0.0, 0.0);
+        push_ring(&mut rows, &mut refs, z_top - bz, 0.0, 0.0);
+        push_ring(&mut rows, &mut refs, z_top, bz, 0.75);
+    } else {
+        push_ring(&mut rows, &mut refs, z_bot, 0.0, 0.0);
+        push_ring(&mut rows, &mut refs, z_top, 0.0, 0.0);
+    }
+    push_grid(mesh, &rows, &refs, true);
+    if let Some(bot) = rows.first() {
+        push_flat_cap(mesh, Vec3::new(cx, cy, z_bot), bot, -Vec3::Z);
+    }
+    if let Some(top) = rows.last() {
+        push_flat_cap(mesh, Vec3::new(cx, cy, z_top), top, Vec3::Z);
+    }
+}
+
+/// Axis-aligned box with chamfered vertical edges and beveled top/bottom rims.
+/// Preserves exact `center ± size * 0.5` bounds; falls back to [`push_box`] for tiny bevels.
+pub fn push_beveled_box(mesh: &mut Mesh, center: Vec3, size: Vec3, bevel: f32) {
+    if !center.is_finite() || !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || size.z <= 0.0 {
+        return;
+    }
+    let b = if bevel.is_finite() {
+        bevel.clamp(0.0, 0.32 * size.x.min(size.y).min(size.z))
+    } else {
+        0.0
+    };
+    if b <= 1e-5 {
+        push_box(mesh, center, size);
+        return;
+    }
+    let (hx, hy, hz) = (size.x * 0.5, size.y * 0.5, size.z * 0.5);
+    let outline = [
+        [center.x + hx, center.y - hy + b],
+        [center.x + hx, center.y + hy - b],
+        [center.x + hx - b, center.y + hy],
+        [center.x - hx + b, center.y + hy],
+        [center.x - hx, center.y + hy - b],
+        [center.x - hx, center.y - hy + b],
+        [center.x - hx + b, center.y - hy],
+        [center.x + hx - b, center.y - hy],
+    ];
+    push_beveled_plate(mesh, center.z - hz, center.z + hz, &outline, b);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +779,25 @@ mod tests {
         m.drop_non_finite_triangles();
         assert_eq!(m.triangle_count(), 1);
         assert!(m.is_valid());
+    }
+
+    #[test]
+    fn beveled_box_preserves_bounds_and_outward_normals() {
+        let mut m = Mesh::new();
+        push_beveled_box(
+            &mut m,
+            Vec3::new(0.1, -0.2, 0.3),
+            Vec3::new(0.4, 0.2, 0.1),
+            0.015,
+        );
+        assert!(m.is_valid() && m.triangle_count() > 12);
+        let (a, b) = m.bounds().unwrap();
+        assert!(approx(a.x, -0.1) && approx(b.x, 0.3));
+        assert!(approx(a.y, -0.3) && approx(b.y, -0.1));
+        assert!(approx(a.z, 0.25) && approx(b.z, 0.35));
+        assert!(winding_matches_normals(&m));
+        for n in &m.normals {
+            assert!(approx(Vec3::new(n[0], n[1], n[2]).length(), 1.0));
+        }
     }
 }
