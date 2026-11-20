@@ -10,5 +10,8 @@ pub const RHO0: f64 = 1.225;
 /// Standard ISA sea-level kinematic viscosity of air [m²/s] (`mu0 / rho0`).
 pub const NU0: f64 = crate::calc::atmosphere::MU0 / RHO0;
 
+/// One inch [m] (propeller sizes are quoted in inches).
+pub const INCH: f64 = 0.0254;
+
 /// Default static propeller thrust coefficient (`T = Ct * rho * n^2 * D^4`).
 pub const CT_DEFAULT: f64 = 0.10;

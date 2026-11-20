@@ -118,9 +118,17 @@ fn arg_min(idx: &[usize], f: impl Fn(usize) -> f64) -> Option<usize> {
 /// the front and takes the point closest (Euclidean) to the ideal corner.
 pub fn picks(outcomes: &[Outcome], front: &[usize]) -> Picks {
     if front.is_empty() {
-        let candidates: Vec<usize> = (0..outcomes.len())
+        let valid: Vec<usize> = (0..outcomes.len())
             .filter(|&i| !outcomes[i].model_error())
             .collect();
+        // A design that flies (finite endurance) but misses a requirement is always a better
+        // starting point than one whose propulsion cannot even reach cruise or hover.
+        let flying: Vec<usize> = valid
+            .iter()
+            .copied()
+            .filter(|&i| outcomes[i].endurance_min.is_finite())
+            .collect();
+        let candidates = if flying.is_empty() { valid } else { flying };
         return Picks {
             closest: arg_min(&candidates, |i| outcomes[i].violation_total()),
             ..Default::default()

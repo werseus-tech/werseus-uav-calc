@@ -31,7 +31,21 @@
 //! KV is not swept as a free variable. For a given propeller, pack voltage and thrust class
 //! there is one matching KV; a mismatched winding only loses thrust (KV too low) or overloads
 //! the motor (KV too high). The optimizer therefore sweeps the thrust (power) class and
-//! reports the matching KV of each design, which is what a builder needs when shopping.
+//! reports the matching KV of each design, which is what a builder needs when shopping. For a
+//! fixed wing the KV is also raised until the full-throttle pitch speed is at least
+//! `propcurves::setup::FW_MIN_PITCH_SPEED_RATIO` times the cruise speed, so a large propeller
+//! is not choked at cruise speed by a motor sized only for static thrust.
+//!
+//! # Limits
+//!
+//! Besides the user's requirements (flight time, mass, cost) every candidate must pass named
+//! engineering limits (see [`eval::Limit`]): stall speed, spar strength, launch thrust at launch
+//! speed and a hand-launch static T/W of at least [`eval::FW_MIN_STATIC_TW`], climb thrust at
+//! the climb speed for the project's climb rate, multirotor hover throttle at most
+//! [`eval::MAX_HOVER_THROTTLE`] with T/W at least [`eval::MR_MIN_TW`], battery and motor/ESC
+//! current, sustained winding temperature, propeller tip speed, propeller size against the
+//! fuselage and span, and a battery that stays inside the fuselage after re-balancing. The
+//! limit that blocked or bounded a design is named in its explanation.
 //!
 //! # Vehicle types
 //!

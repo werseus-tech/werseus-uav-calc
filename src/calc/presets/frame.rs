@@ -83,7 +83,8 @@ pub fn prop_clearance(d_frame: f64) -> f64 {
 pub fn auto_prop_diameter(d_frame: f64, arms: u32, layout: MultirotorLayout) -> f64 {
     let s = adjacent_spacing(d_frame, arms, layout, 0.0, 0.0);
     let d_max = max_prop_diameter(s, prop_clearance(d_frame));
-    ((d_max / 0.0254).floor().max(2.0)) * 0.0254
+    use crate::physics::constants::INCH;
+    ((d_max / INCH).floor().max(2.0)) * INCH
 }
 
 /// Bileşen kütleleri [kg]: proje referans örneklerinden (250: çerçeve 110 g, motor 32 g, ESC 10 g,
@@ -129,6 +130,8 @@ pub fn derive(a: &FrameAnswers, dt: DroneType, layout: MultirotorLayout) -> Deri
 
 /// Sırt çantası/taşıma eşiği [m]: 40-50 L yürüyüş çantası ~60-70 cm yüksekliğindedir.
 pub const BACKPACK_MAX_M: f64 = 0.65;
+/// Spar length / wing span (reference: 1.3 m spar on a 1.6 m wing).
+pub const SPAR_SPAN_RATIO: f64 = 0.8125;
 
 /// Taşıma kontrolü: en uzun parça ve sığıp sığmadığı.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,8 +212,7 @@ pub fn plan_wing(
         s,
         b,
         ar: b * b / s,
-        // Kiriş boyu ≈ 0.8125·açıklık (referans: 1.3 m / 1.6 m).
-        l_spar: 0.8125 * b,
+        l_spar: SPAR_SPAN_RATIO * b,
         s_h: m.tail.s_h_req,
         s_v: m.tail.s_v_req,
         s_vtail: m.tail.s_vtail_req,

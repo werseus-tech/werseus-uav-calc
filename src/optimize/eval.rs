@@ -6,13 +6,29 @@
 //! slack is negative.
 use super::prices::{CostBreakdown, CostInputs, PriceTable};
 use super::space::{Design, Family, GridIdx, INCH, Requirements, Trial, rated_power_w};
+use crate::calc::performance;
 use crate::calc::{Library, Model, Sev, Warn, evaluate};
 use crate::project::Project;
 use crate::propcurves::{self, ModeStatus, Overrides};
 
 /// Highest multirotor hover throttle accepted: above it there is too little thrust left to
-/// climb, manoeuvre and hold position in wind.
-pub const MAX_HOVER_THROTTLE: f64 = 0.75;
+/// climb, manoeuvre and hold position in wind. With thrust rising roughly with the square of
+/// throttle this is the usual "T/W of at least 2" rule.
+pub const MAX_HOVER_THROTTLE: f64 = 0.70;
+/// Lowest multirotor full-throttle thrust / weight accepted (same reserve as
+/// [`MAX_HOVER_THROTTLE`], checked on thrust directly).
+pub const MR_MIN_TW: f64 = 2.0;
+/// Lowest fixed-wing static thrust / weight accepted. Hand-launched and bungee-launched
+/// aircraft below about 0.5 sink off the hand before they reach flying speed, whatever the
+/// launch formula says for the ideal case.
+pub const FW_MIN_STATIC_TW: f64 = 0.5;
+/// Lowest accepted ratio of propeller diameter to fuselage diameter: a smaller propeller works
+/// mostly in the fuselage wake and blockage.
+pub const FW_MIN_PROP_TO_FUSE: f64 = 1.2;
+/// Largest accepted ratio of propeller diameter to wing span. The project has no landing gear
+/// or tail geometry for an exact check, so this keeps the propeller clear of the ground on a
+/// belly landing and of the tail booms on typical layouts.
+pub const FW_MAX_PROP_TO_SPAN: f64 = 0.25;
 /// A limit with less relative margin than this counts as "the active constraint".
 pub const NEAR_LIMIT: f64 = 0.05;
 
@@ -40,8 +56,18 @@ pub enum Limit {
     Stall,
     /// Spar stress margin (fixed wing).
     Structure,
-    /// Static thrust below what launch / take-off needs (fixed wing).
+    /// Thrust at launch speed below what the launch needs, or static thrust / weight below
+    /// [`FW_MIN_STATIC_TW`] (fixed wing).
     Launch,
+    /// Full-throttle thrust at the climb speed too low for the project's climb rate (fixed wing).
+    Climb,
+    /// Motor winding temperature in cruise / hover above its limit, or full-throttle motor
+    /// current above the motor or ESC rating.
+    Motor,
+    /// Propeller too small for the fuselage or too large for the airframe (fixed wing).
+    Clearance,
+    /// The battery would have to sit outside the fuselage to balance the aircraft (fixed wing).
+    BatteryFit,
     /// Full-throttle battery current above the pack's continuous limit.
     Current,
     /// Propeller tip speed above the project's tip Mach limit at full throttle.
@@ -64,6 +90,10 @@ impl Limit {
             Limit::Stall => "opt.limit.stall",
             Limit::Structure => "opt.limit.structure",
             Limit::Launch => "opt.limit.launch",
+            Limit::Climb => "opt.limit.climb",
+            Limit::Motor => "opt.limit.motor",
+            Limit::Clearance => "opt.limit.clearance",
+            Limit::BatteryFit => "opt.limit.battery_fit",
             Limit::Current => "opt.limit.current",
             Limit::TipSpeed => "opt.limit.tip_speed",
             Limit::Thrust => "opt.limit.thrust",
@@ -82,6 +112,10 @@ impl Limit {
             Limit::Stall => "opt.tight.stall",
             Limit::Structure => "opt.tight.structure",
             Limit::Launch => "opt.tight.launch",
+            Limit::Climb => "opt.tight.climb",
+            Limit::Motor => "opt.tight.motor",
+            Limit::Clearance => "opt.tight.clearance",
+            Limit::BatteryFit => "opt.tight.battery_fit",
             Limit::Current => "opt.tight.current",
             Limit::TipSpeed => "opt.tight.tip_speed",
             Limit::Thrust => "opt.tight.thrust",
@@ -179,14 +213,47 @@ impl Outcome {
     }
 }
 
+/// Margin of `value` below the upper limit `limit`. A missing limit (NaN or infinite) is
+/// unconstrained; a zero or negative limit can never be met.
 fn rel(limit: f64, value: f64) -> f64 {
-    if !(limit.is_finite() && limit > 0.0) {
+    if limit.is_nan() || limit == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if !value.is_finite() || limit <= 0.0 {
+        return -1.0;
+    }
+    (limit - value) / limit
+}
+
+/// Margin of `value` above the lower limit `need` (> 0).
+fn above(need: f64, value: f64) -> f64 {
+    if !(need.is_finite() && need > 0.0) {
         return f64::INFINITY;
     }
     if !value.is_finite() {
         return -1.0;
     }
-    (limit - value) / limit
+    (value - need) / need
+}
+
+/// Margin of the battery rows inside the fuselage `[0, l_fuse]`, as a fraction of its length
+/// (negative when a row sits outside it).
+fn battery_fit_slack(p: &Project) -> f64 {
+    let l = p.l_fuse;
+    if !(l.is_finite() && l > 0.0) {
+        return f64::INFINITY;
+    }
+    p.components
+        .iter()
+        .filter(|c| c.link == crate::project::Link::Battery)
+        .map(|c| {
+            if c.x.is_finite() {
+                c.x.min(l - c.x) / l
+            } else {
+                -1.0
+            }
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Cost inputs of an evaluated project (shared by candidates and the user's own design).
@@ -226,7 +293,12 @@ pub fn outcome(
         .iter()
         .find(|w| w.sev == Sev::Err && !COVERED_ERRORS.contains(&w.msg_key))
         .cloned();
-    let blocked = !m.inputs_ok || model_issue.is_some();
+    let fam = Family::of(p.drone_type).unwrap_or(Family::FixedWing);
+    // Grid candidates must stay inside the accepted ranges (the user's own design, marked by
+    // `u16::MAX` indices, is evaluated as it is).
+    let is_candidate = idx != [u16::MAX; super::space::DIMS];
+    let out_of_bounds = is_candidate && !design.in_bounds(fam);
+    let blocked = !m.inputs_ok || model_issue.is_some() || out_of_bounds;
     checks.push(Check {
         limit: Limit::Model,
         slack: if blocked { -1.0 } else { f64::INFINITY },
@@ -251,14 +323,14 @@ pub fn outcome(
             limit: Limit::Structure,
             slack: if m.st.ms.is_finite() { m.st.ms } else { -1.0 },
         });
-        let need = m.cons.launch_tw;
         checks.push(Check {
-            limit: Limit::Launch,
-            slack: if need.is_finite() && need > 0.0 {
-                (p.tw_static - need) / need
-            } else {
-                f64::INFINITY
-            },
+            limit: Limit::Clearance,
+            slack: above(FW_MIN_PROP_TO_FUSE * p.d_fuse, p.d_prop)
+                .min(rel(FW_MAX_PROP_TO_SPAN * p.b, p.d_prop)),
+        });
+        checks.push(Check {
+            limit: Limit::BatteryFit,
+            slack: battery_fit_slack(p),
         });
     }
 
@@ -281,33 +353,78 @@ pub fn outcome(
             };
             let full = u.operating_point(1.0, 0.0);
             let n = u.n_motors as f64;
+            let w = if mr { m.mr.w } else { m.weight.w };
             motor_kv = u.motor.kv;
             current_full_a = n * full.i_bat_a;
             checks.push(Check {
                 limit: Limit::Current,
                 slack: rel(u.pack.max_cont_a, current_full_a),
             });
+            // Multirotor thrust reserve: real full-throttle T/W and hover throttle together.
+            let mut reserve = above(MR_MIN_TW, n * full.thrust_n / w);
+            if !mr {
+                // Launch: the real thrust at launch speed against the launch formula, and a
+                // static T/W floor for a hand launch.
+                let at_launch = u.operating_point(1.0, p.v_launch.max(0.0)).thrust_n / w;
+                checks.push(Check {
+                    limit: Limit::Launch,
+                    slack: above(m.cons.launch_tw, at_launch)
+                        .min(above(FW_MIN_STATIC_TW, full.thrust_n / w)),
+                });
+                // Climb at v_y with the project's climb rate: T = W (rc / v_y + D / L).
+                let v_y = p.v_y;
+                let need = if v_y.is_finite() && v_y > 0.0 {
+                    w * (p.rc.max(0.0) / v_y + 1.0 / performance::at_speed(v_y, &m.perf_in).ld)
+                } else {
+                    f64::NAN
+                };
+                checks.push(Check {
+                    limit: Limit::Climb,
+                    slack: above(need, u.operating_point(1.0, v_y.max(0.0)).thrust_n),
+                });
+            }
             checks.push(Check {
                 limit: Limit::TipSpeed,
                 slack: rel(u.rpm_limit, full.rpm),
             });
+            // Full-throttle motor current within the motor and ESC ratings.
+            let i_rating = u.motor.i_max_a.min(if u.esc.i_max_a > 0.0 {
+                u.esc.i_max_a
+            } else {
+                f64::INFINITY
+            });
+            let mut motor_slack = rel(i_rating, full.i_motor_a);
             if mode.status == ModeStatus::Ok {
                 endurance_min = mode.time_min.unwrap_or(f64::NAN);
                 throttle = mode.throttle.unwrap_or(f64::NAN);
+                // Sustained winding temperature at the cruise / hover point, measured as the
+                // margin of the temperature rise over ambient.
+                let v_op = if mr { 0.0 } else { p.v_cr };
+                let op = u.operating_point(throttle, v_op);
+                let rise_limit = u.motor.t_limit_c - crate::propcurves::model::T_AMBIENT_C;
+                motor_slack = motor_slack.min(rel(
+                    rise_limit,
+                    op.temp_c - crate::propcurves::model::T_AMBIENT_C,
+                ));
                 checks.push(Check {
                     limit: Limit::Thrust,
                     slack: f64::INFINITY,
                 });
-                if mr {
-                    checks.push(Check {
-                        limit: Limit::HoverThrottle,
-                        slack: rel(MAX_HOVER_THROTTLE, throttle),
-                    });
-                }
+                reserve = reserve.min(rel(MAX_HOVER_THROTTLE, throttle));
             } else {
                 checks.push(Check {
                     limit: Limit::Thrust,
                     slack: -1.0,
+                });
+            }
+            checks.push(Check {
+                limit: Limit::Motor,
+                slack: motor_slack,
+            });
+            if mr {
+                checks.push(Check {
+                    limit: Limit::HoverThrottle,
+                    slack: reserve,
                 });
             }
         }

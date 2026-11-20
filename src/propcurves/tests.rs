@@ -164,11 +164,16 @@ fn derived_motor_reaches_design_thrust_at_full_throttle() {
             );
         }
         if let Some(u) = s.forward.as_ref() {
+            // The forward motor is wound for the larger of the static design thrust and the
+            // cruise pitch speed (`FW_MIN_PITCH_SPEED_RATIO`), so its static thrust may exceed
+            // the design value but never falls short of it.
             let t = u.operating_point(1.0, 0.0).thrust_n;
+            let cruise = setup::fw_cruise_sized_static_thrust(&p, &m).unwrap_or(0.0);
+            let target = m.prop.t_static.max(cruise);
             assert!(
-                (t / m.prop.t_static - 1.0).abs() < 0.03,
+                (t / target - 1.0).abs() < 0.03,
                 "{name} forward {t} vs {}",
-                m.prop.t_static
+                target
             );
         }
     }
@@ -438,4 +443,66 @@ fn multirotor_that_cannot_hover_has_no_aggressive_mode() {
     let f = flight_summary(&p, &m2, &s);
     assert_eq!(f.modes[0].status, ModeStatus::Unreachable);
     assert_eq!(f.modes[1].status, ModeStatus::Unreachable);
+}
+
+#[test]
+fn propeller_efficiency_peaks_below_the_ceiling_and_falls_off() {
+    use super::model::{ETA_PROP_MAX, Propeller};
+    let d = 0.254;
+    let n = 100.0;
+    for fm in [0.5, 0.65, 0.8] {
+        let mut last_peak_j = 0.0;
+        for j0 in [0.3, 0.45, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0] {
+            let prop = Propeller::new(d, j0 * d, 2, fm);
+            // Static coefficients are exactly the figure-of-merit values.
+            assert!((prop.cp(0.0, n) - prop.cp0).abs() < 1e-12);
+            assert!((prop.ct(0.0, n) - prop.ct0).abs() < 1e-12);
+            let etas: Vec<(f64, f64)> = (0..=200)
+                .map(|i| {
+                    let x = i as f64 / 200.0;
+                    let v = x * j0 * n * d;
+                    (x, prop.efficiency(v, n))
+                })
+                .collect();
+            let (x_pk, eta_pk) = etas
+                .iter()
+                .copied()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!(eta_pk < ETA_PROP_MAX, "fm {fm} J0 {j0}: eta {eta_pk}");
+            assert!(eta_pk > 0.3, "fm {fm} J0 {j0}: eta {eta_pk}");
+            // The peak lies below the zero-thrust advance ratio and efficiency falls past it.
+            assert!(
+                x_pk > 0.4 && x_pk < 0.98,
+                "fm {fm} J0 {j0}: peak at x {x_pk}"
+            );
+            assert!(etas[200].1 < 0.05, "fm {fm} J0 {j0}: no fall-off");
+            // A higher pitch moves the peak to a higher advance ratio.
+            assert!(x_pk * j0 > last_peak_j, "fm {fm} J0 {j0}");
+            last_peak_j = x_pk * j0;
+        }
+    }
+    // A typical 10x6 propeller with FM 0.65 peaks in the measured 0.6-0.8 band.
+    let p = Propeller::new(d, 0.6 * d, 2, 0.65);
+    let pk = (1..100)
+        .map(|i| p.efficiency(i as f64 / 100.0 * 0.6 * n * d, n))
+        .fold(0.0, f64::max);
+    assert!(pk > 0.6 && pk < 0.8, "10x6 peak {pk}");
+}
+
+#[test]
+fn forward_motor_spins_fast_enough_for_cruise() {
+    use super::setup::FW_MIN_PITCH_SPEED_RATIO;
+    for (name, p, m) in samples() {
+        let s = setup_for(&p, &m);
+        if let Some(u) = s.forward.as_ref() {
+            let full = u.operating_point(1.0, 0.0);
+            let pitch_speed = full.rpm / 60.0 * u.prop.pitch_m;
+            assert!(
+                pitch_speed >= 0.97 * FW_MIN_PITCH_SPEED_RATIO * p.v_cr,
+                "{name}: static pitch speed {pitch_speed} vs cruise {}",
+                p.v_cr
+            );
+        }
+    }
 }

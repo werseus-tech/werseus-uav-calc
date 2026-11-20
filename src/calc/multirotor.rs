@@ -235,7 +235,7 @@ pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
 
     let s_adj = adjacent_spacing(inp.d_frame, arm_cnt, inp.layout, inp.h_lx, inp.h_wy);
     let d_prop_max = max_prop_diameter(s_adj, inp.prop_clearance);
-    let d_prop_max_inch = d_prop_max / 0.0254;
+    let d_prop_max_inch = d_prop_max / crate::physics::constants::INCH;
     let l_arm = arm_length(inp.d_frame, inp.r_plate);
 
     // Kütle toplamı

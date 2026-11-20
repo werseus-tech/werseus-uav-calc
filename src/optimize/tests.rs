@@ -309,7 +309,8 @@ fn applied_design_survives_simple_mode_sync() {
         let fam = Family::of(p.drone_type).unwrap();
         let mut space = SearchSpace::default_for(&p, &l);
         // Move clearly away from the simple-mode values.
-        space.tw = Range::new(if fam == Family::Multirotor { 3.2 } else { 0.9 }, 0.0, 1);
+        let tw = if fam == Family::Multirotor { 3.2 } else { 0.9 };
+        space.tw = Range::new(tw, tw, 1);
         let (_, d) = space.enumerate(fam).pop().unwrap();
         let (after, _) = preview(&p, &req, &d, &l);
         apply(&mut p, &after);
@@ -456,5 +457,168 @@ fn default_space_is_affordable() {
         let s = SearchSpace::default_for(&p, &l);
         let n = s.size(Family::of(p.drone_type).unwrap());
         assert!(n > 50 && n <= 10_000, "{name}: {n}");
+    }
+}
+
+/// Feasible outcome with the longest flight time.
+fn best_endurance(r: &SweepResult) -> &Outcome {
+    r.outcomes
+        .iter()
+        .filter(|o| o.feasible() && o.endurance_min.is_finite())
+        .max_by(|a, b| a.endurance_min.total_cmp(&b.endurance_min))
+        .expect("a feasible design")
+}
+
+#[test]
+fn multirotor_best_endurance_is_not_the_smallest_rotor() {
+    let l = lib();
+    let mut default_mr = Project::default();
+    default_mr.set_drone_type(DroneType::Multirotor);
+    let samples = [
+        ("default", default_mr),
+        ("quad_250_x", load_example("quad_250_x.json").unwrap()),
+        ("hexa_550_x", load_example("hexa_550_x.json").unwrap()),
+    ];
+    for (name, p) in samples {
+        let mut space = SearchSpace::default_for(&p, &l);
+        space.cells.truncate(1);
+        let smallest = space.prop_d_in.values()[0];
+        let r = run_job(&job(p.clone(), loose_req(&p), space));
+        let best = best_endurance(&r);
+        let d_in = best.design.prop_d_m / INCH;
+        assert!(
+            d_in > smallest + 1e-6,
+            "{name}: best endurance at the smallest rotor ({d_in:.1} in)"
+        );
+    }
+}
+
+#[test]
+fn fixed_wing_best_endurance_has_a_sensible_pitch_speed() {
+    let l = lib();
+    for p in [
+        Project::default(),
+        load_example("flying_wing_1200mm.json").unwrap(),
+    ] {
+        let mut space = SearchSpace::default_for(&p, &l);
+        space.cells.truncate(1);
+        let req = loose_req(&p);
+        let r = run_job(&job(p.clone(), req.clone(), space));
+        let best = best_endurance(&r);
+        let t = space::trial(&p, &req, &best.design, &l);
+        let setup = crate::propcurves::build(&t.project, &t.model, &[Default::default(); 2]);
+        let u = setup.forward.expect("forward unit");
+        let op = u.operating_point(best.throttle, t.project.v_cr);
+        let ratio = op.rpm / 60.0 * u.prop.pitch_m / t.project.v_cr;
+        assert!(
+            (1.0..=1.6).contains(&ratio),
+            "{}: cruise pitch speed / cruise speed = {ratio:.2} ({:?})",
+            p.name,
+            best.design
+        );
+    }
+}
+
+#[test]
+fn invalid_ranges_never_reach_results() {
+    let p = Project::default();
+    let mut space = small_fw_space(&p);
+    space.prop_d_in = Range::new(-2.0, 0.0, 2);
+    space.pitch_ratio = Range::new(0.0, 0.0, 1);
+    space.tw = Range::new(0.0, 0.0, 1);
+    let r = run_job(&job(p.clone(), loose_req(&p), space));
+    assert!(r.front.is_empty());
+    assert!(r.outcomes.iter().all(|o| o.model_error()));
+    assert!(r.picks.closest.is_none());
+    // Clamping a range into its bounds keeps it positive.
+    let mut bad = Range::new(-1.0, f64::NAN, 3);
+    bad.clamp_to(space::PROP_BOUNDS_IN);
+    assert!(bad.values().iter().all(|&v| v >= space::PROP_BOUNDS_IN.0));
+}
+
+#[test]
+fn closest_miss_prefers_a_design_that_flies() {
+    let p = Project::default();
+    let req = Requirements {
+        endurance_min: 600.0,
+        mtow_max_kg: 0.5,
+        ..loose_req(&p)
+    };
+    let r = run_job(&job(p.clone(), req, small_fw_space(&p)));
+    let c = r.picks.closest.expect("closest miss");
+    assert!(r.outcomes[c].endurance_min.is_finite());
+}
+
+#[test]
+fn stricter_thrust_limits_are_checked() {
+    let l = lib();
+    let p = Project::default();
+    let req = loose_req(&p);
+    let prices = PriceTable::default();
+    let o = evaluate_design(&p, &req, &fw_design(&p), [0; space::DIMS], &prices, &l);
+    for lim in [
+        Limit::Launch,
+        Limit::Climb,
+        Limit::Motor,
+        Limit::Clearance,
+        Limit::BatteryFit,
+    ] {
+        assert!(o.slack(lim).is_some(), "{lim:?} not checked");
+    }
+    // Static T/W below the hand-launch floor fails the launch limit.
+    let weak = evaluate_design(
+        &p,
+        &req,
+        &Design {
+            tw: 0.3,
+            prop_d_m: 7.0 * INCH,
+            pitch_m: 7.0 * INCH,
+            ..fw_design(&p)
+        },
+        [0; space::DIMS],
+        &prices,
+        &l,
+    );
+    assert!(
+        weak.slack(Limit::Launch).unwrap() < 0.0,
+        "{:?}",
+        weak.checks
+    );
+    // Multirotor: hover reserve uses the 70 % throttle / T/W 2 rule.
+    let q = load_example("quad_250_x.json").unwrap();
+    let d = Design {
+        span_m: 0.0,
+        aspect: 0.0,
+        cell: l.cells[0].name.clone(),
+        series: 4,
+        parallel: 1,
+        tw: 1.8,
+        prop_d_m: q.mr_d_prop,
+        pitch_m: 0.0,
+    };
+    let o = evaluate_design(&q, &loose_req(&q), &d, [0; space::DIMS], &prices, &l);
+    assert!(o.slack(Limit::HoverThrottle).unwrap() < 0.0);
+}
+
+#[test]
+fn multirotor_resize_moves_components_and_plate() {
+    let l = lib();
+    let q = load_example("quad_250_x.json").unwrap();
+    let d = Design {
+        span_m: 0.0,
+        aspect: 0.0,
+        cell: l.cells[0].name.clone(),
+        series: 4,
+        parallel: 2,
+        tw: 2.5,
+        prop_d_m: q.mr_d_prop * 1.4,
+        pitch_m: 0.0,
+    };
+    let t = space::trial(&q, &loose_req(&q), &d, &l);
+    let ratio = t.project.mr_frame_size / q.mr_frame_size;
+    assert!(ratio > 1.2);
+    assert!((t.project.mr_r_plate - q.mr_r_plate * ratio).abs() < 1e-12);
+    for (a, b) in t.project.mr_components.iter().zip(&q.mr_components) {
+        assert!((a.x - b.x * ratio).abs() < 1e-12);
     }
 }

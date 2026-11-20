@@ -22,10 +22,11 @@ pub const TOUCHED_FIELDS_FW: [Field; 6] = [
 ];
 
 /// Simple-mode fields an applied multirotor design owns.
-pub const TOUCHED_FIELDS_MR: [Field; 7] = [
+pub const TOUCHED_FIELDS_MR: [Field; 8] = [
     Field::Payload,
     Field::MrDProp,
     Field::MrFrame,
+    Field::MrRPlate,
     Field::MrMFrame,
     Field::MrMMotor,
     Field::MrMEsc,
@@ -101,6 +102,16 @@ pub fn apply(p: &mut Project, after: &Project) {
             p.mr_m_motor = after.mr_m_motor;
             p.mr_m_esc_tot = after.mr_m_esc_tot;
             p.mr_t_max_motor = after.mr_t_max_motor;
+            p.mr_r_plate = after.mr_r_plate;
+            p.mr_arm_l_override = after.mr_arm_l_override;
+            // Component rows were moved with the frame and given the sized masses.
+            if p.mr_components.len() == after.mr_components.len() {
+                for (c, a) in p.mr_components.iter_mut().zip(&after.mr_components) {
+                    c.mass = a.mass;
+                    c.x = a.x;
+                    c.y = a.y;
+                }
+            }
             &TOUCHED_FIELDS_MR
         }
         None => &[Field::Payload],

@@ -27,6 +27,13 @@ pub const CELL_SAG_AT_MAX: f64 = 0.10;
 /// Tip Mach number above which a multirotor rotor is flagged. The project's own limit
 /// (`m_tip_max`) is a fixed-wing propeller input; small multirotor rotors routinely run faster.
 pub const MR_TIP_MACH_LIMIT: f64 = 0.70;
+/// Lowest full-throttle static pitch speed of a forward-flight propeller, as a multiple of the
+/// cruise speed. A motor sized only from the static thrust would spin a large propeller so
+/// slowly that it could not produce thrust at cruise speed (the pitch speed `n * pitch` falls
+/// as `1 / D` at a fixed pitch ratio); a builder picks the KV so that the pitch speed clearly
+/// exceeds the cruise speed instead. At 1.3 the default 10x6 / 2 kg / 18 m/s example is exactly
+/// at its static design point, so this only takes over for propellers larger than that.
+pub const FW_MIN_PITCH_SPEED_RATIO: f64 = 1.3;
 /// Winding temperature assumed for the first pass of the default-motor derivation [degC].
 const DESIGN_WINDING_C: f64 = 60.0;
 /// Multirotor full-throttle static thrust per motor when the project gives none, as a multiple
@@ -101,6 +108,8 @@ struct UnitSpec {
     rpm_limit: f64,
     /// Default current rating when the project gives one (installed electric power / voltage).
     i_rating: Option<f64>,
+    /// Cruise speed the full-throttle pitch speed must exceed (forward-flight propellers).
+    v_cruise: Option<f64>,
 }
 
 /// Pack model from the evaluated project: nominal voltage, capacity and the cell/pack current
@@ -128,7 +137,9 @@ fn pack_from(p: &Project, m: &Model) -> Pack {
 
 /// Derive a default motor that reproduces the static design point.
 ///
-/// At full throttle the propeller needs `P_shaft` at `n_max` (from `T_max = CT n^2 D^4 rho`).
+/// At full throttle the propeller needs `P_shaft` at `n_max` (from `T_max = CT n^2 D^4 rho`,
+/// raised for a forward-flight propeller to at least [`FW_MIN_PITCH_SPEED_RATIO`] times the
+/// cruise speed divided by the pitch, so the static thrust may then exceed `T_max`).
 /// The motor input power is `P_shaft / eta_mot`; the loss is split into copper
 /// ([`COPPER_LOSS_SHARE`]) and iron/no-load shares, which fixes `R` and `I0`; the back-EMF at
 /// that point then fixes `KV`. Two passes account for the pack sag. The resistance is a hot
@@ -137,7 +148,7 @@ fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     let n_m = spec.n_motors.max(1) as f64;
     let eta_mot = spec.eta_mot.clamp(0.3, 0.99);
     let eta_esc = spec.eta_esc.clamp(0.3, 1.0);
-    let n_max = crate::physics::rotor::rpm_from_thrust(
+    let n_static = crate::physics::rotor::rpm_from_thrust(
         spec.t_max_n.max(1e-6),
         spec.rho,
         spec.d_prop,
@@ -145,6 +156,11 @@ fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     )
     .unwrap_or(0.0)
         / 60.0;
+    let n_cruise = match spec.v_cruise {
+        Some(v) if v.is_finite() && v > 0.0 => FW_MIN_PITCH_SPEED_RATIO * v / prop.pitch_m,
+        _ => 0.0,
+    };
+    let n_max = n_static.max(n_cruise);
     let p_shaft = prop.cp0 * spec.rho * n_max.powi(3) * spec.d_prop.powi(5);
     let p_in = p_shaft / eta_mot;
     let loss = p_in - p_shaft;
@@ -224,6 +240,21 @@ fn tip_rpm(m: &Model, mach: f64, d: f64) -> f64 {
     60.0 * mach * m.atmo.a / (PI * d.max(1e-3))
 }
 
+/// Static thrust [N] of the forward-flight propeller when it spins at the lowest full-throttle
+/// speed allowed by [`FW_MIN_PITCH_SPEED_RATIO`] (`n = ratio * V_cr / pitch`). The derived motor
+/// never delivers less than this, whatever the project's static T/W says; `None` for invalid
+/// inputs.
+pub fn fw_cruise_sized_static_thrust(p: &Project, m: &Model) -> Option<f64> {
+    let ok = |x: f64| x.is_finite() && x > 0.0;
+    if !(ok(p.d_prop) && ok(p.prop_pitch) && ok(p.v_cr) && ok(m.atmo.rho)) {
+        return None;
+    }
+    let prop = Propeller::new(p.d_prop, p.prop_pitch, FW_BLADES, p.fm);
+    let n = FW_MIN_PITCH_SPEED_RATIO * p.v_cr / prop.pitch_m;
+    let t = prop.ct(0.0, n) * m.atmo.rho.max(0.1) * n * n * prop.diameter_m.powi(4);
+    ok(t).then_some(t)
+}
+
 /// Build the model for the project's vehicle type. `ov` holds one override set per group
 /// (`[lift, forward]`).
 pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
@@ -262,6 +293,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, MR_TIP_MACH_LIMIT, d),
                 i_rating: None,
+                v_cruise: None,
             },
             &ov[0],
         ));
@@ -282,6 +314,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, p.m_tip_max, d),
                 i_rating: Some(p.p_max_elec / pack.v_oc),
+                v_cruise: Some(p.v_cr),
             },
             &ov[1],
         ));

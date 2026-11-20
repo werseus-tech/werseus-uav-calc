@@ -16,7 +16,10 @@ use crate::optimize::eval::{self, Outcome};
 use crate::optimize::explain::{self, Arg, Line};
 use crate::optimize::pareto::{self, Role};
 use crate::optimize::search::{self, Job, SweepError, SweepResult, library_snapshot};
-use crate::optimize::space::{Family, INCH, IntRange, MAX_GRID, Range, Requirements, SearchSpace};
+use crate::optimize::space::{
+    ASPECT_BOUNDS, Family, INCH, IntRange, MAX_GRID, PITCH_RATIO_BOUNDS, PROP_BOUNDS_IN, Range,
+    Requirements, SPAN_BOUNDS_M, SearchSpace, tw_bounds,
+};
 use crate::optimize::{Change, PriceTable, apply, preview};
 use crate::project::{DroneType, Project};
 use egui::{DragValue, RichText, Ui};
@@ -33,6 +36,14 @@ struct Running {
     progress: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     total: usize,
+}
+
+impl Drop for Running {
+    /// A sweep whose state is thrown away (new vehicle type, new run) must not keep the worker
+    /// threads busy in the background.
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A design waiting for the user's confirmation.
@@ -166,6 +177,9 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
         return;
     };
     if st.dt != Some(p.drone_type) {
+        if let Some(r) = &st.running {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
         let prices = st.prices.clone();
         *st = OptState {
             dt: Some(p.drone_type),
@@ -188,8 +202,9 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
         prices_ui(ui, st);
     } else {
         ui.label(RichText::new(t("opt.simple_note")).small().weak());
+        // The price table itself (with this note) is only shown in advanced mode.
+        ui.label(RichText::new(t("opt.prices_note")).small().weak());
     }
-    ui.label(RichText::new(t("opt.prices_note")).small().weak());
     ui.add_space(space::S);
     run_ui(ui, fam, p, lib, st);
     message_ui(ui, p, st);
@@ -265,22 +280,26 @@ fn requirements_ui(ui: &mut Ui, p: &Project, lib: &Library, st: &mut OptState) {
     ui.add_space(space::S);
 }
 
-fn range_row(ui: &mut Ui, label: &str, r: &mut Range, scale: f64, dec: usize, max_steps: u32) {
+/// One swept real range; `bounds` (the evaluator's accepted interval) keeps both ends positive
+/// and physically sensible.
+fn range_row(
+    ui: &mut Ui,
+    label: &str,
+    r: &mut Range,
+    bounds: (f64, f64),
+    dec: usize,
+    max_steps: u32,
+) {
     ui.label(label);
-    let mut lo = r.lo * scale;
-    let mut hi = r.hi * scale;
+    r.clamp_to(bounds);
     let sp = 10f64.powi(-(dec as i32));
-    if ui
-        .add(DragValue::new(&mut lo).speed(sp).fixed_decimals(dec))
-        .changed()
-    {
-        r.lo = lo / scale;
-    }
-    if ui
-        .add(DragValue::new(&mut hi).speed(sp).fixed_decimals(dec))
-        .changed()
-    {
-        r.hi = hi / scale;
+    for v in [&mut r.lo, &mut r.hi] {
+        ui.add(
+            DragValue::new(v)
+                .speed(sp)
+                .fixed_decimals(dec)
+                .range(bounds.0..=bounds.1),
+        );
     }
     ui.add(
         DragValue::new(&mut r.steps)
@@ -316,8 +335,22 @@ fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptSt
                     ui.label(RichText::new(t("opt.space.steps")).strong());
                     ui.end_row();
                     if fam == Family::FixedWing {
-                        range_row(ui, t("opt.space.span"), &mut sp.span_m, 1.0, 2, 12);
-                        range_row(ui, t("opt.space.aspect"), &mut sp.aspect, 1.0, 1, 12);
+                        range_row(
+                            ui,
+                            t("opt.space.span"),
+                            &mut sp.span_m,
+                            SPAN_BOUNDS_M,
+                            2,
+                            12,
+                        );
+                        range_row(
+                            ui,
+                            t("opt.space.aspect"),
+                            &mut sp.aspect,
+                            ASPECT_BOUNDS,
+                            1,
+                            12,
+                        );
                     }
                     int_row(ui, t("opt.space.series"), &mut sp.series, 14);
                     int_row(ui, t("opt.space.parallel"), &mut sp.parallel, 12);
@@ -326,10 +359,24 @@ fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptSt
                     } else {
                         t("opt.space.tw_mr")
                     };
-                    range_row(ui, tw_label, &mut sp.tw, 1.0, 2, 8);
-                    range_row(ui, t("opt.space.prop"), &mut sp.prop_d_in, 1.0, 1, 10);
+                    range_row(ui, tw_label, &mut sp.tw, tw_bounds(fam), 2, 8);
+                    range_row(
+                        ui,
+                        t("opt.space.prop"),
+                        &mut sp.prop_d_in,
+                        PROP_BOUNDS_IN,
+                        1,
+                        10,
+                    );
                     if fam == Family::FixedWing {
-                        range_row(ui, t("opt.space.pitch"), &mut sp.pitch_ratio, 1.0, 2, 6);
+                        range_row(
+                            ui,
+                            t("opt.space.pitch"),
+                            &mut sp.pitch_ratio,
+                            PITCH_RATIO_BOUNDS,
+                            2,
+                            6,
+                        );
                     }
                 });
             ui.add_space(space::XS);
@@ -559,7 +606,12 @@ fn results_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut Opt
         components::banner(ui, Status::Warn, t("opt.cancelled_note"));
     }
     if r.front.is_empty() {
-        components::banner(ui, Status::Warn, t("opt.none_feasible"));
+        let key = if r.picks.closest.is_some() {
+            "opt.none_feasible"
+        } else {
+            "opt.none_valid"
+        };
+        components::banner(ui, Status::Warn, t(key));
     }
     ui.add_space(space::S);
     ui.label(RichText::new(t("opt.suggestions")).strong());
@@ -653,7 +705,10 @@ fn chart_ui(
     ];
     let band_colors = [tk.success, tk.warning, tk.danger];
     let base = pt(&r.baseline);
-    let sel = selected.and_then(|i| r.outcomes.get(i)).map(pt);
+    let sel = selected
+        .and_then(|i| r.outcomes.get(i))
+        .filter(|o| finite(o))
+        .map(pt);
     let resp = Plot::new("opt_pareto")
         .height(300.0)
         .x_axis_label(t("opt.chart.x"))
@@ -822,7 +877,10 @@ fn detail_ui(ui: &mut Ui, fam: Family, r: &SweepResult, i: usize) -> bool {
                     ui.label(n(nb.d_endurance_min, 1));
                     ui.label(n(nb.d_mass_kg * 1000.0, 0));
                     ui.label(n(nb.d_cost, 0));
-                    match nb.blocked_by {
+                    // A neighbour only earns "feasible" when it really is; otherwise show the
+                    // limit it still breaks (possibly the same one as the chosen design).
+                    let still = r.outcomes[nb.index].violations().first().map(|c| c.limit);
+                    match nb.blocked_by.or(still) {
                         Some(l) => ui.label(t(l.key())),
                         None => ui.label(t("opt.nb.ok")),
                     };
