@@ -864,6 +864,16 @@ fn sci(x: f64, decimals: usize) -> String {
     }
 }
 
+/// Fixed-decimals number that never shows a negative zero ("-0.0").
+fn num(x: f64, decimals: usize) -> String {
+    let s = format!("{x:.decimals$}");
+    if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
+        s[1..].to_string()
+    } else {
+        s
+    }
+}
+
 fn sub_f01(p: &Project, m: &Model) -> String {
     let a = &m.atmo;
     format!(
@@ -996,8 +1006,8 @@ fn sub_f10(p: &Project, m: &Model) -> String {
 /// Formats a percentage the way the active language writes it: "%12.5" (Turkish) or "12.5%" (English).
 fn pct(value: f64, decimals: usize) -> String {
     match crate::i18n::current_lang() {
-        crate::i18n::Lang::Tr => format!("%{value:.decimals$}"),
-        crate::i18n::Lang::En => format!("{value:.decimals$}%"),
+        crate::i18n::Lang::Tr => format!("%{}", num(value, decimals)),
+        crate::i18n::Lang::En => format!("{}%", num(value, decimals)),
     }
 }
 
@@ -1465,13 +1475,13 @@ fn sub_f37(_p: &Project, m: &Model) -> String {
 fn sub_f38(_p: &Project, m: &Model) -> String {
     let s = &m.stab;
     format!(
-        r"x_{{batt\_rec}} = {:.0}{}{}",
-        s.batt_x_nose * 1000.0,
+        r"x_{{batt\_rec}} = {}{}{}",
+        num(s.batt_x_nose * 1000.0, 0),
         unit("mm"),
         note(format!(
-            "({}: {:.0} mm)",
+            "({}: {} mm)",
             crate::i18n::t("formula.eval.shift_from_current"),
-            s.batt_x_shift * 1000.0
+            num(s.batt_x_shift * 1000.0, 0)
         ))
     )
 }
@@ -1638,19 +1648,19 @@ fn sub_f50(_p: &Project, m: &Model) -> String {
     format!(
         r"{} \\ {} \\ {}",
         txt(format!(
-            "Geom: ({:.1}, {:.1}) mm",
-            mr.geom_center_x * 1000.0,
-            mr.geom_center_y * 1000.0
+            "Geom: ({}, {}) mm",
+            num(mr.geom_center_x * 1000.0, 1),
+            num(mr.geom_center_y * 1000.0, 1)
         )),
         txt(format!(
-            "CG: ({:.1}, {:.1}) mm",
-            mr.cg_x * 1000.0,
-            mr.cg_y * 1000.0
+            "CG: ({}, {}) mm",
+            num(mr.cg_x * 1000.0, 1),
+            num(mr.cg_y * 1000.0, 1)
         )),
         txt(format!(
-            "{}: {:.1} mm ({} D_frame, {}: {})",
+            "{}: {} mm ({} D_frame, {}: {})",
             crate::i18n::t("formula.eval.offset"),
-            mr.cg_offset_d * 1000.0,
+            num(mr.cg_offset_d * 1000.0, 1),
             pct(mr.cg_offset_frac * 100.0, 1),
             crate::i18n::t("formula.eval.limit_3pct"),
             if mr.cg_offset_ok {

@@ -205,8 +205,6 @@ fn sample_ui(ui: &mut egui::Ui, p: &Project, m: &Model, choice: ThemeChoice) {
         show_derivation(ui, f.tex, f.formula, &sub, &st);
         ui.add_space(theme::space::M);
     }
-    // A broken markup string falls back to plain text.
-    show_formula(ui, r"\frac{a}{", "a / ?", &st);
 }
 
 #[test]
@@ -218,7 +216,11 @@ fn headless_render_in_both_themes_and_narrow_width() {
             let ctx = ready_ctx(choice);
             for _ in 0..2 {
                 let mut out = run_frame(&ctx, vec2(width, 1400.0), &mut |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| sample_ui(ui, p, m, choice));
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        sample_ui(ui, p, m, choice);
+                        // A broken markup string falls back to plain text.
+                        show_formula(ui, r"\frac{a}{", "a / b", &style(15.0));
+                    });
                 });
                 out.textures_delta.clear();
                 assert!(

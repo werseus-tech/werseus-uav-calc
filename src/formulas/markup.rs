@@ -259,6 +259,12 @@ impl Parser {
                 }
                 '(' | '[' => {
                     self.i += 1;
+                    // Open plain brackets count towards the nesting depth, since they become
+                    // nested boxes once matched.
+                    self.depth += 1;
+                    if self.depth > MAX_DEPTH {
+                        return Err(self.err("nesting too deep"));
+                    }
                     opens.push((out.len(), c));
                     out.push(classify(c));
                 }
@@ -270,7 +276,9 @@ impl Parser {
                         let body: Vec<Node> = out.drain(at + 1..).collect();
                         out.truncate(at);
                         // Brackets opened inside the body no longer exist at this level.
+                        let before = opens.len();
                         opens.retain(|&(pos, _)| pos < at);
+                        self.depth -= before - opens.len() + 1;
                         out.push(Node::Delim {
                             open,
                             close: c,
@@ -286,7 +294,7 @@ impl Parser {
                 }
             }
         }
-        self.depth -= 1;
+        self.depth -= 1 + opens.len();
         Ok(out)
     }
 
@@ -989,6 +997,12 @@ mod tests {
         }
         let deep = "{".repeat(500) + &"}".repeat(500);
         assert!(parse(&deep).is_err());
+        let deep = "(".repeat(5000) + "x" + &")".repeat(5000);
+        assert!(parse(&deep).is_err());
+        let deep = "(".repeat(5000);
+        assert!(parse(&deep).is_err());
+        let ok = "(".repeat(20) + "x" + &")".repeat(20);
+        assert!(parse(&ok).is_ok());
         for s in ["", "   ", "x", "∑", "√", "(((", ")))"] {
             assert!(parse(s).is_ok(), "{s}");
         }

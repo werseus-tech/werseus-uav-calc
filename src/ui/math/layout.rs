@@ -9,7 +9,7 @@
 use super::MathStyle;
 use crate::formulas::markup::{AtomKind, Node, Row, RowKind};
 use egui::epaint::text::{FontsView, LayoutJob, TextFormat};
-use egui::{Color32, FontId, Galley, Painter, Pos2, Shape, Stroke, Vec2, vec2};
+use egui::{Color32, FontFamily, FontId, Galley, Painter, Pos2, Shape, Stroke, Vec2, vec2};
 use std::sync::Arc;
 
 /// Script size relative to its base.
@@ -196,11 +196,32 @@ pub(super) fn displayable(fonts: &mut FontsView<'_>, s: &str) -> String {
     out
 }
 
+/// A single lowercase Greek letter, which is set in italics like a variable.
+fn is_greek_variable(s: &str) -> bool {
+    let mut it = s.chars();
+    matches!((it.next(), it.next()), (Some(c), None) if ('\u{03B1}'..='\u{03C9}').contains(&c))
+}
+
+/// A one-letter variable (Latin or Greek) that is set in italics.
+fn is_italic_variable(s: &str) -> bool {
+    (s.chars().count() == 1 && s.chars().all(|c| c.is_ascii_alphabetic())) || is_greek_variable(s)
+}
+
 impl Lay<'_, '_> {
     fn text(&mut self, s: &str, size: f32, italics: bool) -> BoxL {
+        // The default proportional font draws pi like the Cyrillic "p"; the monospace font has the
+        // textbook shapes for Greek letters.
+        let greek_family = is_greek_variable(s)
+            && self
+                .fonts
+                .has_glyphs(&FontId::new(14.0, FontFamily::Monospace), s);
         let s = &displayable(self.fonts, s);
         let format = TextFormat {
-            font_id: FontId::proportional(size),
+            font_id: if greek_family {
+                FontId::new(size, FontFamily::Monospace)
+            } else {
+                FontId::proportional(size)
+            },
             color: self.color,
             italics,
             ..Default::default()
@@ -240,10 +261,7 @@ impl Lay<'_, '_> {
 
     fn atom(&mut self, kind: AtomKind, s: &str, st: St) -> BoxL {
         match kind {
-            AtomKind::Ident => {
-                let italic = s.chars().count() == 1 && s.chars().all(|c| c.is_ascii_alphabetic());
-                self.text(s, st.size, italic)
-            }
+            AtomKind::Ident => self.text(s, st.size, is_italic_variable(s)),
             AtomKind::Large => {
                 let big = st.size * if st.script { 1.0 } else { 1.35 };
                 let mut b = self.text(s, big, false);
@@ -416,8 +434,7 @@ impl Lay<'_, '_> {
         let b = self.node(base, st);
         let s = st.size;
         let ss = st.script();
-        let italic_base = matches!(base, Node::Atom(AtomKind::Ident, t)
-            if t.chars().count() == 1 && t.chars().all(|c| c.is_ascii_alphabetic()));
+        let italic_base = matches!(base, Node::Atom(AtomKind::Ident, t) if is_italic_variable(t));
         let sup_box = sup.map(|n| self.hlist(n, ss));
         let sub_box = sub.map(|n| self.hlist(n, ss));
         let mut up = sup_box
