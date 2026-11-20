@@ -11,6 +11,7 @@ pub mod downwash;
 pub mod export;
 pub mod flightlog;
 pub mod footprint;
+pub mod formulas;
 pub mod geom3d;
 pub mod i18n;
 pub mod library;

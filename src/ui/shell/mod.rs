@@ -661,7 +661,10 @@ impl App {
             label: l,
             draw: &mut draw,
         });
-        let mut draw_formulas = |ui: &mut Ui| super::steps::formulas(ui, screen, proj, model);
+        let level =
+            crate::formulas::detail_level_from_settings(self.teacher_state.teacher_settings.level);
+        let mut draw_formulas =
+            |ui: &mut Ui| super::steps::formulas(ui, screen, proj, model, level);
         let formulas: Option<&mut dyn FnMut(&mut Ui)> = if super::steps::has_formulas(screen) {
             Some(&mut draw_formulas)
         } else {

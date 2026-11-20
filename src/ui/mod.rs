@@ -1409,6 +1409,43 @@ mod tests {
                 }
             }
         }
+
+        // Merkezi formül kayıt defterindeki Rust değişmez dizgilerinin gliflerini doğrula
+        for entry in crate::formulas::all() {
+            for (field, text) in [
+                ("formula", entry.formula),
+                ("result_unit", entry.result_unit),
+            ] {
+                for ch in text.chars() {
+                    if ch.is_whitespace() || ch.is_control() {
+                        continue;
+                    }
+                    let s_ch = ch.to_string();
+                    let ok = ctx.fonts_mut(|f| f.has_glyphs(&font_id, &s_ch));
+                    assert!(
+                        ok,
+                        "Formül '{}' ({}) geçersiz/desteklenmeyen glif içeriyor: '{}' (U+{:04X})",
+                        entry.id, field, ch, ch as u32
+                    );
+                }
+            }
+            for sym in entry.symbols {
+                for text in [sym.symbol, sym.unit] {
+                    for ch in text.chars() {
+                        if ch.is_whitespace() || ch.is_control() {
+                            continue;
+                        }
+                        let s_ch = ch.to_string();
+                        let ok = ctx.fonts_mut(|f| f.has_glyphs(&font_id, &s_ch));
+                        assert!(
+                            ok,
+                            "Formül '{}' sembolü '{}' geçersiz/desteklenmeyen glif içeriyor: '{}' (U+{:04X})",
+                            entry.id, sym.symbol, ch, ch as u32
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn run_all_tabs(p: &mut crate::project::Project) {
