@@ -55,6 +55,8 @@ pub enum Screen {
     ThermalPower,
     /// Uzman modundaki mevzuat sınıf denetimi (merkezde yuvada çizilir).
     Regulation,
+    /// Competition rules, comparison and aero/CAD interoperability (rendered in the centre slot).
+    Competition,
     /// Bileşen kütüphanesi sekmesi (uzman modu; merkezde yerleşim yuvasında çizilir).
     Library,
     /// Uzman modundaki kontrol ayarı sekmesi (merkezde yerleşim yuvasında çizilir).
@@ -99,6 +101,7 @@ pub enum CenterSlot {
     Acoustics,
     ThermalPower,
     Regulation,
+    Competition,
     Library,
     ControlTuning,
     Bom,
@@ -173,6 +176,7 @@ pub fn screen_for_tab(tab: Tab, dt: DroneType) -> Screen {
         Tab::Acoustics => Screen::Acoustics,
         Tab::ThermalPower => Screen::ThermalPower,
         Tab::Regulation => Screen::Regulation,
+        Tab::Competition => Screen::Competition,
         Tab::Library => Screen::Library,
         Tab::ControlTuning => Screen::ControlTuning,
         Tab::Bom => Screen::Bom,
@@ -210,6 +214,7 @@ pub fn center_slot(screen: Screen) -> Option<CenterSlot> {
         Screen::Acoustics => Some(CenterSlot::Acoustics),
         Screen::ThermalPower => Some(CenterSlot::ThermalPower),
         Screen::Regulation => Some(CenterSlot::Regulation),
+        Screen::Competition => Some(CenterSlot::Competition),
         Screen::Library => Some(CenterSlot::Library),
         Screen::ControlTuning => Some(CenterSlot::ControlTuning),
         Screen::Bom => Some(CenterSlot::Bom),
@@ -256,6 +261,7 @@ pub fn has_inputs(screen: Screen) -> bool {
             | Screen::ControlTuning
             | Screen::Library
             | Screen::Regulation
+            | Screen::Competition
             | Screen::Acoustics
             | Screen::PropCurves
             | Screen::StructFea
@@ -301,6 +307,7 @@ pub fn warning_areas(screen: Screen) -> &'static [&'static str] {
         | Screen::ControlTuning
         | Screen::Library
         | Screen::Regulation
+        | Screen::Competition
         | Screen::ThermalPower
         | Screen::Acoustics
         | Screen::ComputeBudget
@@ -425,6 +432,7 @@ pub fn formulas(
         | Screen::ControlTuning
         | Screen::Library
         | Screen::Regulation
+        | Screen::Competition
         | Screen::Acoustics
         | Screen::PropCurves => {}
         Screen::StructFea => {}
@@ -478,6 +486,7 @@ pub fn intro(ui: &mut Ui, screen: Screen) {
         | Screen::ControlTuning
         | Screen::Library
         | Screen::Regulation
+        | Screen::Competition
         | Screen::ThermalPower
         | Screen::Acoustics
         | Screen::ComputeBudget
@@ -570,6 +579,7 @@ pub fn inputs(ui: &mut Ui, screen: Screen, p: &mut Project, m: &Model, lib: &Lib
         | Screen::ControlTuning
         | Screen::Library
         | Screen::Regulation
+        | Screen::Competition
         | Screen::ThermalPower
         | Screen::Acoustics
         | Screen::ComputeBudget
@@ -677,6 +687,7 @@ pub fn results(
         | Screen::ControlTuning
         | Screen::Library
         | Screen::Regulation
+        | Screen::Competition
         | Screen::ThermalPower
         | Screen::Acoustics
         | Screen::ComputeBudget

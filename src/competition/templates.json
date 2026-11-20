@@ -1,0 +1,404 @@
+[
+  {
+    "id": "teknofest_fixed_wing",
+    "name_tr": "TEKNOFEST Uluslararası İHA — Sabit Kanat",
+    "name_en": "TEKNOFEST International UAV — Fixed Wing",
+    "season": "2025/2026",
+    "category_tr": "Sabit Kanat Kategorisi",
+    "category_en": "Fixed Wing Category",
+    "rules": [
+      {
+        "id": "tf_fw_type",
+        "desc_tr": "Sabit kanatlı platform yapılandırması",
+        "desc_en": "Fixed-wing platform configuration",
+        "metric": "IsFixedWing",
+        "comparison": "Eq",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_mtow",
+        "desc_tr": "Azami kalkış kütlesi",
+        "desc_en": "Maximum takeoff weight",
+        "metric": "MtowKg",
+        "comparison": "Max",
+        "limit": 4.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_span",
+        "desc_tr": "Kanat açıklığı sınırı",
+        "desc_en": "Wingspan limit",
+        "metric": "WingspanM",
+        "comparison": "Max",
+        "limit": 2.5,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_payload",
+        "desc_tr": "Asgari faydalı yük kütlesi",
+        "desc_en": "Minimum payload mass",
+        "metric": "PayloadKg",
+        "comparison": "Min",
+        "limit": 0.3,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_stall",
+        "desc_tr": "Tutunma kaybı (stall) hızı",
+        "desc_en": "Stall speed limit",
+        "metric": "StallSpeedMs",
+        "comparison": "Max",
+        "limit": 13.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_endurance",
+        "desc_tr": "Asgari görev uçuş süresi",
+        "desc_en": "Minimum mission endurance",
+        "metric": "EnduranceMin",
+        "comparison": "Min",
+        "limit": 12.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_fw_sm",
+        "desc_tr": "Boyuna statik marj",
+        "desc_en": "Longitudinal static margin",
+        "metric": "StaticMargin",
+        "comparison": "Min",
+        "limit": 0.05,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "id": "teknofest_rotary_wing",
+    "name_tr": "TEKNOFEST Uluslararası İHA — Döner Kanat",
+    "name_en": "TEKNOFEST International UAV — Rotary Wing",
+    "season": "2025/2026",
+    "category_tr": "Döner Kanat Kategorisi",
+    "category_en": "Rotary Wing Category",
+    "rules": [
+      {
+        "id": "tf_rw_type",
+        "desc_tr": "Döner kanatlı (multirotor) platform yapılandırması",
+        "desc_en": "Rotary-wing (multirotor) platform configuration",
+        "metric": "IsRotaryWing",
+        "comparison": "Eq",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "tf_rw_mtow",
+        "desc_tr": "Azami kalkış kütlesi",
+        "desc_en": "Maximum takeoff weight",
+        "metric": "MtowKg",
+        "comparison": "Max",
+        "limit": 4.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "tf_rw_motors",
+        "desc_tr": "En az motor sayısı",
+        "desc_en": "Minimum motor count",
+        "metric": "MotorCount",
+        "comparison": "Min",
+        "limit": 4.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_rw_dim",
+        "desc_tr": "En büyük karakteristik boyut",
+        "desc_en": "Maximum characteristic dimension",
+        "metric": "MaxDimensionM",
+        "comparison": "Max",
+        "limit": 1.5,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "tf_rw_tw",
+        "desc_tr": "Statik itki / ağırlık oranı",
+        "desc_en": "Static thrust-to-weight ratio",
+        "metric": "StaticThrustToWeight",
+        "comparison": "Min",
+        "limit": 1.8,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "tf_rw_endurance",
+        "desc_tr": "Asgari uçuş süresi",
+        "desc_en": "Minimum flight endurance",
+        "metric": "EnduranceMin",
+        "comparison": "Min",
+        "limit": 10.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "id": "sae_aero_regular",
+    "name_tr": "SAE Aero Design — Regular Sınıfı",
+    "name_en": "SAE Aero Design — Regular Class",
+    "season": "2025/2026",
+    "category_tr": "Regular Class",
+    "category_en": "Regular Class",
+    "rules": [
+      {
+        "id": "sae_reg_type",
+        "desc_tr": "Sabit kanatlı platform yapılandırması",
+        "desc_en": "Fixed-wing platform configuration",
+        "metric": "IsFixedWing",
+        "comparison": "Eq",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_mtow",
+        "desc_tr": "Azami kalkış kütlesi",
+        "desc_en": "Maximum takeoff weight",
+        "metric": "MtowKg",
+        "comparison": "Max",
+        "limit": 24.95,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_cells",
+        "desc_tr": "Batarya seri hücre sayısı",
+        "desc_en": "Battery series cell count",
+        "metric": "BatteryCellsSeries",
+        "comparison": "Max",
+        "limit": 6.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_power",
+        "desc_tr": "Kurulu elektrik güç sınırı",
+        "desc_en": "Installed electric power limit",
+        "metric": "MaxElectricPowerW",
+        "comparison": "Max",
+        "limit": 1000.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_span",
+        "desc_tr": "Kanat açıklığı hedefi",
+        "desc_en": "Wingspan limit",
+        "metric": "WingspanM",
+        "comparison": "Max",
+        "limit": 3.05,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_payload",
+        "desc_tr": "Asgari faydalı yük hedefi",
+        "desc_en": "Minimum payload target",
+        "metric": "PayloadKg",
+        "comparison": "Min",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "sae_reg_sm",
+        "desc_tr": "Boyuna statik marj",
+        "desc_en": "Longitudinal static margin",
+        "metric": "StaticMargin",
+        "comparison": "Min",
+        "limit": 0.05,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "id": "sae_aero_micro",
+    "name_tr": "SAE Aero Design — Micro Sınıfı",
+    "name_en": "SAE Aero Design — Micro Class",
+    "season": "2025/2026",
+    "category_tr": "Micro Class",
+    "category_en": "Micro Class",
+    "rules": [
+      {
+        "id": "sae_mic_type",
+        "desc_tr": "Sabit kanatlı platform yapılandırması",
+        "desc_en": "Fixed-wing platform configuration",
+        "metric": "IsFixedWing",
+        "comparison": "Eq",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_mic_mtow",
+        "desc_tr": "Azami kalkış kütlesi",
+        "desc_en": "Maximum takeoff weight",
+        "metric": "MtowKg",
+        "comparison": "Max",
+        "limit": 2.27,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_mic_dim",
+        "desc_tr": "En büyük boyut sınırı",
+        "desc_en": "Maximum dimension limit",
+        "metric": "MaxDimensionM",
+        "comparison": "Max",
+        "limit": 1.22,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_mic_cells",
+        "desc_tr": "Batarya seri hücre sayısı",
+        "desc_en": "Battery series cell count",
+        "metric": "BatteryCellsSeries",
+        "comparison": "Max",
+        "limit": 4.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_mic_payload",
+        "desc_tr": "Asgari faydalı yük hedefi",
+        "desc_en": "Minimum payload target",
+        "metric": "PayloadKg",
+        "comparison": "Min",
+        "limit": 0.25,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "sae_mic_endurance",
+        "desc_tr": "Asgari uçuş süresi",
+        "desc_en": "Minimum flight endurance",
+        "metric": "EnduranceMin",
+        "comparison": "Min",
+        "limit": 5.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "id": "sae_aero_advanced",
+    "name_tr": "SAE Aero Design — Advanced Sınıfı",
+    "name_en": "SAE Aero Design — Advanced Class",
+    "season": "2025/2026",
+    "category_tr": "Advanced Class",
+    "category_en": "Advanced Class",
+    "rules": [
+      {
+        "id": "sae_adv_type",
+        "desc_tr": "Sabit kanatlı / VTOL platform yapılandırması",
+        "desc_en": "Fixed-wing / VTOL platform configuration",
+        "metric": "IsFixedWing",
+        "comparison": "Eq",
+        "limit": 1.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_adv_mtow",
+        "desc_tr": "Azami kalkış kütlesi",
+        "desc_en": "Maximum takeoff weight",
+        "metric": "MtowKg",
+        "comparison": "Max",
+        "limit": 24.95,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_adv_voltage",
+        "desc_tr": "Batarya nominal gerilim sınırı",
+        "desc_en": "Nominal battery voltage limit",
+        "metric": "BatteryVoltageV",
+        "comparison": "Max",
+        "limit": 52.0,
+        "limit_max": null,
+        "severity": "Must",
+        "enabled": true
+      },
+      {
+        "id": "sae_adv_payload",
+        "desc_tr": "Asgari faydalı yük hedefi",
+        "desc_en": "Minimum payload target",
+        "metric": "PayloadKg",
+        "comparison": "Min",
+        "limit": 2.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "sae_adv_range",
+        "desc_tr": "Asgari görev menzili",
+        "desc_en": "Minimum mission range",
+        "metric": "RangeKm",
+        "comparison": "Min",
+        "limit": 2.0,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      },
+      {
+        "id": "sae_adv_sm",
+        "desc_tr": "Boyuna statik marj",
+        "desc_en": "Longitudinal static margin",
+        "metric": "StaticMargin",
+        "comparison": "Min",
+        "limit": 0.05,
+        "limit_max": null,
+        "severity": "Should",
+        "enabled": true
+      }
+    ]
+  }
+]

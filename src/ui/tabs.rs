@@ -109,6 +109,7 @@ pub enum Tab {
     Acoustics,
     ThermalPower,
     Regulation,
+    Competition,
     Library,
     ControlTuning,
     Bom,
@@ -153,7 +154,7 @@ pub struct TabMeta {
 /// - **Advanced** (`UiLevel::Advanced`): Adds engineering analysis and detailed sizing tabs —
 ///   `Library`, `WindTunnel`, `FlowTunnel`, `Downwash`, `PropCurves`, `MissionEnergy`,
 ///   `ThermalPower`, `Stability`, `ControlTuning`, `Structure`, `StructFea`, `Acoustics`,
-///   `Schematic`, and `Bom`.
+///   `Schematic`, `Bom`, and `Competition`.
 /// - **Expert** (`UiLevel::Expert`): Adds specialist integration, compliance, and test tabs —
 ///   `Regulation`, `Topology`, `Wiring`, `RfEmi`, `SensorFov`, `ComputeBudget`, `Signature`,
 ///   `Reliability`, `ThrustStand`, `FlightLog`, and `Swarm`.
@@ -355,6 +356,12 @@ pub const TAB_META: &[TabMeta] = &[
         min_level: UiLevel::Advanced,
         scope: VehicleScope::All,
     },
+    TabMeta {
+        tab: Tab::Competition,
+        phase: Phase::Output,
+        min_level: UiLevel::Advanced,
+        scope: VehicleScope::All,
+    },
     // 9. Optimization (optional last step), verification & testing
     TabMeta {
         tab: Tab::Optimizer,
@@ -412,6 +419,7 @@ impl Tab {
             Tab::Acoustics => t("acoustics.tab"),
             Tab::ThermalPower => t("thermalpower.tab"),
             Tab::Regulation => t("regulation.tab"),
+            Tab::Competition => t("competition.tab"),
             Tab::Library => t("tab_library"),
             Tab::ControlTuning => t("controltuning.tab"),
             Tab::Bom => t("bom.tab"),
