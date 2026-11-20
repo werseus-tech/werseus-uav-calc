@@ -291,31 +291,18 @@ pub fn is_safe_dedicated_program_dir(dir: &Path) -> bool {
         return false;
     }
 
-    // Tehlikeli sistem klasörleri kontrolü
-    let dangerous_names = [
-        "windows",
-        "system32",
-        "program files",
-        "program files (x86)",
-        "users",
-        "desktop",
-        "documents",
-        "downloads",
-        "start-up",
-    ];
-
-    let path_str = canonical.to_string_lossy().to_lowercase();
-    for d in dangerous_names {
-        if path_str.ends_with(&format!("\\{}", d)) || path_str == d {
-            return false;
-        }
+    // Tehlikeli sistem klasörleri kontrolü (Windows `\` ve Linux/macOS `/` yolları)
+    if is_dangerous_dir_name(&canonical.to_string_lossy()) {
+        return false;
     }
 
-    // Kullanıcı profilinin kendisi mi?
-    if let Some(userprofile) = std::env::var_os("USERPROFILE") {
-        if let Ok(up_canon) = PathBuf::from(userprofile).canonicalize() {
-            if canonical == up_canon {
-                return false;
+    // Kullanıcının ev dizininin kendisi mi? (Windows USERPROFILE, Linux/macOS HOME)
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(home) = std::env::var_os(var) {
+            if let Ok(home_canon) = PathBuf::from(home).canonicalize() {
+                if canonical == home_canon {
+                    return false;
+                }
             }
         }
     }
@@ -339,6 +326,63 @@ pub fn is_safe_dedicated_program_dir(dir: &Path) -> bool {
         || folder_name.starts_with("dist");
 
     has_exe && is_dedicated_name
+}
+
+/// Yol, asla program klasörü sayılmaması gereken bir sistem ya da kullanıcı klasörüyle mi bitiyor?
+/// Hem `\` hem `/` ayırıcıyı tanır (Windows, Linux, macOS).
+pub fn is_dangerous_dir_name(path: &str) -> bool {
+    const DANGEROUS: [&str; 22] = [
+        // Windows
+        "windows",
+        "system32",
+        "program files",
+        "program files (x86)",
+        "users",
+        "desktop",
+        "documents",
+        "downloads",
+        "start-up",
+        // Linux / macOS
+        "home",
+        "root",
+        "usr",
+        "usr/bin",
+        "usr/local",
+        "usr/local/bin",
+        "bin",
+        "sbin",
+        "etc",
+        "opt",
+        "var",
+        "tmp",
+        "applications",
+    ];
+    let p = path.to_lowercase().replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    DANGEROUS
+        .iter()
+        .any(|d| p == *d || p.ends_with(&format!("/{d}")))
+}
+
+/// Linux/macOS: çalışan ikili dosyayı doğrudan siler (Unix'te çalışan dosya silinebilir), sonra
+/// `dir` verilmişse ve boşsa klasörü kaldırır (asla özyinelemeli silmez).
+#[cfg_attr(windows, allow(dead_code))]
+fn remove_program_binary(exe_path: &Path, dir: Option<&Path>, res: &mut UninstallResult) {
+    match fs::remove_file(exe_path) {
+        Ok(()) => {
+            res.deleted_paths.push(exe_path.to_path_buf());
+            res.program_removed = true;
+            if let Some(dir) = dir {
+                // Klasörde kullanıcı dosyası varsa bu güvenle başarısız olur.
+                if fs::remove_dir(dir).is_ok() {
+                    res.deleted_paths.push(dir.to_path_buf());
+                }
+            }
+        }
+        Err(e) => res
+            .failed_paths
+            .push((exe_path.to_path_buf(), e.to_string())),
+    }
 }
 
 /// Dağıtılan standart dosyaları program klasöründen temizler.
@@ -433,6 +477,8 @@ pub struct UninstallResult {
     pub deleted_paths: Vec<PathBuf>,
     pub failed_paths: Vec<(PathBuf, String)>,
     pub detached_spawned: bool,
+    /// Linux/macOS: the program binary itself was removed (the app should now exit).
+    pub program_removed: bool,
 }
 
 /// Seçili kategorileri siler.
@@ -476,6 +522,9 @@ pub fn execute_uninstall(
     if delete_program {
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(parent) = exe_path.parent() {
+                // Klasör güvenliği ikili silinmeden önce belirlenir (denetim ikiliyi arar).
+                #[cfg(not(windows))]
+                let parent_safe = is_safe_dedicated_program_dir(parent);
                 // Yalnızca ayrılmış program klasöründe dağıtım dosyalarına dokun.
                 let (deleted, failed) = clean_program_distributed_files_checked(parent);
                 res.deleted_paths.extend(deleted);
@@ -498,6 +547,8 @@ pub fn execute_uninstall(
                         res.detached_spawned = true;
                     }
                 }
+                #[cfg(not(windows))]
+                remove_program_binary(&exe_path, parent_safe.then_some(parent), &mut res);
             }
         }
     }
@@ -601,6 +652,66 @@ mod tests {
             r"C:\Program Files"
         )));
         assert!(!is_safe_dedicated_program_dir(Path::new(r"C:\Users")));
+    }
+
+    #[test]
+    fn dangerous_dir_names_cover_windows_and_unix_paths() {
+        for p in [
+            r"C:\Windows",
+            r"c:\program files\",
+            r"C:\Users",
+            r"D:\Users\ayse\Desktop",
+            "/home",
+            "/home/ayse/Downloads",
+            "/usr/local/bin",
+            "/usr/bin/",
+            "/opt",
+            "/root",
+            "/Applications",
+            "/Users",
+        ] {
+            assert!(is_dangerous_dir_name(p), "{p}");
+        }
+        for p in [
+            r"C:\Tools\WerSeuS-UAV-Calc",
+            "/home/ayse/apps/werseus-uav-calc",
+            "/opt/werseus-uav-calc",
+            "/home/ayse/dist",
+        ] {
+            assert!(!is_dangerous_dir_name(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn program_binary_removal_deletes_exe_and_only_an_empty_folder() {
+        // Empty dedicated folder: binary and folder go.
+        let d = temp_dir_named("werseus_selfdel_empty");
+        let exe = d.join(TEST_EXE_NAME);
+        fs::write(&exe, "x").unwrap();
+        let mut res = UninstallResult::default();
+        remove_program_binary(&exe, Some(&d), &mut res);
+        assert!(!exe.exists() && !d.exists());
+        assert!(res.program_removed);
+        assert!(res.failed_paths.is_empty());
+        assert_eq!(res.deleted_paths.len(), 2);
+
+        // A user file in the folder: binary goes, folder and file stay.
+        let d = temp_dir_named("werseus_selfdel_user");
+        let exe = d.join(TEST_EXE_NAME);
+        fs::write(&exe, "x").unwrap();
+        fs::write(d.join("notes.txt"), "mine").unwrap();
+        let mut res = UninstallResult::default();
+        remove_program_binary(&exe, Some(&d), &mut res);
+        assert!(!exe.exists());
+        assert!(d.join("notes.txt").exists());
+        assert_eq!(res.deleted_paths, vec![exe.clone()]);
+        let _ = fs::remove_dir_all(&d);
+
+        // Missing binary is reported as a failure, not as success.
+        let mut res = UninstallResult::default();
+        remove_program_binary(&exe, None, &mut res);
+        assert_eq!(res.failed_paths.len(), 1);
+        assert!(!res.program_removed);
     }
 
     #[test]

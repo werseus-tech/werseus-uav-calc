@@ -990,7 +990,9 @@ impl App {
                                 &[&res.deleted_paths.len().to_string()],
                             );
                             // Hata varsa pencere açık kalır ki kullanıcı başarısız yolları görebilsin.
-                            if res.detached_spawned && res.failed_paths.is_empty() {
+                            if (res.detached_spawned || res.program_removed)
+                                && res.failed_paths.is_empty()
+                            {
                                 std::thread::spawn(|| {
                                     std::thread::sleep(std::time::Duration::from_millis(800));
                                     std::process::exit(0);
