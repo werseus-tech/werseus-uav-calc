@@ -3,6 +3,7 @@
 pub mod aero;
 pub mod aero_simple;
 pub mod ai;
+pub mod baseline;
 pub mod bom;
 pub mod cad_fast;
 pub mod calibration;
@@ -151,6 +152,10 @@ pub struct App {
     pub history: history::History,
     /// Son karedeki tasarım anahtarı (görünüm alanları hariç; düzenleme tespiti için).
     prev_design_key: String,
+    /// "Mevcut tasarımı sabitle" referansı (projeye yazılmaz).
+    pub baseline: Option<baseline::Baseline>,
+    /// Varyant menüsündeki ad kutusu.
+    pub variant_name: String,
 }
 
 impl App {
@@ -256,6 +261,8 @@ impl App {
             library_ui: library::LibraryUi::default(),
             history: Default::default(),
             prev_design_key: String::new(),
+            baseline: None,
+            variant_name: String::new(),
         };
 
         startup_prefs.apply(&mut app, &cc.egui_ctx);
@@ -338,6 +345,8 @@ impl App {
             library_ui: library::LibraryUi::default(),
             history: Default::default(),
             prev_design_key: String::new(),
+            baseline: None,
+            variant_name: String::new(),
         }
     }
 
@@ -1720,6 +1729,43 @@ mod tests {
                 _ => false,
             });
             assert!(found, "{dt:?}: strip text {want:?} not drawn");
+        }
+    }
+
+    /// Pinning the design shows a coloured difference badge next to the strip values after an
+    /// edit; unpinning hides it. Pinning is not an undo step.
+    #[test]
+    fn pinned_baseline_shows_delta_badges_in_the_strip() {
+        use crate::project::DroneType;
+        let drawn = |out: &egui::FullOutput, want: &str| {
+            out.shapes.iter().any(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => t.galley.text() == want,
+                _ => false,
+            })
+        };
+        for dt in [DroneType::FixedWingConventional, DroneType::Multirotor] {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            let mut frame = 0;
+            for _ in 0..2 {
+                app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            let m = crate::calc::evaluate(&app.project, &app.lib);
+            app.pin_current(&m);
+            app.project.m_payload += 0.3;
+            let mut out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            for _ in 0..2 {
+                out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            assert!(drawn(&out, "(+300 g)"), "{dt:?}: MTOW badge missing");
+            assert_eq!(
+                app.history.undo_len(),
+                1,
+                "only the payload edit is recorded"
+            );
+            app.baseline = None;
+            let out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            assert!(!drawn(&out, "(+300 g)"));
         }
     }
 

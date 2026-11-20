@@ -18,6 +18,7 @@ pub mod nav;
 #[cfg(test)]
 mod overflow_tests;
 
+use super::baseline;
 use super::components::{self, StepVisual, step_item, step_item_with_tip};
 use super::tabs::Phase;
 use super::theme::{self, ThemeChoice, font, radius, space};
@@ -166,6 +167,43 @@ pub(crate) const EXAMPLE_PROJECTS: [(&str, &str); 6] = [
 /// Etkin sekmenin karşılık geldiği çekirdek adım (varsa).
 pub fn active_step(p: &Project, tab: Tab) -> Option<StepId> {
     super::simple_steps::step_for_tab(tab, p.drone_type)
+}
+
+/// Fark rozetinin rengi: iyileşme yeşil, kötüleşme kırmızı.
+fn trend_color(tk: &theme::Tokens, trend: baseline::Trend) -> egui::Color32 {
+    match trend {
+        baseline::Trend::Better => tk.success,
+        baseline::Trend::Worse => tk.danger,
+        baseline::Trend::Same => tk.text_weak,
+    }
+}
+
+/// Şeritteki bir değerin yanına referansa göre fark rozeti (değişim yoksa çizilmez).
+fn delta_badge(
+    ui: &mut Ui,
+    tk: &theme::Tokens,
+    metric: baseline::Metric,
+    base: &baseline::KeyMetrics,
+    cur: &baseline::KeyMetrics,
+) {
+    let Some(d) = baseline::delta(metric, base, cur) else {
+        return;
+    };
+    if d.trend == baseline::Trend::Same {
+        return;
+    }
+    ui.label(
+        RichText::new(format!(
+            "({})",
+            baseline::fmt_delta(metric, &d, t("ui.unit.min"))
+        ))
+        .size(font::CAPTION)
+        .color(trend_color(tk, d.trend)),
+    )
+    .on_hover_text(match d.trend {
+        baseline::Trend::Better => t("ui.strip.delta_better_tip"),
+        _ => t("ui.strip.delta_worse_tip"),
+    });
 }
 
 impl App {
@@ -1198,7 +1236,20 @@ impl App {
             )
             .show(ui, |ui| {
                 let wide = ui.available_width() >= 960.0;
+                // Sabitlenmiş referansa göre farklar (yalnız referans varken BOM maliyeti hesaplanır).
+                let cur = self.baseline.as_ref().map(|_| {
+                    let cost = baseline::bom_cost(&self.project, model, &self.bom_state.overrides);
+                    baseline::KeyMetrics::from_model(&self.project, model, cost)
+                });
+                let base = self.baseline.as_ref().map(|b| b.metrics);
+                let badge = |ui: &mut Ui, metric: baseline::Metric| {
+                    if let (Some(b), Some(c)) = (base.as_ref(), cur.as_ref()) {
+                        delta_badge(ui, tk, metric, b, c);
+                    }
+                };
                 ui.horizontal_wrapped(|ui| {
+                    self.pin_controls(ui, model, tk);
+                    ui.separator();
                     let (errs, warns, _) = analysis::warning_counts(model);
                     let mtow = if self.project.drone_type == DroneType::Multirotor {
                         model.mr.m_mtow
@@ -1210,6 +1261,7 @@ impl App {
                             .size(font::CAPTION)
                             .strong(),
                     );
+                    badge(ui, baseline::Metric::Mtow);
                     ui.separator();
 
                     let endurance_min = if self.project.drone_type == DroneType::Multirotor {
@@ -1225,6 +1277,7 @@ impl App {
                         .size(font::CAPTION),
                     )
                     .on_hover_text(endurance_tip(&self.project, model));
+                    badge(ui, baseline::Metric::Endurance);
                     ui.separator();
 
                     if self.project.drone_type == DroneType::Multirotor {
@@ -1235,6 +1288,7 @@ impl App {
                             ))
                             .size(font::CAPTION),
                         );
+                        badge(ui, baseline::Metric::HoverThrottle);
                         ui.separator();
                         ui.label(
                             RichText::new(tf("ui.strip.tw_fmt", &[fmt_num(model.mr.tw_ratio, 2)]))
@@ -1248,6 +1302,7 @@ impl App {
                             ))
                             .size(font::CAPTION),
                         );
+                        badge(ui, baseline::Metric::VStall);
                         ui.separator();
                         ui.label(
                             RichText::new(tf("ui.strip.sm_fmt", &[fmt_percent(model.stab.sm, 1)]))
@@ -1260,6 +1315,23 @@ impl App {
                                     tk.text_weak
                                 }),
                         );
+                        badge(ui, baseline::Metric::StaticMargin);
+                    }
+                    if let (Some(b), Some(c)) = (base.as_ref(), cur.as_ref()) {
+                        if let Some(d) = baseline::delta(baseline::Metric::Cost, b, c) {
+                            if d.trend != baseline::Trend::Same {
+                                ui.separator();
+                                ui.label(
+                                    RichText::new(tf(
+                                        "ui.strip.cost_delta_fmt",
+                                        &[baseline::fmt_delta(baseline::Metric::Cost, &d, "")],
+                                    ))
+                                    .size(font::CAPTION)
+                                    .color(trend_color(tk, d.trend)),
+                                )
+                                .on_hover_text(t("ui.strip.cost_delta_tip"));
+                            }
+                        }
                     }
                     ui.separator();
 
@@ -1300,6 +1372,139 @@ impl App {
                     }
                 });
             });
+    }
+
+    /// Şeridin başı: "Mevcut tasarımı sabitle" / referansı kaldır ve (Gelişmiş+) varyant menüsü.
+    fn pin_controls(&mut self, ui: &mut Ui, model: &Model, tk: &theme::Tokens) {
+        if let Some(b) = &self.baseline {
+            ui.label(
+                RichText::new(tf("ui.strip.pinned_fmt", &[b.label.as_str()]))
+                    .size(font::CAPTION)
+                    .color(tk.accent),
+            )
+            .on_hover_text(t("ui.strip.pinned_tip"));
+            if ui
+                .small_button(t("ui.strip.unpin"))
+                .on_hover_text(t("ui.strip.unpin_tip"))
+                .clicked()
+            {
+                self.baseline = None;
+            }
+        } else if ui
+            .small_button(t("ui.strip.pin"))
+            .on_hover_text(t("ui.strip.pin_tip"))
+            .clicked()
+        {
+            self.pin_current(model);
+        }
+        if self.project.ui_level != UiLevel::Simple {
+            self.variants_menu(ui);
+        }
+    }
+
+    /// Mevcut tasarımı referans olarak sabitler.
+    pub(crate) fn pin_current(&mut self, model: &Model) {
+        let cost = baseline::bom_cost(&self.project, model, &self.bom_state.overrides);
+        self.baseline = Some(baseline::Baseline {
+            label: t("ui.strip.pinned_current").to_string(),
+            metrics: baseline::KeyMetrics::from_model(&self.project, model, cost),
+        });
+        self.status = t("status_baseline_pinned").to_string();
+    }
+
+    /// Varyant menüsü: mevcut tasarımı adla sakla; kayıtlı varyantı geri yükle, referans yap, sil.
+    fn variants_menu(&mut self, ui: &mut Ui) {
+        let label = tf(
+            "ui.strip.variants_fmt",
+            &[self.project.variants.len().to_string()],
+        );
+        ui.menu_button(RichText::new(label).size(font::CAPTION), |ui| {
+            ui.set_min_width(260.0);
+            ui.label(RichText::new(t("ui.variants.hint")).size(font::CAPTION));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.variant_name)
+                        .desired_width(150.0)
+                        .hint_text(t("ui.variants.name_hint")),
+                );
+                let can = !self.variant_name.trim().is_empty();
+                if ui
+                    .add_enabled(can, egui::Button::new(t("ui.variants.save")))
+                    .clicked()
+                {
+                    let name = self.variant_name.trim().to_string();
+                    match self.project.save_variant(&name) {
+                        Ok(()) => {
+                            self.status = tf("status_variant_saved", &[name.as_str()]);
+                            self.variant_name.clear();
+                        }
+                        Err(_) => {
+                            self.status = tf(
+                                "status_variant_full",
+                                &[crate::project::MAX_VARIANTS.to_string()],
+                            );
+                        }
+                    }
+                }
+            });
+            if self.project.variants.is_empty() {
+                ui.weak(t("ui.variants.empty"));
+                return;
+            }
+            ui.separator();
+            let mut restore = None;
+            let mut pin = None;
+            let mut delete = None;
+            for (i, v) in self.project.variants.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(&v.name).truncate());
+                    if ui
+                        .small_button(t("ui.variants.restore"))
+                        .on_hover_text(t("ui.variants.restore_tip"))
+                        .clicked()
+                    {
+                        restore = Some(i);
+                    }
+                    if ui
+                        .small_button(t("ui.variants.pin"))
+                        .on_hover_text(t("ui.variants.pin_tip"))
+                        .clicked()
+                    {
+                        pin = Some(i);
+                    }
+                    if ui
+                        .small_button(t("ui.variants.delete"))
+                        .on_hover_text(t("ui.variants.delete_tip"))
+                        .clicked()
+                    {
+                        delete = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = restore {
+                if let Ok(p) = self.project.variant_project(i) {
+                    let name = self.project.variants[i].name.clone();
+                    self.project = p;
+                    self.status = tf("status_variant_restored", &[name.as_str()]);
+                }
+                ui.close();
+            }
+            if let Some(i) = pin {
+                if let Ok(p) = self.project.variant_project(i) {
+                    let m = crate::calc::evaluate(&p, &self.lib);
+                    let cost = baseline::bom_cost(&p, &m, &self.bom_state.overrides);
+                    self.baseline = Some(baseline::Baseline {
+                        label: self.project.variants[i].name.clone(),
+                        metrics: baseline::KeyMetrics::from_model(&p, &m, cost),
+                    });
+                }
+                ui.close();
+            }
+            if let Some(i) = delete {
+                let name = self.project.variants.remove(i).name;
+                self.status = tf("status_variant_deleted", &[name.as_str()]);
+            }
+        });
     }
 
     /// Kabuk isteklerini uygular.

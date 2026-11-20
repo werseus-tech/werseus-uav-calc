@@ -113,21 +113,18 @@ impl History {
     }
 }
 
-/// Geri almanın görmezden geldiği görünüm alanları (sihirbaz konumu, arayüz seviyesi)
-/// nötrlenmiş tasarım anahtarı. Yalnız düzenleme olan karelerde çağrılır.
+/// Geri almanın görmezden geldiği görünüm alanları (sihirbaz konumu, arayüz seviyesi,
+/// kayıtlı varyantlar) nötrlenmiş tasarım anahtarı. Yalnız düzenleme olan karelerde çağrılır.
 pub fn design_key(p: &crate::project::Project) -> String {
     let mut c = p.clone();
     keep_view_fields(&mut c, &crate::project::Project::default());
     c.to_json().unwrap_or_default()
 }
 
-/// `dst` içindeki görünüm alanlarını `src` içindekilerle değiştirir (geri alma bunları korur).
+/// `dst` içindeki görünüm alanlarını ve varyant listesini `src` içindekilerle değiştirir (geri
+/// alma bunları korur; varyant kaydetmek geri alma adımı değildir).
 pub fn keep_view_fields(dst: &mut crate::project::Project, src: &crate::project::Project) {
-    dst.ui_level = src.ui_level;
-    dst.expert_mode = src.expert_mode;
-    dst.aero_simple.simple_mode = src.aero_simple.simple_mode;
-    dst.wizard_step = src.wizard_step;
-    dst.step_states = src.step_states.clone();
+    dst.copy_view_fields_from(src);
 }
 
 #[cfg(test)]
