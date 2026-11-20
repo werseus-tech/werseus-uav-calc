@@ -8,6 +8,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 ### Changed
 - **Uçuş simülatörü hesaplarla tutarlı**: motor, ESC, pervane ve pil artık itki eğrileri sekmesindeki modelle çalışır; itki, devir ve güç irtifaya ve hava sıcaklığına göre değişir. Pist yüksekliği ve ISA sıcaklık farkı (sıcak/soğuk gün) ayarı; göstergede basınç, sıcaklık, yoğunluk ve yoğunluk irtifası. Simülatörde hesapla karşılaştırma tablosu (tutunma kaybı hızı, kalkış koşusu, tırmanma, süzülme, seyir/askı gücü, uçuş süresi, statik itki) ve bunları örnek projelerde sınayan otomatik testler.
 - **Simülatörde ölçüm kalibrasyonu**: uygulanan kalibrasyon katsayıları (CT, itki, FM, motor verimi, CD0, pil kapasitesi, bekleme akımı) simülatörde de hesaplardaki gibi kullanılır; uçuş kaydından gelen toplam güç katsayısı simülatöre uygulanmaz (simülatör fiziksel modeldir).
+- **Uçuş kaydı oynatma (3D simülatör)**: Uçuş kaydı sekmesiyle aynı CSV okuyucusuyla yüklenen bir kayıtta araç, fizik yerine kaydedilen konum ve duruşla hareket eder; oynat/duraklat, 0,5×–4× hız, zaman kaydırıcısı, 3D görünümde kayıtlı yol çizgisi (dağların arkası gizlenir) ve göstergede kayıt ile model değerleri yan yana. GPS ya da duruş sütunu olmayan kayıtlar için açıklama, yol çıkarılamayan kayıtlar için hata mesajı.
 - **Rüzgâr görünümü**: 3D görünümde rüzgârla akan çizgiler ve rüzgâr tulumu; göstergede yön, hız ve hamle uyarısı.
 - **Rüzgâr tüneli**: canlı tünelin panel yöntemiyle karşılaştırması (eğilim aynı, kaldırma eğimi düşük, sürükleme yüksek) ekranda ve testte belirtildi.
 

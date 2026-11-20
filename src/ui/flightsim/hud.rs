@@ -426,6 +426,59 @@ pub fn paint(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens, paused: bool) {
     );
 }
 
+/// Replay panel under the top bar: logged values next to the model's, one row each
+/// (label, log, model).
+pub fn paint_replay(p: &Painter, rect: Rect, rows: &[(&'static str, String, String)], tk: &Tokens) {
+    let s = font::CAPTION;
+    let row_h = s + 5.0;
+    let w = 250.0_f32.min(rect.width() - 20.0).max(120.0);
+    let h = 26.0 + row_h * (rows.len() as f32 + 1.0);
+    let r = Rect::from_min_size(
+        pos2(rect.center().x - w * 0.5, rect.top() + 40.0),
+        vec2(w, h),
+    );
+    panel(p, r, tk);
+    text(
+        p,
+        pos2(r.left() + 8.0, r.top() + 5.0),
+        Align2::LEFT_TOP,
+        t("flightsim.replay.hud_title"),
+        s,
+        tk.text,
+    );
+    let (c1, c2) = (r.left() + w * 0.62, r.right() - 8.0);
+    let mut y = r.top() + 24.0;
+    text(
+        p,
+        pos2(c1, y),
+        Align2::RIGHT_TOP,
+        t("flightsim.replay.hud_log"),
+        s,
+        tk.text_weak,
+    );
+    text(
+        p,
+        pos2(c2, y),
+        Align2::RIGHT_TOP,
+        t("flightsim.replay.hud_model"),
+        s,
+        tk.text_weak,
+    );
+    for (k, log, model) in rows {
+        y += row_h;
+        text(
+            p,
+            pos2(r.left() + 8.0, y),
+            Align2::LEFT_TOP,
+            k,
+            s,
+            tk.text_weak,
+        );
+        text(p, pos2(c1, y), Align2::RIGHT_TOP, log, s, tk.accent);
+        text(p, pos2(c2, y), Align2::RIGHT_TOP, model, s, tk.text);
+    }
+}
+
 /// Direction the wind blows FROM [deg, 0..360, clockwise from north] for a NED air velocity.
 pub fn wind_from_deg(w: crate::sim::math::V3) -> f64 {
     (-w.y).atan2(-w.x).to_degrees().rem_euclid(360.0)

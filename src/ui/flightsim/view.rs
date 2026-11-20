@@ -40,6 +40,10 @@ pub struct ChaseView {
     /// Wind streak particles (render world, metres) and their random generator state.
     streaks: Vec<Vec3>,
     streak_rng: u64,
+    /// Logged flight path during a replay: (playback time [s], render-world point), built
+    /// once when the replay starts; `replay_now` splits it into flown and still to come.
+    replay_path: Option<Arc<Vec<(f64, Vec3)>>>,
+    pub replay_now: f64,
 }
 
 impl Default for ChaseView {
@@ -63,6 +67,8 @@ impl Default for ChaseView {
             zoom: 1.0,
             streaks: Vec::new(),
             streak_rng: 0x9E37_79B9_7F4A_7C15,
+            replay_path: None,
+            replay_now: 0.0,
         }
     }
 }
@@ -302,6 +308,17 @@ impl ChaseView {
     #[cfg(test)]
     pub fn force_gl_failure(&self) {
         self.gl_failed.store(true, Ordering::Relaxed);
+    }
+
+    /// Sets (or clears) the logged path drawn during a replay; points are simulator NED.
+    pub fn set_replay_path(&mut self, path: Option<&[(f64, V3)]>) {
+        self.replay_path =
+            path.map(|p| Arc::new(p.iter().map(|&(t, v)| (t, ned_to_render(v))).collect()));
+        self.replay_now = 0.0;
+    }
+
+    pub fn has_replay_path(&self) -> bool {
+        self.replay_path.is_some()
     }
 
     pub fn set_scene(&mut self, scene: Scene) {
@@ -562,6 +579,36 @@ impl ChaseView {
         });
         // Wind cues drawn over the 3D view: streaks moving with the air and a wind sock.
         self.paint_wind(&painter, rect, &world_vp_mat, sim, eye, pos, radius, dt, tk);
+        self.paint_replay_path(&painter, rect, &world_vp_mat, sim.env, eye, tk);
+    }
+
+    /// Logged path of a replay as a line over the 3D view: the flown part bright, the rest
+    /// faint. Like the wind cues it has no depth test, so segments behind a ridge are skipped.
+    /// No allocation per frame: points are projected and joined as they come.
+    fn paint_replay_path(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        vp: &Mat4,
+        env: EnvironmentKind,
+        eye: Vec3,
+        tk: &Tokens,
+    ) {
+        let Some(path) = self.replay_path.as_ref() else {
+            return;
+        };
+        let occlusion = env == EnvironmentKind::Mountains;
+        let flown = egui::Stroke::new(2.0, tk.accent);
+        let ahead = egui::Stroke::new(1.5, tk.accent.gamma_multiply(0.45));
+        let mut prev: Option<egui::Pos2> = None;
+        for &(tp, w) in path.iter() {
+            let cur = project(vp, w, rect).filter(|_| !(occlusion && terrain_hides(env, eye, w)));
+            if let (Some(a), Some(b)) = (prev, cur) {
+                let stroke = if tp <= self.replay_now { flown } else { ahead };
+                painter.line_segment([a, b], stroke);
+            }
+            prev = cur;
+        }
     }
 
     /// Wind streaks around the aircraft (they drift with the local air velocity, including

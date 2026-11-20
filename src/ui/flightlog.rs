@@ -134,11 +134,7 @@ fn start_load(st: &mut State, ctx: &egui::Context) {
             let res = match std::fs::File::open(&path) {
                 Ok(f) => csv::read_log(BufReader::with_capacity(1 << 20, f), &map, csv::MAX_ROWS)
                     .map(|l| build_loaded(&l))
-                    .map_err(|e| match e {
-                        csv::LogError::Empty => t("flightlog.err_empty").to_string(),
-                        csv::LogError::NoValidRows => t("flightlog.err_no_rows").to_string(),
-                        csv::LogError::Io(m) => tf("flightlog.err_io", &[m]),
-                    }),
+                    .map_err(log_error_text),
                 Err(e) => Err(tf("flightlog.err_io", &[e.to_string()])),
             };
             if let Ok(mut g) = slot.lock() {
@@ -151,6 +147,29 @@ fn start_load(st: &mut State, ctx: &egui::Context) {
         st.pending = None;
         st.error = Some(t("flightlog.err_thread").to_string());
     }
+}
+
+/// CSV reader error as a user message (also used by the simulator's log replay).
+pub(crate) fn log_error_text(e: csv::LogError) -> String {
+    match e {
+        csv::LogError::Empty => t("flightlog.err_empty").to_string(),
+        csv::LogError::NoValidRows => t("flightlog.err_no_rows").to_string(),
+        csv::LogError::Io(m) => tf("flightlog.err_io", &[m]),
+    }
+}
+
+/// Reads a flight-log CSV with this tab's reader and automatic column mapping (used by the
+/// flight simulator's log replay, so both read the same files the same way).
+pub(crate) fn read_log_file(path: &std::path::Path) -> Result<Log, String> {
+    let open = || std::fs::File::open(path).map_err(|e| tf("flightlog.err_io", &[e.to_string()]));
+    let headers = csv::read_headers(BufReader::new(open()?)).map_err(log_error_text)?;
+    let map = csv::guess_mapping(&headers);
+    csv::read_log(
+        BufReader::with_capacity(1 << 20, open()?),
+        &map,
+        csv::MAX_ROWS,
+    )
+    .map_err(log_error_text)
 }
 
 fn poll(st: &mut State) {

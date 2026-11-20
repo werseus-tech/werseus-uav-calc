@@ -5,6 +5,7 @@
 //! budget, so a slow frame turns into slow motion instead of a frozen window. The physics
 //! lives in `crate::sim`; this module only handles input, controls, camera and the HUD.
 pub mod hud;
+pub mod replay;
 pub mod view;
 
 use crate::calc::Model;
@@ -15,6 +16,10 @@ use crate::sim::{self, ControlMode, EnvironmentKind, Sim, StartPosition, Takeoff
 use crate::ui::components::{segmented, toggle_chip, tool_button};
 use crate::ui::theme::{self, font, space};
 use egui::{Key, RichText, Sense, Ui, vec2};
+use std::sync::{Arc, Mutex};
+
+/// Result slot of a flight log being read on a background thread.
+type ReplayPending = Arc<Mutex<Option<Result<replay::Replay, String>>>>;
 
 /// Most physics steps per frame (0.1 s of simulated time).
 const MAX_STEPS_PER_FRAME: usize = 40;
@@ -47,6 +52,10 @@ pub struct FlightSimState {
     isa_dt: f64,
     /// Calculation reference for the comparison table, keyed by project and air density.
     calc_ref: Option<(u64, f64, CalcReference)>,
+    /// Flight-log replay: while set, the aircraft follows the log and the physics is paused.
+    replay: Option<replay::Replay>,
+    replay_pending: Option<ReplayPending>,
+    replay_error: Option<String>,
 }
 
 impl Default for FlightSimState {
@@ -68,6 +77,9 @@ impl Default for FlightSimState {
             field_elev: None,
             isa_dt: 0.0,
             calc_ref: None,
+            replay: None,
+            replay_pending: None,
+            replay_error: None,
         }
     }
 }
@@ -87,6 +99,123 @@ fn approach(cur: f64, target: f64, rate: f64, dt: f64) -> f64 {
 impl FlightSimState {
     pub fn sim(&self) -> Option<&Sim> {
         self.sim.as_ref()
+    }
+
+    pub fn replay(&self) -> Option<&replay::Replay> {
+        self.replay.as_ref()
+    }
+
+    /// Starts replaying a loaded log: the simulator restarts on the ground and the log start
+    /// is placed at that point.
+    pub fn enter_replay(&mut self, mut r: replay::Replay) {
+        if let Some(s) = self.sim.as_mut() {
+            s.reset(StartPosition::Ground);
+            r.set_origin(s.state.pos);
+        }
+        let path = r.path();
+        self.view.set_replay_path(Some(&path));
+        self.replay = Some(r);
+        self.replay_error = None;
+        self.sticks = Sticks::default();
+        self.accumulator = 0.0;
+        self.apply_replay();
+    }
+
+    /// Ends the replay and returns to the normal simulator from a clean state.
+    pub fn leave_replay(&mut self) {
+        self.replay_pending = None;
+        if self.replay.take().is_none() {
+            return;
+        }
+        self.view.set_replay_path(None);
+        self.reset();
+    }
+
+    /// Writes the replay pose at the current playback time into the simulator.
+    fn apply_replay(&mut self) {
+        let (Some(r), Some(s)) = (self.replay.as_ref(), self.sim.as_mut()) else {
+            return;
+        };
+        r.apply_to(s);
+        self.view.replay_now = r.time();
+    }
+
+    fn advance_replay(&mut self, dt: f64) {
+        let t0 = std::time::Instant::now();
+        if let Some(r) = self.replay.as_mut() {
+            r.advance(dt);
+        }
+        self.apply_replay();
+        self.accumulator = 0.0;
+        self.last_cost_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    /// Replay keys: Space = play / pause, R = restart.
+    fn replay_keyboard(&mut self, ui: &Ui) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let (space_k, r_k) = ui.input(|i| (i.key_pressed(Key::Space), i.key_pressed(Key::R)));
+        if let Some(r) = self.replay.as_mut() {
+            if space_k {
+                r.toggle_play();
+            }
+            if r_k {
+                r.restart();
+            }
+        }
+    }
+
+    /// Picks a CSV file and reads it on a background thread with the Flight log tab's reader.
+    fn open_replay_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv", "txt", "tsv"])
+            .pick_file()
+        else {
+            return;
+        };
+        let slot: ReplayPending = Arc::new(Mutex::new(None));
+        self.replay_pending = Some(slot.clone());
+        self.replay_error = None;
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("flightsim_replay".into())
+            .spawn(move || {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let res = crate::ui::flightlog::read_log_file(&path).and_then(|log| {
+                    replay::Replay::from_log(&log, name).map_err(|e| e.message().to_string())
+                });
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(res);
+                }
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.replay_pending = None;
+            self.replay_error = Some(t("flightlog.err_thread").to_string());
+        }
+    }
+
+    /// Picks up a finished background load.
+    fn poll_replay(&mut self) {
+        let Some(slot) = self.replay_pending.clone() else {
+            return;
+        };
+        let done = slot.lock().ok().and_then(|mut g| g.take());
+        match done {
+            Some(Ok(r)) => {
+                self.replay_pending = None;
+                self.enter_replay(r);
+            }
+            Some(Err(e)) => {
+                self.replay_pending = None;
+                self.replay_error = Some(e);
+            }
+            None => {}
+        }
     }
 
     pub fn set_environment(&mut self, env: EnvironmentKind) {
@@ -132,6 +261,10 @@ impl FlightSimState {
         let takeoff = sim::default_takeoff_for(p);
         self.takeoff = Some(takeoff);
         self.rebuild(p, m, takeoff);
+        // A design change during a replay keeps replaying on the new aircraft.
+        if let Some(r) = self.replay.take() {
+            self.enter_replay(r);
+        }
     }
 
     fn reset(&mut self) {
@@ -255,10 +388,16 @@ impl FlightSimState {
 pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState) {
     let tk = *theme::tokens(ui);
     st.sync(p, m);
+    st.poll_replay();
     let dt = (ui.input(|i| i.unstable_dt) as f64).clamp(0.0, 0.1);
     let dt = if dt.is_finite() { dt } else { 0.0 };
-    st.keyboard(ui, dt);
-    st.advance(dt);
+    if st.replay.is_some() {
+        st.replay_keyboard(ui);
+        st.advance_replay(dt);
+    } else {
+        st.keyboard(ui, dt);
+        st.advance(dt);
+    }
 
     let ctl_w = 250.0_f32.min(ui.available_width() * 0.4);
     ui.horizontal_top(|ui| {
@@ -310,11 +449,170 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState) {
             st.view.paint(ui, rect, sim_ref, &tk, dt as f32);
         }
         if let Some(sim) = st.sim.as_ref() {
-            hud::paint(&ui.painter_at(rect), rect, sim, &tk, !st.running);
+            let paused = st.replay.as_ref().map_or(!st.running, |r| !r.is_playing());
+            hud::paint(&ui.painter_at(rect), rect, sim, &tk, paused);
+            if let Some(r) = st.replay.as_ref() {
+                let cref = st.calc_ref.as_ref().map(|c| &c.2);
+                let rows = replay_rows(r, sim, cref);
+                hud::paint_replay(&ui.painter_at(rect), rect, &rows, &tk);
+            }
         }
     });
-    if st.running {
+    let replay_active = st.replay.as_ref().map(|r| r.is_playing());
+    if replay_active.unwrap_or(st.running) || st.replay_pending.is_some() {
         ui.ctx().request_repaint();
+    }
+}
+
+/// Replay HUD rows (label, logged, model). The model column holds the simulator's steady
+/// values at this air density (cruise for winged aircraft in flight, hover otherwise).
+fn replay_rows(
+    r: &replay::Replay,
+    sim: &Sim,
+    c: Option<&CalcReference>,
+) -> Vec<(&'static str, String, String)> {
+    let f = |v: Option<f64>, unit: &str, dec: usize| match v {
+        Some(x) if x.is_finite() => format!("{x:.dec$} {unit}"),
+        _ => "—".to_string(),
+    };
+    let Some(pose) = r.pose_at(r.time()) else {
+        return Vec::new();
+    };
+    let winged = sim.params.wing.is_some();
+    let cruising = winged && sim.status == sim::FlightStatus::Airborne;
+    let model_power = c.and_then(|c| {
+        if cruising || c.hover_power_w.is_none() {
+            c.cruise_power_w
+        } else {
+            c.hover_power_w
+        }
+    });
+    let model_speed = (winged || sim.params.v_cruise > 0.0).then_some(sim.params.v_cruise);
+    let mut rows = vec![
+        (
+            t("flightsim.replay.hud_alt"),
+            f(Some(sim.telemetry.agl), "m", 1),
+            "—".to_string(),
+        ),
+        (
+            t("flightsim.replay.hud_speed"),
+            f(Some(pose.speed), "m/s", 1),
+            f(model_speed, "m/s", 1),
+        ),
+        (
+            t("flightsim.replay.hud_power"),
+            f(pose.power, "W", 0),
+            f(model_power, "W", 0),
+        ),
+    ];
+    if pose.throttle.is_some() {
+        let model_thr = c.and_then(|c| c.hover_throttle).filter(|_| !cruising);
+        rows.push((
+            t("flightsim.replay.hud_throttle"),
+            f(pose.throttle.map(|x| x * 100.0), "%", 0),
+            f(model_thr.map(|x| x * 100.0), "%", 0),
+        ));
+    }
+    rows
+}
+
+/// Replay section of the controls: playback buttons, speed, time slider and notes.
+fn replay_controls(ui: &mut Ui, st: &mut FlightSimState, tk: &theme::Tokens) {
+    let Some(r) = st.replay.as_mut() else {
+        return;
+    };
+    ui.label(
+        RichText::new(t("flightsim.replay.section"))
+            .strong()
+            .color(tk.text),
+    );
+    ui.label(
+        RichText::new(tf(
+            "flightsim.replay.file_fmt",
+            std::slice::from_ref(&r.name),
+        ))
+        .size(font::CAPTION)
+        .color(tk.text_weak),
+    );
+    ui.label(
+        RichText::new(t("flightsim.replay.explain"))
+            .size(font::CAPTION)
+            .color(tk.text_weak),
+    );
+    for note in r.notes() {
+        ui.label(RichText::new(note).size(font::CAPTION).color(tk.warning));
+    }
+    ui.add_space(space::XS);
+    let mut leave = false;
+    ui.horizontal_wrapped(|ui| {
+        let label = if r.is_playing() {
+            t("flightsim.replay.btn_pause")
+        } else {
+            t("flightsim.replay.btn_play")
+        };
+        if tool_button(ui, label, t("flightsim.replay.btn_play_tip")).clicked() {
+            r.toggle_play();
+        }
+        if tool_button(
+            ui,
+            t("flightsim.replay.btn_restart"),
+            t("flightsim.replay.btn_restart_tip"),
+        )
+        .clicked()
+        {
+            r.restart();
+        }
+        if tool_button(
+            ui,
+            t("flightsim.replay.btn_leave"),
+            t("flightsim.replay.btn_leave_tip"),
+        )
+        .clicked()
+        {
+            leave = true;
+        }
+    });
+    ui.add_space(space::XS);
+    ui.label(
+        RichText::new(t("flightsim.replay.speed"))
+            .size(font::CAPTION)
+            .color(tk.text_weak),
+    );
+    let mut idx = r.speed_index();
+    if segmented(
+        ui,
+        &mut idx,
+        &[(0, "0.5×", ""), (1, "1×", ""), (2, "2×", ""), (3, "4×", "")],
+    ) {
+        r.set_speed_index(idx);
+    }
+    ui.add_space(space::XS);
+    ui.label(
+        RichText::new(t("flightsim.replay.time"))
+            .size(font::CAPTION)
+            .color(tk.text_weak),
+    );
+    let mut time = r.time();
+    let dur = r.duration().max(1e-3);
+    if ui
+        .add(egui::Slider::new(&mut time, 0.0..=dur).show_value(false))
+        .on_hover_text(t("flightsim.replay.scrub_tip"))
+        .changed()
+    {
+        r.scrub(time);
+    }
+    ui.label(
+        RichText::new(tf(
+            "flightsim.replay.time_fmt",
+            &[replay::fmt_time(r.time()), replay::fmt_time(r.duration())],
+        ))
+        .size(font::CAPTION)
+        .color(tk.text),
+    );
+    if leave {
+        st.leave_replay();
+    } else {
+        st.apply_replay();
     }
 }
 
@@ -341,6 +639,17 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
     );
     ui.add_space(space::S);
 
+    if st.replay.is_some() {
+        replay_controls(ui, st, tk);
+        ui.add_space(space::S);
+        ui.label(
+            RichText::new(t("flightsim.replay.model_note"))
+                .size(font::CAPTION)
+                .color(tk.text_weak),
+        );
+        return;
+    }
+
     ui.horizontal_wrapped(|ui| {
         let label = if st.running {
             t("flightsim.btn.pause")
@@ -354,6 +663,29 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
             st.reset();
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let loading = st.replay_pending.is_some();
+        let b = ui.add_enabled(!loading, egui::Button::new(t("flightsim.replay.btn_load")));
+        if b.on_hover_text(t("flightsim.replay.btn_load_tip"))
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            st.open_replay_dialog(&ctx);
+        }
+        if loading {
+            ui.spinner();
+        }
+    });
+    if st.replay_pending.is_some() {
+        ui.label(
+            RichText::new(t("flightsim.replay.loading"))
+                .size(font::CAPTION)
+                .color(tk.text_weak),
+        );
+    }
+    if let Some(e) = &st.replay_error {
+        ui.label(RichText::new(e).size(font::CAPTION).color(tk.danger));
+    }
     ui.add_space(space::XS);
     ui.label(
         RichText::new(t("flightsim.start"))
@@ -830,6 +1162,7 @@ mod tests {
             include_str!("mod.rs"),
             include_str!("hud.rs"),
             include_str!("view.rs"),
+            include_str!("replay.rs"),
         ];
         let mut n = 0;
         for src in sources {
@@ -844,6 +1177,126 @@ mod tests {
             }
         }
         assert!(n > 40, "found {n} keys");
+    }
+
+    fn replay_log() -> crate::flightlog::csv::Log {
+        let mut log = crate::flightlog::csv::Log::default();
+        log.t = vec![0.0, 2.0, 4.0, 6.0];
+        log.lat = vec![41.0, 41.0, 41.0002, 41.0004];
+        log.lon = vec![29.0, 29.0003, 29.0006, 29.0006];
+        log.alt = vec![0.0, 15.0, 30.0, 30.0];
+        log.gs = vec![0.0, 14.0, 15.0, 15.0];
+        log.roll = vec![0.0, 0.3, -0.2, 0.0];
+        log.pitch = vec![0.0, 0.1, 0.0, 0.0];
+        log.yaw = vec![1.5, 1.5, 0.8, 0.0];
+        log
+    }
+
+    fn sim_state() -> (Project, Model, FlightSimState) {
+        let p = Project::from_json(crate::project::EX_FIXED_WING).unwrap();
+        let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
+        let mut st = FlightSimState::default();
+        st.sync(&p, &m);
+        (p, m, st)
+    }
+
+    #[test]
+    fn replay_moves_the_aircraft_to_the_logged_samples() {
+        let (_, _, mut st) = sim_state();
+        let log = replay_log();
+        st.enter_replay(replay::Replay::from_log(&log, "f.csv").unwrap());
+        let traj = crate::flightlog::replay::Trajectory::from_log(&log).unwrap();
+        let origin = st.replay().unwrap().origin();
+        assert!(st.view.has_replay_path());
+        // 1x: 30 frames of 0.1 s = 3 s of log.
+        for _ in 0..30 {
+            st.advance_replay(0.1);
+        }
+        let r = st.replay().unwrap();
+        assert!((r.time() - 3.0).abs() < 1e-9);
+        let s = traj.sample(3.0).unwrap();
+        let sim = st.sim().unwrap();
+        let want = origin + crate::sim::math::V3::new(s.north_m, s.east_m, s.down_m);
+        assert!((sim.state.pos - want).norm() < 1e-9);
+        let (roll, pitch, yaw) = sim.state.q.to_euler();
+        assert!((roll - s.roll_rad.unwrap()).abs() < 1e-9);
+        assert!((pitch - s.pitch_rad.unwrap()).abs() < 1e-9);
+        assert!((yaw - s.yaw_rad.unwrap()).abs() < 1e-9);
+        assert!((sim.telemetry.groundspeed - s.speed_ms).abs() < 1e-9);
+        assert_eq!(sim.status, sim::FlightStatus::Airborne);
+        // No physics while replaying: the state only changes with the playback time.
+        st.replay.as_mut().unwrap().toggle_play();
+        let before = st.sim().unwrap().state.pos;
+        st.advance_replay(0.1);
+        assert_eq!(st.sim().unwrap().state.pos, before);
+        // Scrub, then 2x speed.
+        st.replay.as_mut().unwrap().scrub(1.0);
+        st.replay.as_mut().unwrap().set_speed_index(2);
+        st.replay.as_mut().unwrap().toggle_play();
+        st.advance_replay(0.1);
+        assert!((st.replay().unwrap().time() - 1.2).abs() < 1e-9);
+        let s = traj.sample(1.2).unwrap();
+        let want = origin + crate::sim::math::V3::new(s.north_m, s.east_m, s.down_m);
+        assert!((st.sim().unwrap().state.pos - want).norm() < 1e-9);
+        let rows = replay_rows(st.replay().unwrap(), st.sim().unwrap(), None);
+        assert!(rows.len() >= 3);
+    }
+
+    #[test]
+    fn leaving_replay_restores_a_clean_simulator() {
+        let (p, m, mut st) = sim_state();
+        let fresh_pos = st.sim().unwrap().state.pos;
+        st.enter_replay(replay::Replay::from_log(&replay_log(), "f.csv").unwrap());
+        for _ in 0..25 {
+            st.advance_replay(0.1);
+        }
+        assert!((st.sim().unwrap().state.pos - fresh_pos).norm() > 10.0);
+        st.leave_replay();
+        assert!(st.replay().is_none());
+        assert!(!st.view.has_replay_path());
+        let sim = st.sim().unwrap();
+        assert_eq!(sim.t, 0.0);
+        assert!((sim.state.pos - fresh_pos).norm() < 1e-9);
+        assert_eq!(sim.status, sim::FlightStatus::OnGround);
+        assert!(sim.motor_n.iter().all(|&n| n == 0.0));
+        // The physics runs again.
+        let t0 = st.sim().unwrap().t;
+        st.advance(0.1);
+        assert!(st.sim().unwrap().t > t0);
+        // Leaving twice is harmless; a design change during a replay keeps replaying.
+        st.leave_replay();
+        st.enter_replay(replay::Replay::from_log(&replay_log(), "f.csv").unwrap());
+        let mut p2 = p.clone();
+        p2.v_cr += 1.0;
+        let m2 = crate::calc::evaluate(&p2, &crate::calc::Library::embedded());
+        st.sync(&p2, &m2);
+        assert!(st.replay().is_some() && st.view.has_replay_path());
+        let _ = m;
+    }
+
+    #[test]
+    fn replay_screen_renders_headless() {
+        let (p, m, mut st) = sim_state();
+        st.enter_replay(replay::Replay::from_log(&replay_log(), "f.csv").unwrap());
+        st.set_environment(EnvironmentKind::Mountains);
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx, crate::ui::theme::ThemeChoice::Dark);
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1100.0, 700.0),
+            ));
+            if frame == 2 {
+                st.view.force_gl_failure();
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| show(ui, &p, &m, &mut st));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(st.replay().is_some());
+        assert!(st.sim().unwrap().state.is_finite());
     }
 
     #[test]
