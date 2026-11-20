@@ -14,12 +14,14 @@ pub enum Phase {
     StabilityControl,
     Structure,
     Systems,
-    Verification,
     Output,
+    Verification,
 }
 
 impl Phase {
-    /// All phases in conceptual UAV design order.
+    /// All phases in conceptual UAV design order. The outputs come before the optional
+    /// optimization and the verification tabs, so the guided flow ends with
+    /// Summary → Optimizer (optional) → Flight simulator.
     pub const ALL: [Phase; 9] = [
         Self::Requirements,
         Self::Configuration,
@@ -28,8 +30,8 @@ impl Phase {
         Self::StabilityControl,
         Self::Structure,
         Self::Systems,
-        Self::Verification,
         Self::Output,
+        Self::Verification,
     ];
 
     /// Stable settings key used to remember open/closed state in `AppSettings`.
@@ -138,11 +140,16 @@ pub struct TabMeta {
 
 /// Authoritative tab metadata table covering every [`Tab`] variant once.
 ///
+/// The navigation shows the tabs phase by phase in this order; inside a phase the tabs that
+/// belong to a design step follow that vehicle type's step order (for example Weight before
+/// Geometry on a fixed wing, Geometry before Weight on a VTOL). The guided "Next" button walks
+/// exactly this visible list, one entry at a time.
+///
 /// Level membership:
 /// - **Simple** (`UiLevel::Simple`): Core design tabs only — mission, basic geometry (`Geometry` /
 ///   `Multirotor`), mass & battery (`Weight`), aerodynamics (`Aero`, `DesignPoint`), propulsion &
-///   endurance (`Propulsion`, `Endurance`), the `Optimizer`, the flight simulator (`FlightSim`),
-///   and the summary/outputs tab (`Summary`).
+///   endurance (`Propulsion`, `Endurance`), the summary/outputs tab (`Summary`), the optional
+///   `Optimizer` and the flight simulator (`FlightSim`).
 /// - **Advanced** (`UiLevel::Advanced`): Adds engineering analysis and detailed sizing tabs —
 ///   `Library`, `WindTunnel`, `FlowTunnel`, `Downwash`, `PropCurves`, `MissionEnergy`,
 ///   `ThermalPower`, `Stability`, `ControlTuning`, `Structure`, `StructFea`, `Acoustics`,
@@ -150,16 +157,13 @@ pub struct TabMeta {
 /// - **Expert** (`UiLevel::Expert`): Adds specialist integration, compliance, and test tabs —
 ///   `Regulation`, `Topology`, `Wiring`, `RfEmi`, `SensorFov`, `ComputeBudget`, `Signature`,
 ///   `Reliability`, `ThrustStand`, `FlightLog`, and `Swarm`.
+///
+/// The `Optimizer` is the optional last step of the guided flow: it sits right before the flight
+/// simulator and "Next" may be pressed without running it.
 pub const TAB_META: &[TabMeta] = &[
     // 1. Requirements
     TabMeta {
         tab: Tab::Mission,
-        phase: Phase::Requirements,
-        min_level: UiLevel::Simple,
-        scope: VehicleScope::All,
-    },
-    TabMeta {
-        tab: Tab::Optimizer,
         phase: Phase::Requirements,
         min_level: UiLevel::Simple,
         scope: VehicleScope::All,
@@ -332,7 +336,32 @@ pub const TAB_META: &[TabMeta] = &[
         min_level: UiLevel::Expert,
         scope: VehicleScope::All,
     },
-    // 8. Verification & Testing
+    // 8. Outputs
+    TabMeta {
+        tab: Tab::Summary,
+        phase: Phase::Output,
+        min_level: UiLevel::Simple,
+        scope: VehicleScope::All,
+    },
+    TabMeta {
+        tab: Tab::Schematic,
+        phase: Phase::Output,
+        min_level: UiLevel::Advanced,
+        scope: VehicleScope::All,
+    },
+    TabMeta {
+        tab: Tab::Bom,
+        phase: Phase::Output,
+        min_level: UiLevel::Advanced,
+        scope: VehicleScope::All,
+    },
+    // 9. Optimization (optional last step), verification & testing
+    TabMeta {
+        tab: Tab::Optimizer,
+        phase: Phase::Verification,
+        min_level: UiLevel::Simple,
+        scope: VehicleScope::All,
+    },
     TabMeta {
         tab: Tab::FlightSim,
         phase: Phase::Verification,
@@ -355,25 +384,6 @@ pub const TAB_META: &[TabMeta] = &[
         tab: Tab::Swarm,
         phase: Phase::Verification,
         min_level: UiLevel::Expert,
-        scope: VehicleScope::All,
-    },
-    // 9. Outputs
-    TabMeta {
-        tab: Tab::Summary,
-        phase: Phase::Output,
-        min_level: UiLevel::Simple,
-        scope: VehicleScope::All,
-    },
-    TabMeta {
-        tab: Tab::Schematic,
-        phase: Phase::Output,
-        min_level: UiLevel::Advanced,
-        scope: VehicleScope::All,
-    },
-    TabMeta {
-        tab: Tab::Bom,
-        phase: Phase::Output,
-        min_level: UiLevel::Advanced,
         scope: VehicleScope::All,
     },
 ];
@@ -439,12 +449,11 @@ impl Tab {
         self.meta().scope
     }
 
-    /// Tabs available for the given drone type and UI level, in phase order.
+    /// Tabs available for the given drone type and UI level, in navigation (display) order.
     pub fn tabs_for_level(dt: DroneType, level: UiLevel) -> Vec<Tab> {
-        TAB_META
-            .iter()
-            .filter(|m| m.min_level <= level && m.scope.matches(dt))
-            .map(|m| m.tab)
+        Self::grouped_for_level(dt, level)
+            .into_iter()
+            .flat_map(|(_, tabs)| tabs)
             .collect()
     }
 
@@ -453,16 +462,26 @@ impl Tab {
         Self::tabs_for_level(dt, UiLevel::Expert)
     }
 
-    /// Tabs grouped by [`Phase`] in conceptual order, omitting empty phases.
+    /// Tabs grouped by [`Phase`] in conceptual order, omitting empty phases. Inside a phase, tabs
+    /// that belong to a design step are ordered by that vehicle type's step order; other tabs keep
+    /// their `TAB_META` order after them.
     pub fn grouped_for_level(dt: DroneType, level: UiLevel) -> Vec<(Phase, Vec<Tab>)> {
+        let steps = crate::ui::wizard::steps_for(dt);
+        let rank = |t: Tab| {
+            crate::ui::shell::nav::primary_step_for_tab(t, dt)
+                .and_then(|s| steps.iter().position(|x| *x == s))
+                .unwrap_or(usize::MAX)
+        };
         Phase::ALL
             .into_iter()
             .filter_map(|phase| {
-                let tabs: Vec<Tab> = TAB_META
+                let mut tabs: Vec<Tab> = TAB_META
                     .iter()
                     .filter(|m| m.phase == phase && m.min_level <= level && m.scope.matches(dt))
                     .map(|m| m.tab)
                     .collect();
+                // Stable: tabs without a step keep their table order.
+                tabs.sort_by_key(|t| rank(*t));
                 if tabs.is_empty() {
                     None
                 } else {
@@ -472,46 +491,9 @@ impl Tab {
             .collect()
     }
 
-    /// Ordered core design sequence for step-by-step Next/Back guidance at `level`.
+    /// The guided step-by-step sequence at `level`: every visible tab in navigation order, so
+    /// "Next" never skips an entry of the list the user sees.
     pub fn guided_tabs_for(dt: DroneType, level: UiLevel) -> Vec<Tab> {
-        let raw: &[Tab] = match dt {
-            DroneType::Multirotor => &[
-                Tab::Mission,
-                Tab::Multirotor,
-                Tab::Weight,
-                Tab::Stability,
-                Tab::Structure,
-                Tab::Summary,
-            ],
-            DroneType::VtolQuadplane => &[
-                Tab::Mission,
-                Tab::Geometry,
-                Tab::Multirotor,
-                Tab::Weight,
-                Tab::Aero,
-                Tab::DesignPoint,
-                Tab::Propulsion,
-                Tab::Endurance,
-                Tab::Stability,
-                Tab::Structure,
-                Tab::Summary,
-            ],
-            _ => &[
-                Tab::Mission,
-                Tab::Weight,
-                Tab::Geometry,
-                Tab::Aero,
-                Tab::DesignPoint,
-                Tab::Endurance,
-                Tab::Propulsion,
-                Tab::Stability,
-                Tab::Structure,
-                Tab::Summary,
-            ],
-        };
-        raw.iter()
-            .copied()
-            .filter(|t| t.min_level() <= level && t.scope().matches(dt))
-            .collect()
+        Self::tabs_for_level(dt, level)
     }
 }

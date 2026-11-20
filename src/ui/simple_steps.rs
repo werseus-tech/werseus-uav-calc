@@ -76,6 +76,11 @@ pub fn frame_begin(ctx: &egui::Context, p: &mut Project, m: &Model, lib: &Librar
             ctx.request_repaint();
         }
     }
+    // The snapshot below already contains this sync's writes, so they must not hide the user's
+    // edits from `frame_end`. Only writes made later in the frame (an answer changed in a panel)
+    // stay excluded. Without this, every derived field of an active step was skipped by
+    // `mark_edits`, never became "custom" and snapped back on the next frame.
+    p.simple.applied_now.clear();
     Snapshot::take(p)
 }
 

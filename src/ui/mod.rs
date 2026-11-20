@@ -1338,6 +1338,194 @@ mod tests {
         }
     }
 
+    /// One frame with the given pointer events (time keeps moving so egui sees a real click).
+    fn app_frame_with(
+        app: &mut super::App,
+        ctx: &egui::Context,
+        frame: &mut usize,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1600.0, 900.0),
+            )),
+            time: Some(*frame as f64 * 0.1),
+            events,
+            ..Default::default()
+        };
+        *frame += 1;
+        let mut out = ctx.run_ui(input, |ui| app.frame_ui(ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    /// Real mouse clicks on the "Next" button (through egui input, as in the app) move exactly
+    /// one entry per click, through every visible entry.
+    #[test]
+    fn clicking_next_advances_exactly_one_step_per_click() {
+        use crate::project::{DroneType, UiLevel};
+        // Every type in Simple (the guided first-run flow) plus a long Advanced list; the pure
+        // step logic is checked for every level and type in `nav::tests`.
+        let cases = DroneType::ALL
+            .into_iter()
+            .map(|dt| (dt, UiLevel::Simple))
+            .chain([(DroneType::VtolQuadplane, UiLevel::Advanced)]);
+        for (dt, level) in cases {
+            {
+                let ctx = egui::Context::default();
+                let mut app = super::App::new_headless(&ctx, dt);
+                app.project.set_ui_level(level);
+                app.tab = super::Tab::Mission;
+                let list = super::shell::nav::guided_tabs(&app.project);
+                let mut frame = 0;
+                for _ in 0..3 {
+                    app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+                }
+                for want in list.iter().skip(1) {
+                    let r = app
+                        .shell
+                        .panel_rects
+                        .next_button
+                        .unwrap_or_else(|| panic!("{dt:?} {level:?}: no Next button"));
+                    let pos = r.center();
+                    for pressed in [true, false] {
+                        app_frame_with(
+                            &mut app,
+                            &ctx,
+                            &mut frame,
+                            vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                        );
+                    }
+                    // A few idle frames: nothing else may move the step afterwards.
+                    for _ in 0..3 {
+                        app_frame_with(&mut app, &ctx, &mut frame, vec![egui::Event::PointerGone]);
+                    }
+                    assert_eq!(app.tab, *want, "{dt:?} {level:?}");
+                }
+            }
+        }
+    }
+
+    /// The design point speed typed in Simple mode (same frame bracket as the shell: the
+    /// presets sync at frame start, the edit inside the panel, the custom check at frame end)
+    /// stays after more frames, at every level; untouched values keep following the answers.
+    #[test]
+    fn design_point_speed_edit_sticks_at_every_level() {
+        use crate::calc::presets::{self, Field, SimpleStep};
+        use crate::project::{DroneType, UiLevel};
+        for level in UiLevel::ALL {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+            app.project.set_ui_level(level);
+            app.tab = super::Tab::DesignPoint;
+            // The user answered the design point questions (the step's presets are active).
+            let m = crate::calc::evaluate(&app.project, &app.lib);
+            let c = presets::Ctx::from_model(&app.project, &m, &app.lib.materials);
+            presets::answer_changed(&mut app.project, SimpleStep::DesignPoint, &c);
+            run_app_frames(&mut app, &ctx, 1440.0, 3);
+            let derived = app.project.v_stall_req;
+            let typed = derived + 2.5;
+            // The edit, made inside the panel exactly as the speed slider writes it.
+            let m = crate::calc::evaluate(&app.project, &app.lib);
+            let snap = super::simple_steps::frame_begin(&ctx, &mut app.project, &m, &app.lib);
+            app.project.v_stall_req = typed;
+            super::simple_steps::frame_end(&mut app.project, &snap);
+            run_app_frames(&mut app, &ctx, 1440.0, 5);
+            for _ in 0..3 {
+                let m = crate::calc::evaluate(&app.project, &app.lib);
+                let c = presets::Ctx::from_model(&app.project, &m, &app.lib.materials);
+                presets::sync(&mut app.project, &c);
+            }
+            assert!(
+                (app.project.v_stall_req - typed).abs() < 1e-12,
+                "{level:?}: {} snapped back from {typed}",
+                app.project.v_stall_req
+            );
+            if level == UiLevel::Simple {
+                assert!(app.project.simple.is_custom(Field::VStall));
+                // The step's other preset fields are still derived (not marked custom).
+                assert!(!app.project.simple.is_custom(Field::ClimbRate));
+            }
+        }
+    }
+
+    /// Drawing every Simple-mode screen with every preset step active marks nothing as custom and
+    /// changes no result by itself (untouched projects keep their results).
+    #[test]
+    fn simple_frames_without_edits_mark_nothing_custom() {
+        use crate::calc::presets::{self, SimpleStep};
+        use crate::project::{DroneType, UiLevel};
+        for dt in DroneType::ALL {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            app.project.set_ui_level(UiLevel::Simple);
+            for _ in 0..3 {
+                let m = crate::calc::evaluate(&app.project, &app.lib);
+                let c = presets::Ctx::from_model(&app.project, &m, &app.lib.materials);
+                for s in SimpleStep::ALL {
+                    presets::answer_changed(&mut app.project, s, &c);
+                }
+            }
+            run_app_frames(&mut app, &ctx, 1440.0, 3);
+            let custom = app.project.simple.custom.clone();
+            let before = crate::calc::evaluate(&app.project, &app.lib);
+            for tab in super::Tab::tabs_for_level(dt, UiLevel::Simple) {
+                app.tab = tab;
+                run_app_frames(&mut app, &ctx, 1440.0, 2);
+                assert_eq!(app.project.simple.custom, custom, "{dt:?} {tab:?}");
+            }
+            let after = crate::calc::evaluate(&app.project, &app.lib);
+            assert_eq!(
+                before.weight.m_mtow.to_bits(),
+                after.weight.m_mtow.to_bits(),
+                "{dt:?}"
+            );
+            assert_eq!(before.mr.m_mtow.to_bits(), after.mr.m_mtow.to_bits());
+            assert_eq!(
+                before.perf_end.endurance_s.to_bits(),
+                after.perf_end.endurance_s.to_bits()
+            );
+        }
+    }
+
+    /// The summary strip shows the model's take-off mass (the mass card it replaced).
+    #[test]
+    fn summary_strip_shows_model_mtow() {
+        use crate::project::DroneType;
+        use crate::ui::components::format::fmt_mass_kg;
+        for dt in DroneType::ALL {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            app.tab = super::Tab::Mission;
+            let mut frame = 0;
+            let mut out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            for _ in 0..2 {
+                out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            let m = crate::calc::evaluate(&app.project, &app.lib);
+            let mtow = if dt == DroneType::Multirotor {
+                m.mr.m_mtow
+            } else {
+                m.weight.m_mtow
+            };
+            let want = crate::i18n::tf("ui.strip.mtow_fmt", &[fmt_mass_kg(mtow)]);
+            let found = out.shapes.iter().any(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => t.galley.text() == want,
+                _ => false,
+            });
+            assert!(found, "{dt:?}: strip text {want:?} not drawn");
+        }
+    }
+
     #[test]
     fn shell_renders_every_step_for_every_type() {
         use crate::project::{DroneType, UiLevel, WizardStepState};

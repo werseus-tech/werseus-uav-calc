@@ -54,6 +54,8 @@ pub struct PanelRects {
     pub left: Option<egui::Rect>,
     pub right: Option<egui::Rect>,
     pub left_inputs: Option<egui::Rect>,
+    /// Çalışma alanı başlığındaki "İleri" düğmesi.
+    pub next_button: Option<egui::Rect>,
 }
 
 impl ShellState {
@@ -827,12 +829,18 @@ impl App {
                             .color(tk.text),
                     );
                     components::badge(ui, components::Status::Info, self.project.ui_level.label());
+                    if self.tab == Tab::Optimizer {
+                        components::badge(ui, components::Status::Neutral, t("ui.nav.optional"))
+                            .on_hover_text(t("ui.nav.optional_tip"));
+                    }
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(idx) = guided_idx {
                     let can_next = nav::can_go_next(&self.project, model, self.tab);
-                    if components::primary_button(ui, t("btn_next"), can_next).clicked() {
+                    let next = components::primary_button(ui, t("btn_next"), can_next);
+                    self.shell.panel_rects.next_button = Some(next.rect);
+                    if next.clicked() {
                         let mut tab = self.tab;
                         nav::go_next(&mut self.project, model, &mut tab);
                         self.tab = tab;
@@ -844,14 +852,6 @@ impl App {
                         let mut tab = self.tab;
                         nav::go_back(&mut self.project, &mut tab);
                         self.tab = tab;
-                    }
-                } else if self.tab == Tab::FlightSim {
-                    if ui
-                        .button(t("ui.nav.guided_back"))
-                        .on_hover_text(t("ui.sim.back_to_steps_tip"))
-                        .clicked()
-                    {
-                        self.tab = Tab::Mission;
                     }
                 }
                 if let Some(step) = step_opt {

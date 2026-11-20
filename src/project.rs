@@ -846,6 +846,31 @@ mod tests {
             assert_eq!(p.ui_level, UiLevel::Simple, "{file}");
             assert!(p.aero_simple.simple_mode, "{file}");
             let m_before = crate::calc::evaluate(&p, &lib);
+            // The level migration touches only interface fields: the project with the two old
+            // flags exactly as saved in the file gives bit-identical results.
+            let raw: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(std::path::Path::new("examples").join(file))
+                    .expect("example file"),
+            )
+            .unwrap();
+            let mut plain = p.clone();
+            plain.expert_mode = raw["expert_mode"].as_bool().unwrap_or(false);
+            plain.aero_simple.simple_mode =
+                raw["aero_simple"]["simple_mode"].as_bool().unwrap_or(true);
+            let m_plain = crate::calc::evaluate(&plain, &lib);
+            for (a, b, what) in [
+                (m_plain.weight.m_mtow, m_before.weight.m_mtow, "MTOW"),
+                (m_plain.mr.m_mtow, m_before.mr.m_mtow, "MR MTOW"),
+                (
+                    m_plain.perf_end.endurance_s,
+                    m_before.perf_end.endurance_s,
+                    "endurance",
+                ),
+                (m_plain.cons.v_stall, m_before.cons.v_stall, "V_stall"),
+                (m_plain.stab.sm, m_before.stab.sm, "SM"),
+            ] {
+                assert_eq!(a.to_bits(), b.to_bits(), "{file} {what}");
+            }
             let ctx = crate::calc::presets::Ctx::from_model(&p, &m_before, &lib.materials);
             let _ = crate::calc::presets::sync(&mut p, &ctx);
             let m_after = crate::calc::evaluate(&p, &lib);

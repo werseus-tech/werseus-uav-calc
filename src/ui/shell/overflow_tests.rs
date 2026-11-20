@@ -184,7 +184,16 @@ fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
                 // ölçülür.
                 app.project.p_max_elec = 30.0;
                 app.project.set_ui_level(level);
-                for tab in super::nav::guided_tabs(&app.project) {
+                // Core design tabs (those with step inputs); the analysis tabs are measured in
+                // `nav_and_tabs_fit_panels_at_every_level`.
+                let core: Vec<Tab> = super::nav::guided_tabs(&app.project)
+                    .into_iter()
+                    .filter(|t| {
+                        super::super::steps::has_inputs(super::super::steps::screen_for_tab(*t, dt))
+                    })
+                    .collect();
+                assert!(core.len() >= 4, "{dt:?} {level:?}");
+                for tab in core {
                     app.tab = tab;
                     let tag = format!("{dt:?} {level:?} w={width} tab={tab:?}");
                     let size = vec2(width, 900.0);

@@ -488,9 +488,107 @@ mod tests {
         assert!(go_next(&mut p, &m, &mut tab));
         assert_eq!(tab, Tab::Weight);
         assert_eq!(p.step_states[0], WizardStepState::Completed);
+        let e = entries(&p, &m, tab);
+        let mission = e.iter().find(|x| x.tab == Tab::Mission).unwrap();
+        assert_eq!(mission.visual, StepVisual::Done);
+        let weight = e.iter().find(|x| x.tab == Tab::Weight).unwrap();
+        assert_eq!(weight.visual, StepVisual::Current);
         assert!(go_back(&mut p, &mut tab));
         assert_eq!(tab, Tab::Mission);
         assert!(!go_back(&mut p, &mut tab));
+    }
+
+    /// "Next" walks the visible list one entry at a time (no skipping, same order and numbers as
+    /// the left panel) at every level and for every vehicle type; "Back" walks it in reverse.
+    #[test]
+    fn next_visits_every_visible_step_in_order() {
+        for dt in DroneType::ALL {
+            for level in UiLevel::ALL {
+                let (mut p, m) = setup(dt);
+                p.set_ui_level(level);
+                let visible: Vec<Tab> = entries(&p, &m, Tab::Mission)
+                    .into_iter()
+                    .map(|e| e.tab)
+                    .collect();
+                assert_eq!(guided_tabs(&p), visible, "{dt:?} {level:?}");
+                assert_eq!(visible, Tab::tabs_for_level(dt, level), "{dt:?} {level:?}");
+                let mut tab = visible[0];
+                let mut visited = vec![tab];
+                while go_next(&mut p, &m, &mut tab) {
+                    visited.push(tab);
+                    let e = entries(&p, &m, tab);
+                    let cur = e.iter().find(|x| x.selected).unwrap();
+                    assert_eq!(cur.tab, tab);
+                    assert_eq!(cur.number, visited.len(), "{dt:?} {level:?} {tab:?}");
+                    assert!(visited.len() <= visible.len(), "{dt:?} {level:?}");
+                }
+                assert_eq!(visited, visible, "{dt:?} {level:?}");
+                let mut back = vec![tab];
+                while go_back(&mut p, &mut tab) {
+                    back.push(tab);
+                }
+                back.reverse();
+                assert_eq!(back, visible, "{dt:?} {level:?}");
+            }
+        }
+    }
+
+    /// The optimizer is the optional last step: right after the summary, right before the
+    /// simulator, and "Next" leaves it without running anything.
+    #[test]
+    fn optimizer_is_the_optional_step_before_the_simulator() {
+        for dt in DroneType::ALL {
+            for level in UiLevel::ALL {
+                let (mut p, m) = setup(dt);
+                p.set_ui_level(level);
+                let list = guided_tabs(&p);
+                let opt = list.iter().position(|t| *t == Tab::Optimizer).unwrap();
+                assert_eq!(list[opt + 1], Tab::FlightSim, "{dt:?} {level:?}");
+                assert_eq!(Tab::Optimizer.phase(), Tab::FlightSim.phase());
+                assert!(
+                    list.iter().position(|t| *t == Tab::Summary).unwrap() < opt,
+                    "{dt:?} {level:?}"
+                );
+                if level == UiLevel::Simple {
+                    assert_eq!(
+                        &list[list.len() - 3..],
+                        &[Tab::Summary, Tab::Optimizer, Tab::FlightSim]
+                    );
+                }
+                let before = p.clone();
+                let mut tab = Tab::Optimizer;
+                assert!(can_go_next(&p, &m, tab), "{dt:?} {level:?}");
+                assert!(go_next(&mut p, &m, &mut tab));
+                assert_eq!(tab, Tab::FlightSim);
+                // Skipping the optimizer changes no design value.
+                let mut a = p.clone();
+                a.wizard_step = before.wizard_step;
+                a.step_states = before.step_states.clone();
+                assert_eq!(a.to_json().unwrap(), before.to_json().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn entries_have_one_selected_and_first_is_current() {
+        for dt in DroneType::ALL {
+            for level in UiLevel::ALL {
+                let (mut p, m) = setup(dt);
+                p.set_ui_level(level);
+                let e = entries(&p, &m, Tab::Mission);
+                assert_eq!(e.iter().filter(|x| x.selected).count(), 1);
+                assert_eq!(e[0].tab, Tab::Mission);
+                assert_eq!(e[0].visual, StepVisual::Current);
+                for (i, x) in e.iter().enumerate() {
+                    assert_eq!(x.number, i + 1, "{dt:?} {level:?}");
+                    assert!(
+                        !x.title.starts_with("Adım") && !x.title.starts_with("Step"),
+                        "{}",
+                        x.title
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -514,6 +612,9 @@ mod tests {
         assert_eq!(aero_entry.locked_reason.unwrap().0, StepId::Weight);
 
         let mut tab = Tab::Weight;
+        assert!(!can_go_next(&p, &m, tab));
+        assert!(!go_next(&mut p, &m, &mut tab));
+        assert_eq!(tab, Tab::Weight);
         assert!(!select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::Aero)));
         assert_eq!(tab, Tab::Weight);
 
@@ -602,6 +703,29 @@ mod tests {
         assert!(go_to_step(&mut p, &mut tab, &m, StepId::Stability));
         assert_eq!(tab, Tab::Stability);
         assert_eq!(p.ui_level, UiLevel::Advanced);
+        // Every step of every type leads to a tab that exists for that type.
+        for dt in DroneType::ALL {
+            for s in wizard::steps_for(dt) {
+                let t = tab_for_step(s, dt).expect("step has a tab");
+                assert!(Tab::tabs_for(dt).contains(&t), "{dt:?} {s:?} -> {t:?}");
+            }
+        }
+    }
+
+    /// The simulator is an entry of the list; choosing another entry leaves it.
+    #[test]
+    fn choosing_another_entry_leaves_the_simulator() {
+        for dt in DroneType::ALL {
+            let (mut p, m) = setup(dt);
+            let e = entries(&p, &m, Tab::FlightSim);
+            assert!(e.iter().any(|x| x.tab == Tab::FlightSim && x.selected));
+            let mut tab = Tab::FlightSim;
+            assert!(select(&mut p, &mut tab, &m, NavTarget::Tab(Tab::Mission)));
+            assert_eq!(tab, Tab::Mission);
+            let mut tab = Tab::FlightSim;
+            assert!(leave_sim(&mut tab));
+            assert_eq!(tab, Tab::Summary);
+        }
     }
 
     fn sample_projects() -> Vec<Project> {
