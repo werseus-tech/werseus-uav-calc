@@ -424,7 +424,12 @@ impl TeacherUiState {
         // 1. Matematiksel Formül
         ui.strong(t("teach.why_formula_label"));
         tinted_frame(tk, tk.surface_alt).show(ui, |ui| {
-            ui.monospace(RichText::new(&expl.formula).strong().color(tk.text));
+            let style = crate::ui::math::MathStyle {
+                size: theme::font::SUBHEAD + 1.5,
+                color: tk.text,
+                sub_color: tk.success,
+            };
+            crate::ui::math::show_formula(ui, &expl.formula_tex, &expl.formula, &style);
         });
 
         ui.add_space(space::XS);
