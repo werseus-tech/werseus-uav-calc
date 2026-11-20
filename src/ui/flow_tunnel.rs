@@ -175,6 +175,11 @@ pub fn show(
     let tk = theme::tokens(ui);
     section_header(ui, t("tab_flowtunnel"));
     components::banner(ui, Status::Info, t("ft.qualitative"));
+    ui.label(
+        egui::RichText::new(t("ft.lbm_vs_panel"))
+            .size(theme::font::CAPTION)
+            .color(tk.text_weak),
+    );
     ui.add_space(space::XS);
 
     if st.start_error {

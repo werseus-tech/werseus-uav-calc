@@ -772,3 +772,101 @@ fn hand_launch_has_no_wheels_in_physics_or_geometry() {
         );
     }
 }
+
+#[test]
+fn mountains_air_start_clears_the_terrain_ahead() {
+    // Regression: the airborne start used to spawn 60 m above the valley floor and fly into
+    // the ridge within seconds. The spawn is now high enough for the first minute of flight.
+    for s in [
+        Sample::FixedWing,
+        Sample::FlyingWing,
+        Sample::Vtol,
+        Sample::Quad,
+    ] {
+        let (p, m) = project(s);
+        for mode in [ControlMode::Stabilized, ControlMode::Manual] {
+            let mut sim = sim_for_project_with(
+                &p,
+                &m,
+                StartPosition::Air,
+                default_takeoff_for(&p),
+                EnvironmentKind::Mountains,
+            );
+            sim.mode = mode;
+            let mut min_agl = f64::MAX;
+            for _ in 0..(20.0 / DT) as usize {
+                sim.step();
+                min_agl = min_agl.min(sim.telemetry.agl);
+                if sim.is_crashed() {
+                    break;
+                }
+            }
+            assert!(
+                !sim.is_crashed() && min_agl > 5.0,
+                "{s:?} {mode:?}: {:?}, lowest {min_agl:.1} m AGL",
+                sim.status
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_environment_restarts_and_clears_a_crash() {
+    let mut sim = sim(Sample::Quad, StartPosition::Air);
+    sim.mode = ControlMode::Manual;
+    sim.input.throttle = 0.0;
+    run(&mut sim, 10.0);
+    assert!(sim.is_crashed());
+    sim.set_environment(EnvironmentKind::Mountains);
+    assert!(!sim.is_crashed(), "{:?}", sim.status);
+    assert_eq!(sim.t, 0.0);
+    assert_eq!(sim.env, EnvironmentKind::Mountains);
+    run(&mut sim, 2.0);
+    assert!(!sim.is_crashed());
+}
+
+#[test]
+fn extreme_atmosphere_and_wind_settings_stay_finite() {
+    // Out-of-range requests are clamped; the flight must stay numerically sane (a crash or a
+    // failure to climb in very thin air is allowed, a panic or NaN is not).
+    for s in ALL {
+        for (fe, dt) in [
+            (0.0, -40.0),
+            (0.0, 40.0),
+            (5000.0, 40.0),
+            (5000.0, -40.0),
+            (-100.0, f64::NAN),
+        ] {
+            for wind in [
+                WindConfig::default(),
+                WindConfig {
+                    speed: 15.0,
+                    from_deg: 90.0,
+                    turbulence: 1.0,
+                },
+            ] {
+                for start in [StartPosition::Air, StartPosition::Ground] {
+                    let mut sim = sim(s, start);
+                    sim.set_wind(wind);
+                    sim.set_atmosphere(fe, dt);
+                    assert!(sim.isa_dt.abs() <= 30.0 && sim.params.field_elevation <= 4500.0);
+                    sim.input.throttle = 1.0;
+                    run(&mut sim, 3.0);
+                    let t = sim.telemetry;
+                    let what = format!("{s:?} {start:?} {fe} m {dt} K wind {}", wind.speed);
+                    assert_sane(&sim, &what);
+                    assert!(
+                        t.rho.is_finite()
+                            && t.rho > 0.5
+                            && t.pressure.is_finite()
+                            && t.temperature.is_finite()
+                            && t.density_altitude.is_finite()
+                            && t.power.is_finite()
+                            && t.thrust.is_finite(),
+                        "{what}: {t:?}"
+                    );
+                }
+            }
+        }
+    }
+}

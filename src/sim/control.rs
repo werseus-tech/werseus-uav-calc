@@ -68,8 +68,9 @@ pub struct CtrlContext<'a> {
     pub agl: f64,
     pub on_ground: bool,
     pub rho: f64,
-    /// Battery voltage factor on available thrust (1.0 nominal).
-    pub k_batt: f64,
+    /// Available static full-throttle thrust of the lift rotors relative to their design value
+    /// `t_max` (battery voltage and air density; 1.0 at the design point).
+    pub k_avail: f64,
     pub input: PilotInput,
     pub mode: ControlMode,
     pub phase: VtolPhase,
@@ -81,7 +82,7 @@ pub struct CtrlContext<'a> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Actuators {
-    /// Thrust fraction command per rotor in [0, 1] (same order as `params.rotors`).
+    /// Throttle (ESC duty) command per rotor in [0, 1] (same order as `params.rotors`).
     pub rotor: Vec<f64>,
     pub surfaces: Surfaces,
 }
@@ -249,7 +250,7 @@ impl Autopilot {
             .enumerate()
             .filter(|(_, r)| r.lift)
             .filter(|(k, _)| !c.known_failed.get(*k).copied().unwrap_or(false))
-            .map(|(_, r)| r.t_max * c.k_batt)
+            .map(|(_, r)| r.t_max * c.k_avail)
             .sum();
         let tilt = (phi.cos() * theta.cos()).clamp(0.5, 1.0);
         let collective = if stabilized {
@@ -278,21 +279,23 @@ impl Autopilot {
         } else {
             self.vz_i = 0.0;
             self.alt_hold = None;
-            inp.throttle * lift.iter().map(|r| r.t_max * c.k_batt).sum::<f64>()
+            inp.throttle * lift.iter().map(|r| r.t_max * c.k_avail).sum::<f64>()
         };
         let collective = collective.clamp(0.0, t_avail.max(0.0));
         if c.on_ground && collective <= 0.0 {
             self.rate_i = V3::ZERO;
         }
 
-        let thrusts = allocate(p, c.known_failed, c.k_batt, collective, torque);
+        let thrusts = allocate(p, c.known_failed, c.k_avail, collective, torque);
         p.rotors
             .iter()
             .enumerate()
             .map(|(k, r)| {
                 if r.lift {
-                    let tmax = (r.t_max * c.k_batt).max(1e-6);
-                    (thrusts[k] / tmax).clamp(0.0, 1.0)
+                    // Static thrust grows roughly with the square of the throttle (rpm follows
+                    // the motor voltage), so the duty for a thrust fraction is its square root.
+                    let tmax = (r.t_max * c.k_avail).max(1e-6);
+                    (thrusts[k] / tmax).clamp(0.0, 1.0).sqrt()
                 } else {
                     0.0
                 }
@@ -457,7 +460,7 @@ fn invert(a: &mut [[f64; 4]; 4], dim: usize) -> Option<[[f64; 4]; 4]> {
 pub fn allocate(
     p: &VehicleParams,
     failed: &[bool],
-    k_batt: f64,
+    k_avail: f64,
     collective: f64,
     torque: V3,
 ) -> Vec<f64> {
@@ -466,13 +469,13 @@ pub fn allocate(
         * p.rotors
             .iter()
             .filter(|r| r.lift)
-            .map(|r| r.t_max * k_batt * r.k_q)
+            .map(|r| r.t_max * k_avail * r.k_q)
             .sum::<f64>();
     let torque = V3::new(torque.x, torque.y, torque.z.clamp(-yaw_cap, yaw_cap));
     // Attitude has priority: lower the collective until the torque is achieved.
     let mut last = Vec::new();
     for scale in [1.0, 0.85, 0.7, 0.55, 0.4, 0.25] {
-        let t = allocate_once(p, failed, k_batt, collective * scale, torque);
+        let t = allocate_once(p, failed, k_avail, collective * scale, torque);
         let mut achieved = V3::ZERO;
         for (k, r) in p.rotors.iter().enumerate() {
             if r.lift {
@@ -492,7 +495,7 @@ pub fn allocate(
 fn allocate_once(
     p: &VehicleParams,
     failed: &[bool],
-    k_batt: f64,
+    k_avail: f64,
     collective: f64,
     torque: V3,
 ) -> Vec<f64> {
@@ -509,7 +512,7 @@ fn allocate_once(
         let r = &p.rotors[k];
         [1.0, -r.pos.y, r.pos.x, r.spin * r.k_q]
     };
-    let tmax = |k: usize| p.rotors[k].t_max * k_batt;
+    let tmax = |k: usize| p.rotors[k].t_max * k_avail;
     let desired = [collective, torque.x, torque.y, torque.z];
     // Minimum-norm solution over `free` for `target` using the effectiveness `rows`.
     let solve = |free: &[usize], target: [f64; 4], rows: &[usize]| -> Option<Vec<f64>> {

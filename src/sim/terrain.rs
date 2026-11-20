@@ -374,8 +374,10 @@ impl EnvironmentKind {
     /// Wheel rolling resistance coefficient at NED `(x, y)`.
     pub fn rolling_mu(self, x: f64, y: f64) -> f64 {
         match self.surface_at(x, y) {
-            SurfaceType::Asphalt | SurfaceType::Concrete => 0.035,
-            SurfaceType::Grass => 0.085,
+            SurfaceType::Asphalt | SurfaceType::Concrete => {
+                crate::physics::constants::ROLLING_MU_PAVED
+            }
+            SurfaceType::Grass => crate::physics::constants::ROLLING_MU_GRASS,
             SurfaceType::Rock | SurfaceType::Snow => 0.11,
         }
     }

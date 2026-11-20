@@ -37,6 +37,9 @@ pub struct ChaseView {
     pub yaw_offset: f32,
     pub pitch: f32,
     pub zoom: f32,
+    /// Wind streak particles (render world, metres) and their random generator state.
+    streaks: Vec<Vec3>,
+    streak_rng: u64,
 }
 
 impl Default for ChaseView {
@@ -58,8 +61,91 @@ impl Default for ChaseView {
             yaw_offset: 0.0,
             pitch: 0.28,
             zoom: 1.0,
+            streaks: Vec::new(),
+            streak_rng: 0x9E37_79B9_7F4A_7C15,
         }
     }
+}
+
+/// Number of wind streak particles around the aircraft.
+const STREAK_COUNT: usize = 70;
+/// Seconds of air travel one streak shows (its length is wind speed times this).
+const STREAK_SECONDS: f32 = 0.35;
+/// Wind sock position (NED x, y) next to the spawn point [m] and pole height [m].
+const SOCK_NED: (f64, f64) = (-12.0, 14.0);
+const SOCK_POLE: f32 = 4.0;
+/// Wind speed at which the sock flies horizontally (15 kt, the usual full-scale sock).
+const SOCK_FULL_SPEED: f64 = 7.7;
+
+/// Camera eye kept clear of the terrain: above the ground around the eye (the rendered
+/// mountain mesh interpolates between vertices 10-20 m apart, so a neighbourhood is
+/// sampled, not one point) and with a clear line of sight to the target.
+pub fn clear_terrain(env: EnvironmentKind, eye: Vec3, target: Vec3) -> Vec3 {
+    let ground = |x: f32, y: f32| env.ground_height(x as f64, -y as f64) as f32;
+    let (margin, radius) = if env == EnvironmentKind::Mountains {
+        (2.5, 12.0)
+    } else {
+        (0.35, 0.0)
+    };
+    let mut eye = eye;
+    let mut h = ground(eye.x, eye.y);
+    if radius > 0.0 {
+        for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            h = h.max(ground(eye.x + dx * radius, eye.y + dy * radius));
+        }
+    }
+    eye.z = eye.z.max(h + margin);
+    if env == EnvironmentKind::Mountains {
+        // Raise the eye until the sight line to the target clears the ridges in between
+        // (points close to the target are skipped: a crashed aircraft sits in the slope).
+        for i in 2..10 {
+            let f = i as f32 / 10.0;
+            let pt = target + (eye - target) * f;
+            let g = ground(pt.x, pt.y) + margin;
+            if pt.z < g {
+                eye.z += (g - pt.z) / f;
+            }
+        }
+    }
+    eye
+}
+
+/// True when the terrain blocks the line of sight from the camera `eye` to the point `p`
+/// (render world). Used for the wind cues, which are painted over the 3D image without a
+/// depth test.
+pub fn terrain_hides(env: EnvironmentKind, eye: Vec3, p: Vec3) -> bool {
+    const SAMPLES: usize = 16;
+    (1..SAMPLES).any(|i| {
+        let pt = eye + (p - eye) * (i as f32 / SAMPLES as f32);
+        (pt.z as f64) < env.ground_height(pt.x as f64, -pt.y as f64)
+    })
+}
+
+/// Clip-space projection to screen; `None` behind (or too close to) the camera.
+fn project(vp: &Mat4, p: Vec3, rect: Rect) -> Option<egui::Pos2> {
+    let c = &vp.cols;
+    let x = c[0][0] * p.x + c[1][0] * p.y + c[2][0] * p.z + c[3][0];
+    let y = c[0][1] * p.x + c[1][1] * p.y + c[2][1] * p.z + c[3][1];
+    let w = c[0][3] * p.x + c[1][3] * p.y + c[2][3] * p.z + c[3][3];
+    if w < 0.1 {
+        return None;
+    }
+    let (nx, ny) = (x / w, y / w);
+    if nx.abs() > 1.5 || ny.abs() > 1.5 {
+        return None;
+    }
+    Some(egui::pos2(
+        rect.left() + (nx * 0.5 + 0.5) * rect.width(),
+        rect.top() + (0.5 - ny * 0.5) * rect.height(),
+    ))
+}
+
+/// Uniform random number in [0, 1) from a xorshift state.
+fn next_unit(state: &mut u64) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    ((*state >> 40) as f32) / ((1u64 << 24) as f32)
 }
 
 /// Deflection angle [rad] for a control surface part after the mixer.
@@ -297,10 +383,9 @@ impl ChaseView {
         let hd = self.cam_heading as f32 + self.yaw_offset;
         let fwd = Vec3::new(hd.cos(), -hd.sin(), 0.0);
         let pitch = self.pitch.clamp(-0.2, 1.4);
-        let mut eye = pos - fwd * (dist * pitch.cos()) + Vec3::Z * (dist * pitch.sin());
-        let eye_ground = sim.env.ground_height(eye.x as f64, -eye.y as f64) as f32;
-        eye.z = eye.z.max(eye_ground + 0.35);
+        let eye = pos - fwd * (dist * pitch.cos()) + Vec3::Z * (dist * pitch.sin());
         let target = pos + Vec3::Z * (radius * 0.15);
+        let eye = clear_terrain(sim.env, eye, target);
         let view = Mat4::look_at(eye, target, Vec3::Z);
         let proj = Mat4::perspective(50f32.to_radians(), aspect, 0.08, 3000.0);
         let world_vp_mat = proj * view;
@@ -475,6 +560,132 @@ impl ChaseView {
             rect,
             callback: Arc::new(cb),
         });
+        // Wind cues drawn over the 3D view: streaks moving with the air and a wind sock.
+        self.paint_wind(&painter, rect, &world_vp_mat, sim, eye, pos, radius, dt, tk);
+    }
+
+    /// Wind streaks around the aircraft (they drift with the local air velocity, including
+    /// turbulence and gusts) and a wind sock at the field that flies with the mean wind.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_wind(
+        &mut self,
+        painter: &egui::Painter,
+        rect: Rect,
+        vp: &Mat4,
+        sim: &Sim,
+        eye: Vec3,
+        pos: Vec3,
+        radius: f32,
+        dt: f32,
+        tk: &Tokens,
+    ) {
+        let half = (radius * 14.0).clamp(18.0, 60.0);
+        let agl_air = sim.telemetry.agl.max(0.5);
+        let w = ned_to_render(sim.wind.velocity(agl_air));
+        let speed = w.length();
+        let rng = &mut self.streak_rng;
+        if self.streaks.len() != STREAK_COUNT {
+            self.streaks = (0..STREAK_COUNT)
+                .map(|_| {
+                    pos + Vec3::new(
+                        (next_unit(rng) * 2.0 - 1.0) * half,
+                        (next_unit(rng) * 2.0 - 1.0) * half,
+                        (next_unit(rng) * 2.0 - 1.0) * half * 0.5,
+                    )
+                })
+                .collect();
+        }
+        let step = w * dt.clamp(0.0, 0.1);
+        let env = sim.env;
+        let col = if sim.wind.gust_active() {
+            tk.warning
+        } else if tk.dark {
+            egui::Color32::from_rgb(220, 232, 245)
+        } else {
+            egui::Color32::from_rgb(40, 60, 90)
+        };
+        for sp in self.streaks.iter_mut() {
+            // Drift with the air; keep the cloud centred on the aircraft (re-seed a particle
+            // that leaves the box on the opposite side) and above the ground.
+            let mut q = *sp + step;
+            let rel = q - pos;
+            let mut wrapped = false;
+            if rel.x.abs() > half {
+                q.x = pos.x - rel.x.signum() * half * (0.6 + 0.4 * next_unit(rng));
+                q.y = pos.y + (next_unit(rng) * 2.0 - 1.0) * half;
+                wrapped = true;
+            }
+            if rel.y.abs() > half {
+                q.y = pos.y - rel.y.signum() * half * (0.6 + 0.4 * next_unit(rng));
+                q.x = pos.x + (next_unit(rng) * 2.0 - 1.0) * half;
+                wrapped = true;
+            }
+            if rel.z.abs() > 0.5 * half {
+                q.z = pos.z + (next_unit(rng) * 2.0 - 1.0) * 0.5 * half;
+                wrapped = true;
+            }
+            let g = env.ground_height(q.x as f64, -q.y as f64) as f32 + 0.5;
+            if q.z < g {
+                q.z = g + next_unit(rng) * 3.0;
+                wrapped = true;
+            }
+            *sp = q;
+            if wrapped || speed < 0.3 {
+                continue;
+            }
+            // The cues are painted over the 3D image, so a streak behind a ridge is skipped.
+            if terrain_hides(env, eye, q) {
+                continue;
+            }
+            let tail = q - w * STREAK_SECONDS;
+            if let (Some(a), Some(b)) = (project(vp, tail, rect), project(vp, q, rect)) {
+                let d = (q - pos).length() / half;
+                let alpha = (1.0 - d).clamp(0.15, 0.85);
+                painter.line_segment([a, b], egui::Stroke::new(1.3, col.gamma_multiply(alpha)));
+            }
+        }
+
+        // Wind sock: pole at the field, cone pointing downwind, drooping in light wind.
+        let g = env.ground_height(SOCK_NED.0, SOCK_NED.1);
+        let base = ned_to_render(V3::new(SOCK_NED.0, SOCK_NED.1, -g));
+        let top = base + Vec3::Z * SOCK_POLE;
+        let mean = ned_to_render(sim.wind.velocity(SOCK_POLE as f64));
+        let horiz = Vec3::new(mean.x, mean.y, 0.0);
+        let hs = horiz.length();
+        let fly = (hs as f64 / SOCK_FULL_SPEED).clamp(0.0, 1.0) as f32;
+        let dir_h = if hs > 1e-3 {
+            horiz * (1.0 / hs)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let droop = (1.0 - fly) * 1.3;
+        let axis = (dir_h * fly.max(0.15) - Vec3::Z * droop).normalized() * 1.6;
+        let tip = top + axis;
+        if terrain_hides(env, eye, top) {
+            return;
+        }
+        if let (Some(pb), Some(pt), Some(ptip)) = (
+            project(vp, base, rect),
+            project(vp, top, rect),
+            project(vp, tip, rect),
+        ) {
+            painter.line_segment([pb, pt], egui::Stroke::new(1.5, tk.text_weak));
+            let orange = egui::Color32::from_rgb(240, 120, 30);
+            let d = ptip - pt;
+            let len = d.length().max(1.0);
+            let n = egui::vec2(-d.y, d.x) / len;
+            let open = (len * 0.25).clamp(2.0, 9.0);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pt + n * open,
+                    ptip + n * open * 0.35,
+                    ptip - n * open * 0.35,
+                    pt - n * open,
+                ],
+                orange,
+                egui::Stroke::new(1.0, egui::Color32::WHITE),
+            ));
+        }
     }
 }
 
@@ -686,5 +897,80 @@ mod tests {
         idxs.sort_unstable();
         idxs.dedup();
         assert_eq!(idxs.len(), sim.params.rotors.len());
+    }
+
+    #[test]
+    fn camera_eye_stays_above_mountains_with_a_clear_sight_line() {
+        let env = EnvironmentKind::Mountains;
+        let ground = |v: Vec3| env.ground_height(v.x as f64, -v.y as f64) as f32;
+        let mut checked = 0;
+        for ix in 0..40 {
+            for iy in -20..20 {
+                let (x, y) = (ix as f32 * 25.0, iy as f32 * 25.0);
+                let h = env.ground_height(x as f64, -y as f64) as f32;
+                if h < 30.0 {
+                    continue;
+                }
+                // Aircraft just above a slope, camera behind and below the hill surface.
+                let target = Vec3::new(x, y, h + 0.5);
+                let eye = Vec3::new(x - 20.0, y + 5.0, h - 15.0);
+                let e = clear_terrain(env, eye, target);
+                assert!(e.z >= ground(e) + 2.0, "eye below ground at ({x}, {y})");
+                for i in 2..10 {
+                    let f = i as f32 / 10.0;
+                    let pt = target + (e - target) * f;
+                    assert!(
+                        pt.z >= ground(pt),
+                        "sight line blocked at ({x}, {y}), f={f}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 10, "only {checked} slope points");
+        // Flat environments keep the old small clearance.
+        let e = clear_terrain(
+            EnvironmentKind::OpenField,
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(5.0, 0.0, 1.0),
+        );
+        assert!((e.z - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wind_cues_behind_a_ridge_are_hidden() {
+        let env = EnvironmentKind::Mountains;
+        let ground = |x: f32, y: f32| env.ground_height(x as f64, -y as f64) as f32;
+        // Find a high point: a point low on the far side is hidden from a low eye on this side.
+        let (mut best, mut hx, mut hy) = (f32::MIN, 0.0, 0.0);
+        for ix in 0..60 {
+            for iy in -30..30 {
+                let (x, y) = (ix as f32 * 20.0, iy as f32 * 20.0);
+                let h = ground(x, y);
+                if h > best {
+                    (best, hx, hy) = (h, x, y);
+                }
+            }
+        }
+        assert!(best > 50.0, "no ridge found ({best} m)");
+        let eye = Vec3::new(hx - 300.0, hy, ground(hx - 300.0, hy) + 2.0);
+        let behind = Vec3::new(hx + 300.0, hy, ground(hx + 300.0, hy) + 2.0);
+        assert!(
+            eye.z < best - 10.0 && behind.z < best - 10.0,
+            "{eye:?} {behind:?} {best}"
+        );
+        assert!(terrain_hides(env, eye, behind));
+        // Clear air above everything is never hidden; flat ground hides nothing above it.
+        let sky = Vec3::new(hx, hy, best + 500.0);
+        assert!(!terrain_hides(
+            env,
+            Vec3::new(hx - 10.0, hy, best + 400.0),
+            sky
+        ));
+        assert!(!terrain_hides(
+            EnvironmentKind::OpenField,
+            Vec3::new(0.0, 0.0, 2.0),
+            Vec3::new(50.0, 10.0, 3.0)
+        ));
     }
 }

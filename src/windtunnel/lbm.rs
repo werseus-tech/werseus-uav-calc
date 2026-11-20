@@ -275,6 +275,35 @@ impl Lattice {
         self.g.copy_from_slice(&self.f);
     }
 
+    /// Katı hücrelere etkiyen toplam kuvvet (kafes birimi, [Fx, Fy]); momentum değişimi
+    /// yöntemi (Ladd 1994; Krüger vd. 2017, Böl. 5.4): duran duvarda yarı-yol geri sekmede
+    /// akışkan düğümden katıya giden her bağ `2 f_i* c_i` momentum aktarır (`f*` çarpışma
+    /// sonrası dağılım). Yalnız tanı ve doğrulama içindir; canlı tünel kuvvet göstermez.
+    pub fn solid_force(&self) -> [f64; 2] {
+        let (nx, ny) = (self.cfg.nx as i64, self.cfg.ny as i64);
+        let (mut fx, mut fy) = (0.0, 0.0);
+        for y in 0..ny {
+            for x in 0..nx {
+                let k = (y * nx + x) as usize;
+                if self.cell[k] == SOLID {
+                    continue;
+                }
+                for i in 1..Q {
+                    let (xx, yy) = (x + CX[i] as i64, y + CY[i] as i64);
+                    if xx < 0 || yy < 0 || xx >= nx || yy >= ny {
+                        continue;
+                    }
+                    if self.cell[(yy * nx + xx) as usize] == SOLID {
+                        let m = 2.0 * self.f[k * Q + i];
+                        fx += m * CX[i] as f64;
+                        fy += m * CY[i] as f64;
+                    }
+                }
+            }
+        }
+        [fx, fy]
+    }
+
     /// Toplam kütle (akışkan + gözenekli hücreler).
     pub fn total_mass(&self) -> f64 {
         let mut m = 0.0;

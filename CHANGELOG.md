@@ -5,6 +5,14 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 
 ## [Unreleased]
 
+### Changed
+- **Uçuş simülatörü hesaplarla tutarlı**: motor, ESC, pervane ve pil artık itki eğrileri sekmesindeki modelle çalışır; itki, devir ve güç irtifaya ve hava sıcaklığına göre değişir. Pist yüksekliği ve ISA sıcaklık farkı (sıcak/soğuk gün) ayarı; göstergede basınç, sıcaklık, yoğunluk ve yoğunluk irtifası. Simülatörde hesapla karşılaştırma tablosu (tutunma kaybı hızı, kalkış koşusu, tırmanma, süzülme, seyir/askı gücü, uçuş süresi, statik itki) ve bunları örnek projelerde sınayan otomatik testler.
+- **Rüzgâr görünümü**: 3D görünümde rüzgârla akan çizgiler ve rüzgâr tulumu; göstergede yön, hız ve hamle uyarısı.
+- **Rüzgâr tüneli**: canlı tünelin panel yöntemiyle karşılaştırması (eğilim aynı, kaldırma eğimi düşük, sürükleme yüksek) ekranda ve testte belirtildi.
+
+### Fixed
+- Dağ ortamında havadan başlangıçta uçak birkaç saniyede araziye çarpıyordu; başlangıç yüksekliği ilk uçuş yolundaki araziye göre seçilir. Kamera araziye girmez; ortam değiştirince uçuş (ve kaza durumu) sıfırlanır.
+
 ## [0.0.2] - 2026-11-18
 
 Tasarımdan teste uzanan analiz ekranları, uçuş simülatörü ve canlı rüzgâr tüneli.

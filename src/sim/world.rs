@@ -8,7 +8,7 @@ use super::env::{Wind, WindConfig};
 use super::math::{Inertia, Quat, V3};
 use super::terrain::EnvironmentKind;
 use super::vehicle::{ContactKind, TakeoffMode, VehicleParams};
-use crate::calc::atmosphere::{G, isa};
+use crate::calc::atmosphere::{Atmo, G, density_altitude, isa_dt};
 
 /// Fixed physics step [s] (400 Hz).
 pub const DT: f64 = 1.0 / 400.0;
@@ -17,6 +17,25 @@ const MAX_RATE: f64 = 40.0;
 const SERVO_RATE: f64 = 6.0; // full travel (-1..1) in ~0.33 s
 const FAILSAFE_DELAY: f64 = 0.2;
 const GEAR_DEFLECTION: f64 = 0.01;
+/// Upper bound of the trim solver's propeller speed relative to the static reference speed
+/// (a propeller unloads and spins faster in forward flight).
+const TRIM_N_MAX: f64 = 2.0;
+/// Open-circuit pack voltage over nominal: `0.88 + 0.26 SOC` (linear Li-ion approximation;
+/// full pack 1.14 x nominal, empty 0.88 x nominal, nominal at [`SOC_NOMINAL_VOLTAGE`]).
+const OCV_EMPTY: f64 = 0.88;
+const OCV_SLOPE: f64 = 0.26;
+/// State of charge at which the open-circuit voltage equals the nominal pack voltage (the
+/// voltage the design calculations use).
+pub const SOC_NOMINAL_VOLTAGE: f64 = (1.0 - OCV_EMPTY) / OCV_SLOPE;
+/// ISA temperature offset range offered for hot / cold days [K].
+pub const ISA_DT_RANGE: (f64, f64) = (-30.0, 30.0);
+/// Spawn height above the terrain for an airborne start, and the clearance kept above the
+/// highest ground along the initial flight path [m].
+const AIR_START_AGL_WING: f64 = 60.0;
+const AIR_START_AGL_ROTOR: f64 = 15.0;
+const AIR_START_CLEARANCE: f64 = 40.0;
+/// Seconds of initial flight path checked for terrain clearance on an airborne start.
+const AIR_START_LOOKAHEAD: f64 = 60.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrashReason {
@@ -134,12 +153,30 @@ pub struct Telemetry {
     pub energy_used_wh: f64,
     pub motor_avg: f64,
     pub wind: V3,
+    /// Total rotor / propeller thrust [N].
+    pub thrust: f64,
+    /// Mean throttle (ESC duty) of the running motors in [0, 1].
+    pub duty_avg: f64,
+    /// Mean rotor speed of the running motors [rpm].
+    pub rpm_avg: f64,
+    /// Static pressure [Pa], temperature [K], density [kg/m^3] and density altitude [m] at
+    /// the aircraft.
+    pub pressure: f64,
+    pub temperature: f64,
+    pub rho: f64,
+    pub density_altitude: f64,
+    /// A discrete gust is active.
+    pub gust: bool,
 }
 
 struct Forces {
     f_world: V3,
     m_body: V3,
+    /// Power drawn from the cells (open-circuit voltage x battery current) [W].
     power: f64,
+    /// Battery current [A].
+    current: f64,
+    thrust: f64,
     aero: AeroOut,
 }
 
@@ -153,7 +190,15 @@ pub struct Sim {
     pub cg_offset: V3,
     pub state: RigidState,
     pub t: f64,
+    /// Rotor speed of each motor relative to its reference speed (full throttle, static,
+    /// design density, nominal voltage).
     pub motor_n: Vec<f64>,
+    /// Throttle (ESC duty) applied to each motor in the last step.
+    pub duty: Vec<f64>,
+    /// Battery current of the last step [A] (pack voltage sag).
+    i_batt: f64,
+    /// ISA temperature offset [K] (hot / cold day).
+    pub isa_dt: f64,
     motor_failed: Vec<bool>,
     fail_time: Option<f64>,
     pub surfaces: Surfaces,
@@ -177,6 +222,10 @@ pub struct Sim {
     pub telemetry: Telemetry,
     last_cmd: Actuators,
     start: StartPosition,
+    /// Spawn point (NED x, y) of the current run [m].
+    spawn: (f64, f64),
+    /// Ground roll of the last runway takeoff, from the start point to lift-off [m].
+    pub takeoff_roll: Option<f64>,
 }
 
 impl Sim {
@@ -195,6 +244,9 @@ impl Sim {
             state: RigidState::default(),
             t: 0.0,
             motor_n: vec![0.0; n],
+            duty: vec![0.0; n],
+            i_batt: 0.0,
+            isa_dt: 0.0,
             motor_failed: vec![false; n],
             fail_time: None,
             surfaces: Surfaces::default(),
@@ -217,6 +269,8 @@ impl Sim {
             telemetry: Telemetry::default(),
             last_cmd: Actuators::default(),
             start,
+            spawn: (0.0, 0.0),
+            takeoff_roll: None,
         };
         s.reset(start);
         s
@@ -233,6 +287,8 @@ impl Sim {
         self.cg_offset = V3::ZERO;
         self.t = 0.0;
         self.motor_n = vec![0.0; n];
+        self.duty = vec![0.0; n];
+        self.i_batt = 0.0;
         self.motor_failed = vec![false; n];
         self.fail_time = None;
         self.surfaces = Surfaces::default();
@@ -256,6 +312,8 @@ impl Sim {
             VtolPhase::Hover
         };
         let (sx, sy, sh) = self.env.spawn_position();
+        self.spawn = (sx, sy);
+        self.takeoff_roll = None;
         match start {
             StartPosition::Ground => {
                 let lowest = self
@@ -285,16 +343,19 @@ impl Sim {
                 if has_wing {
                     // Trim values for manual flying (state is restored afterwards).
                     let (st, surf, motors) = (self.state, self.surfaces, self.motor_n.clone());
+                    let duty = self.duty.clone();
                     self.trim_level(self.params.v_cruise);
                     self.state = st;
                     self.surfaces = surf;
                     self.motor_n = motors;
+                    self.duty = duty;
+                    self.i_batt = 0.0;
                 }
             }
             StartPosition::Air => {
-                let alt = if has_wing { 60.0 } else { 15.0 };
+                let alt = self.air_start_height(sx, sy, sh, has_wing);
                 self.state = RigidState {
-                    pos: V3::new(sx, sy, -(sh + alt)),
+                    pos: V3::new(sx, sy, -alt),
                     ..Default::default()
                 };
                 self.status = FlightStatus::Airborne;
@@ -303,13 +364,7 @@ impl Sim {
                     self.trim_level(self.params.v_cruise);
                     self.input.throttle = self.trim_throttle;
                 } else {
-                    // Available thrust includes the battery voltage factor (full pack).
-                    let t_tot: f64 =
-                        self.params.rotors.iter().map(|r| r.t_max).sum::<f64>() * self.k_batt();
-                    let n_h = (self.mass * G / t_tot.max(1e-6)).clamp(0.0, 1.0).sqrt();
-                    for m in self.motor_n.iter_mut() {
-                        *m = n_h;
-                    }
+                    self.settle_hover();
                     self.input.throttle = 0.5;
                 }
             }
@@ -326,17 +381,123 @@ impl Sim {
         self.start
     }
 
+    /// Spawn height (up, above the datum) for an airborne start at `(x, y)` over ground
+    /// height `h_ground`: the usual height above the spawn point, raised so that the initial
+    /// flight path (heading north at cruise speed for [`AIR_START_LOOKAHEAD`] seconds, plus a
+    /// margin to the sides) stays at least [`AIR_START_CLEARANCE`] above the terrain.
+    fn air_start_height(&self, x: f64, y: f64, h_ground: f64, has_wing: bool) -> f64 {
+        let agl = if has_wing {
+            AIR_START_AGL_WING
+        } else {
+            AIR_START_AGL_ROTOR
+        };
+        let mut h = h_ground + agl;
+        let reach = if has_wing {
+            self.params.v_cruise.max(5.0) * AIR_START_LOOKAHEAD
+        } else {
+            // A hovering start drifts little; still keep the camera clear of nearby slopes.
+            60.0
+        };
+        let steps = (reach / 10.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let d = reach * i as f64 / steps as f64;
+            for side in [-30.0, 0.0, 30.0] {
+                let g = self.env.ground_height(x + d, y + side);
+                // Only rising terrain matters; over flat ground the usual height is kept.
+                if g > h_ground + 0.5 {
+                    h = h.max(g + AIR_START_CLEARANCE);
+                }
+            }
+        }
+        h
+    }
+
+    /// Sets the lift rotors to the steady hover speed and throttle (airborne multirotor start).
+    fn settle_hover(&mut self) {
+        let lift: Vec<usize> = (0..self.params.rotors.len())
+            .filter(|&k| self.params.rotors[k].lift)
+            .collect();
+        if lift.is_empty() {
+            return;
+        }
+        let rho = self.rho();
+        let v_bus = self.open_circuit_voltage();
+        let t_each = self.mass * G / lift.len() as f64;
+        for &k in &lift {
+            let dr = &self.params.rotors[k].drive;
+            // The static thrust coefficient at zero advance is CT0.
+            let n = crate::physics::rotor::rpm_from_thrust(
+                t_each / dr.share.max(1e-9),
+                rho,
+                dr.prop.diameter_m,
+                dr.prop.ct0,
+            )
+            .unwrap_or(0.0)
+                / 60.0;
+            let duty = dr.duty_for_rps(n, 0.0, 0.0, rho, v_bus);
+            let n = dr.steady_rps(duty * v_bus, 0.0, 0.0, rho, n);
+            self.motor_n[k] = n / dr.n_ref;
+            self.duty[k] = duty;
+        }
+    }
+
+    /// Atmosphere at the aircraft (field elevation plus height above the field, with the ISA
+    /// temperature offset).
+    pub fn atmosphere(&self) -> Atmo {
+        self.atmosphere_at(self.state.pos.z)
+    }
+
+    fn atmosphere_at(&self, z_ned: f64) -> Atmo {
+        isa_dt(self.params.field_elevation + (-z_ned).max(0.0), self.isa_dt)
+    }
+
+    /// Field elevation [m] and ISA temperature offset [K]; restarts the flight (the trim and
+    /// hover state depend on the air density). The aircraft hardware stays as designed.
+    pub fn set_atmosphere(&mut self, field_elevation: f64, isa_dt: f64) {
+        let fe = if field_elevation.is_finite() {
+            field_elevation.clamp(0.0, 4500.0)
+        } else {
+            0.0
+        };
+        let dt = if isa_dt.is_finite() {
+            isa_dt.clamp(ISA_DT_RANGE.0, ISA_DT_RANGE.1)
+        } else {
+            0.0
+        };
+        self.params.field_elevation = fe;
+        self.isa_dt = dt;
+        self.reset(self.start);
+    }
+
+    /// Sets the battery state of charge (energy already used) without restarting.
+    pub fn set_soc(&mut self, soc: f64) {
+        let soc = if soc.is_finite() {
+            soc.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.energy_used_wh = (1.0 - soc) * self.params.battery.energy_wh;
+        if self.status == FlightStatus::Airborne && self.t == 0.0 {
+            // An airborne start is re-trimmed for the new pack voltage.
+            if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
+                self.trim_level(self.params.v_cruise);
+                self.input.throttle = self.trim_throttle;
+            } else if self.params.wing.is_none() {
+                self.settle_hover();
+            }
+        }
+        self.update_telemetry();
+    }
+
     pub fn set_wind(&mut self, cfg: WindConfig) {
         self.wind.cfg = cfg;
     }
 
+    /// Changes the environment and restarts the flight there (the spawn point, the terrain and
+    /// any crash belong to the old world).
     pub fn set_environment(&mut self, env: EnvironmentKind) {
         self.env = env;
-        if self.status == FlightStatus::OnGround && self.t == 0.0 {
-            self.reset(self.start);
-        } else {
-            self.update_telemetry();
-        }
+        self.reset(self.start);
     }
 
     /// Hand or catapult launch from the ground for fixed-wing aircraft without wheels.
@@ -428,24 +589,49 @@ impl Sim {
     }
 
     pub fn rho(&self) -> f64 {
-        isa(self.params.field_elevation + (-self.state.pos.z).max(0.0)).rho
+        self.atmosphere().rho
     }
 
-    fn k_batt(&self) -> f64 {
-        let soc = self.soc();
-        if soc <= 0.0 {
+    /// Open-circuit pack voltage at the current state of charge [V].
+    pub fn open_circuit_voltage(&self) -> f64 {
+        self.params.battery.v_nom * (OCV_EMPTY + OCV_SLOPE * self.soc())
+    }
+
+    /// Loaded bus voltage [V]: open-circuit voltage minus the sag over the pack resistance at
+    /// the last step's current.
+    fn bus_voltage(&self) -> f64 {
+        let v_oc = self.open_circuit_voltage();
+        (v_oc - self.i_batt * self.params.battery.r_ohm).max(0.5 * v_oc)
+    }
+
+    /// Available static full-throttle thrust of the lift rotors (or the propeller) relative to
+    /// the design value: changes with battery voltage and air density.
+    fn thrust_availability(&self) -> f64 {
+        if self.soc() <= 0.0 {
             return 0.0;
         }
-        let v = 0.88 + 0.26 * soc;
-        (v * v).min(1.1)
+        let Some(r) = self
+            .params
+            .rotors
+            .iter()
+            .find(|r| r.lift)
+            .or(self.params.rotors.first())
+        else {
+            return 1.0;
+        };
+        let (t, _) = r
+            .drive
+            .static_full_thrust(self.rho(), self.bus_voltage(), r.drive.n_ref);
+        (t / r.t_max.max(1e-9)).clamp(0.0, 3.0)
     }
 
     pub fn soc(&self) -> f64 {
         (1.0 - self.energy_used_wh / self.params.battery.energy_wh.max(1e-6)).clamp(0.0, 1.0)
     }
 
+    /// Loaded battery (bus) voltage [V].
     pub fn battery_voltage(&self) -> f64 {
-        self.params.battery.v_nom * (0.88 + 0.26 * self.soc())
+        self.bus_voltage()
     }
 
     fn known_failed(&self) -> Vec<bool> {
@@ -511,7 +697,7 @@ impl Sim {
             agl: tel.agl,
             on_ground: self.status == FlightStatus::OnGround,
             rho: self.rho(),
-            k_batt: self.k_batt(),
+            k_avail: self.thrust_availability(),
             input: self.input,
             mode: self.mode,
             phase: self.phase,
@@ -588,6 +774,12 @@ impl Sim {
             aileron: rate(self.surfaces.aileron, target.aileron),
             rudder: rate(self.surfaces.rudder, target.rudder),
         };
+        // Motors: the steady rotor speed for the commanded throttle at the current airspeed,
+        // air density and bus voltage, followed with the spin-up lag.
+        let rho = self.rho();
+        let v_bus = self.bus_voltage();
+        let empty = self.soc() <= 0.0;
+        let v_air_b = self.air_velocity_body(&self.state);
         for (k, r) in self.params.rotors.iter().enumerate() {
             let u = cmd.rotor.get(k).copied().unwrap_or(0.0);
             let u = if u.is_finite() {
@@ -595,9 +787,22 @@ impl Sim {
             } else {
                 0.0
             };
-            let n_cmd = if self.motor_failed[k] { 0.0 } else { u.sqrt() };
+            let duty = if self.motor_failed[k] || empty {
+                0.0
+            } else {
+                u
+            };
+            self.duty[k] = duty;
+            let (v_ax, v_ip) = self.rotor_inflow(r, v_air_b);
+            let n_ref = r.drive.n_ref;
+            let n_ss = if duty > 0.0 {
+                r.drive
+                    .steady_rps(duty * v_bus, v_ax, v_ip, rho, self.motor_n[k] * n_ref)
+            } else {
+                0.0
+            };
             let a = 1.0 - (-dt / r.tau).exp();
-            self.motor_n[k] += (n_cmd - self.motor_n[k]) * a;
+            self.motor_n[k] += (n_ss / n_ref - self.motor_n[k]) * a;
         }
         let airspeed = self.telemetry.airspeed;
         self.wind.update(dt, airspeed);
@@ -631,16 +836,29 @@ impl Sim {
             self.update_telemetry();
             return;
         }
-        // Battery: electrical energy over the step.
+        // Battery: energy drawn from the cells over the step.
         self.energy_used_wh += f1.power.max(0.0) * dt / 3600.0;
+        self.i_batt = f1.current.max(0.0);
         self.record_forces(&s0, &f1);
         self.state = next;
         self.t += dt;
+        let was_on_ground = self.status == FlightStatus::OnGround;
         self.update_ground_status(&s0);
+        if was_on_ground
+            && self.status == FlightStatus::Airborne
+            && self.takeoff_roll.is_none()
+            && self.start == StartPosition::Ground
+            && self.params.takeoff == TakeoffMode::Runway
+            && self.params.wing.is_some()
+            && self.t > 0.5
+        {
+            let d = (self.state.pos.x - self.spawn.0).hypot(self.state.pos.y - self.spawn.1);
+            self.takeoff_roll = Some(d);
+        }
         self.update_telemetry();
     }
 
-    /// Stores the force-derived telemetry (load factor, CL, stall, electrical power).
+    /// Stores the force-derived telemetry (load factor, CL, stall, electrical power, thrust).
     fn record_forces(&mut self, s: &RigidState, f: &Forces) {
         let load =
             (f.f_world - V3::new(0.0, 0.0, self.mass * G * self.grav())) * (1.0 / (self.mass * G));
@@ -648,6 +866,24 @@ impl Sim {
         self.telemetry.cl = f.aero.cl;
         self.telemetry.stall = f.aero.stall;
         self.telemetry.power = f.power;
+        self.telemetry.current = f.current;
+        self.telemetry.thrust = f.thrust;
+    }
+
+    /// Air-relative velocity in body axes [m/s] (including wind, gust and turbulence).
+    fn air_velocity_body(&self, s: &RigidState) -> V3 {
+        let agl = -s.pos.z - self.env.ground_height(s.pos.x, s.pos.y);
+        s.q.rotate_inv(s.vel - self.wind.velocity(agl))
+    }
+
+    /// Axial (along the thrust axis, positive into the rotor's thrust direction) and in-plane
+    /// airspeed through a rotor disk [m/s].
+    fn rotor_inflow(&self, r: &super::vehicle::Rotor, v_air_b: V3) -> (f64, f64) {
+        if !self.cfg.aero {
+            return (0.0, 0.0);
+        }
+        let v_ax = v_air_b.dot(r.axis);
+        (v_ax, (v_air_b - r.axis * v_ax).norm())
     }
 
     fn grav(&self) -> f64 {
@@ -683,7 +919,7 @@ impl Sim {
         let q = s.q;
         let h_ground = self.env.ground_height(s.pos.x, s.pos.y);
         let agl = -s.pos.z - h_ground;
-        let rho = isa(p.field_elevation + (-s.pos.z).max(0.0)).rho;
+        let rho = self.atmosphere_at(s.pos.z).rho;
         let wind = self.wind.velocity(agl);
         let v_air_b = q.rotate_inv(s.vel - wind);
         let mut f_b = V3::ZERO;
@@ -705,49 +941,43 @@ impl Sim {
             }
         }
 
-        // Rotors.
-        let k_batt = self.k_batt();
-        let mut p_shaft = 0.0;
+        // Rotors: thrust, torque and electrical power from the motor / propeller model at the
+        // current rotor speed, axial and in-plane airspeed and air density.
+        let mut p_bus = 0.0;
+        let mut thrust = 0.0;
         for (k, r) in p.rotors.iter().enumerate() {
-            let n = self.motor_n[k];
-            if n <= 1e-4 {
+            let n = self.motor_n[k] * r.drive.n_ref;
+            if self.motor_n[k] <= 1e-4 {
                 continue;
             }
-            let v_ax = if self.cfg.aero {
-                v_air_b.dot(r.axis)
-            } else {
-                0.0
-            };
-            let f_ax = (1.0 - v_ax / (r.v_zero * n.max(0.05))).clamp(0.0, 1.3);
-            let t = r.t_max * n * n * k_batt * f_ax;
+            let (v_ax, v_ip) = self.rotor_inflow(r, v_air_b);
+            let l = r.drive.loads(v_ax, v_ip, n, rho);
+            let t = l.thrust;
+            thrust += t;
             let mut f = r.axis * t;
             if self.cfg.aero {
+                // In-plane (H) force of an edgewise rotor, scaled by the tip speed.
                 let v_in = v_air_b - r.axis * v_ax;
-                f += v_in * (-t / r.v_tip.max(1.0));
+                let v_tip = std::f64::consts::PI * n * r.diameter;
+                f += v_in * (-t / v_tip.max(1.0));
             }
             let arm = r.pos - self.cg_offset;
             f_b += f;
             m_b += arm.cross(f);
             // Yaw reaction of lift rotors (the forward prop's roll torque is neglected).
             if r.lift {
-                m_b += V3::new(0.0, 0.0, r.spin * r.k_q * t);
+                m_b += V3::new(0.0, 0.0, r.spin * l.torque);
             }
-            let vax_p = v_ax.max(0.0);
-            let v_i = crate::physics::momentum::induced_velocity_axial(t, v_ax, rho, r.disk_area);
-            // Lift rotors: momentum theory with the figure of merit. Propellers: the cruise
-            // efficiency already contains the induced losses, so T V / eta_p, but never below
-            // the static (figure of merit) power near zero airspeed.
-            let p_momentum = t * (vax_p + v_i) / p.fm;
-            p_shaft += if r.lift {
-                p_momentum
-            } else {
-                (t * vax_p / p.eta_prop).max(t * v_i / p.fm)
-            };
+            p_bus += l.p_bus;
         }
-        let power = if self.soc() > 0.0 {
-            p_shaft / p.eta_el.max(0.1) + p.battery.p_hotel
+        // Battery: hotel load on the bus; the cells deliver the open-circuit voltage times the
+        // current (so the heat in the pack resistance is counted, as in the propcurves times).
+        let (power, current) = if self.soc() > 0.0 {
+            let v_bus = self.bus_voltage();
+            let i = (p_bus + p.battery.p_hotel) / v_bus.max(0.1);
+            (self.open_circuit_voltage() * i, i)
         } else {
-            0.0
+            (0.0, 0.0)
         };
 
         // Gravity (world) and ground contact.
@@ -810,6 +1040,8 @@ impl Sim {
             f_world: f_w,
             m_body: m_b,
             power,
+            current,
+            thrust,
             aero: aero_out,
         }
     }
@@ -922,7 +1154,26 @@ impl Sim {
         let n = self.motor_n.len().max(1) as f64;
         let soc = self.soc();
         let v = self.battery_voltage();
+        let atmo = self.atmosphere();
+        let gust = self.wind.gust_active();
+        let running: Vec<usize> = (0..self.motor_n.len())
+            .filter(|&k| self.duty[k] > 0.0 && self.motor_n[k] > 1e-3)
+            .collect();
+        let n_run = running.len().max(1) as f64;
+        let duty_avg = running.iter().map(|&k| self.duty[k]).sum::<f64>() / n_run;
+        let rpm_avg = running
+            .iter()
+            .map(|&k| self.motor_n[k] * self.params.rotors[k].drive.n_ref * 60.0)
+            .sum::<f64>()
+            / n_run;
         let t = &mut self.telemetry;
+        t.pressure = atmo.p;
+        t.temperature = atmo.t;
+        t.rho = atmo.rho;
+        t.density_altitude = density_altitude(atmo.rho);
+        t.gust = gust;
+        t.duty_avg = duty_avg;
+        t.rpm_avg = rpm_avg;
         t.t = self.t;
         t.airspeed = airspeed;
         t.groundspeed = V3::new(s.vel.x, s.vel.y, 0.0).norm();
@@ -938,7 +1189,6 @@ impl Sim {
         t.motor_avg = self.motor_n.iter().sum::<f64>() / n;
         t.soc = soc;
         t.voltage = v;
-        t.current = t.power / v.max(1.0);
     }
 
     /// Finds elevator, throttle and angle of attack for level flight at airspeed `v` and sets
@@ -971,7 +1221,7 @@ impl Sim {
             };
             for (k, m) in sim.motor_n.iter_mut().enumerate() {
                 *m = if fwd.contains(&k) {
-                    n.clamp(0.0, 1.0)
+                    n.clamp(0.0, TRIM_N_MAX)
                 } else {
                     0.0
                 };
@@ -1004,14 +1254,14 @@ impl Sim {
             }
             let Some(dx) = solve3(j, r) else {
                 // Flat Jacobian (e.g. prop beyond its zero-thrust speed): more throttle.
-                x[2] = (x[2] + 0.1).min(1.0);
+                x[2] = (x[2] + 0.1).min(TRIM_N_MAX);
                 continue;
             };
             for c in 0..3 {
                 x[c] -= dx[c].clamp(-0.2, 0.2);
             }
             x[1] = x[1].clamp(-1.0, 1.0);
-            x[2] = x[2].clamp(0.0, 1.0);
+            x[2] = x[2].clamp(0.0, TRIM_N_MAX);
         }
         self.cfg = saved_cfg;
         self.wind = saved_wind;
@@ -1026,12 +1276,31 @@ impl Sim {
             elevator: de,
             ..Default::default()
         };
+        // Throttle (ESC duty) that holds the trimmed rotor speed at this airspeed and density,
+        // on the bus voltage sagged by the trimmed current.
+        let rho = self.rho();
         for (k, m) in self.motor_n.iter_mut().enumerate() {
             *m = if fwd.contains(&k) { n } else { 0.0 };
         }
+        for _ in 0..3 {
+            let s = self.state;
+            self.i_batt = self.forces(&s).current;
+        }
+        let v_bus = self.bus_voltage();
+        let v_air_b = self.state.q.rotate_inv(V3::new(v, 0.0, 0.0));
+        let mut duty = 0.0_f64;
+        for &k in &fwd {
+            let r = &self.params.rotors[k];
+            let v_ax = v_air_b.dot(r.axis);
+            let v_ip = (v_air_b - r.axis * v_ax).norm();
+            let d = r
+                .drive
+                .duty_for_rps(n * r.drive.n_ref, v_ax, v_ip, rho, v_bus);
+            self.duty[k] = d;
+            duty = duty.max(d);
+        }
         self.trim_elevator = de;
-        // Throttle command is a thrust fraction (n^2).
-        self.trim_throttle = n * n;
+        self.trim_throttle = duty;
         ok
     }
 }

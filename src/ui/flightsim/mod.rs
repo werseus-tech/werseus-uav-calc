@@ -10,6 +10,7 @@ pub mod view;
 use crate::calc::Model;
 use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
+use crate::sim::reference::{CalcReference, calc_reference};
 use crate::sim::{self, ControlMode, EnvironmentKind, Sim, StartPosition, TakeoffMode, WindConfig};
 use crate::ui::components::{segmented, toggle_chip, tool_button};
 use crate::ui::theme::{self, font, space};
@@ -40,6 +41,12 @@ pub struct FlightSimState {
     view: view::ChaseView,
     /// Wall time spent in physics during the last frame [ms].
     pub last_cost_ms: f64,
+    /// Field elevation chosen in the simulator [m] (`None`: the project's value) and the ISA
+    /// temperature offset [K].
+    field_elev: Option<f64>,
+    isa_dt: f64,
+    /// Calculation reference for the comparison table, keyed by project and air density.
+    calc_ref: Option<(u64, f64, CalcReference)>,
 }
 
 impl Default for FlightSimState {
@@ -58,6 +65,9 @@ impl Default for FlightSimState {
             fail_index: 0,
             view: view::ChaseView::default(),
             last_cost_ms: 0.0,
+            field_elev: None,
+            isa_dt: 0.0,
+            calc_ref: None,
         }
     }
 }
@@ -91,7 +101,11 @@ impl FlightSimState {
         let mut s = sim::sim_for_project_with(p, m, self.start, takeoff, self.env);
         s.mode = mode;
         s.set_wind(self.wind);
-        if self.wind != WindConfig::default() {
+        if self.field_elev.is_some() || self.isa_dt != 0.0 {
+            // Restarts with the chosen air (and the wind, for the air-start trim).
+            let fe = self.field_elev.unwrap_or(s.params.field_elevation);
+            s.set_atmosphere(fe, self.isa_dt);
+        } else if self.wind != WindConfig::default() {
             // Re-trim the air start with the wind (the trim flies at airspeed, not groundspeed).
             s.reset(self.start);
         }
@@ -567,6 +581,70 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
         });
     }
 
+    // --- Atmosphere: field elevation and hot / cold day
+    ui.add_space(space::S);
+    ui.separator();
+    ui.label(
+        RichText::new(t("flightsim.atmosphere"))
+            .strong()
+            .color(tk.text),
+    );
+    let mut fe = st.field_elev.unwrap_or(sim.params.field_elevation);
+    let mut dt_k = st.isa_dt;
+    let mut atmo_changed = false;
+    atmo_changed |= ui
+        .add(
+            egui::Slider::new(&mut fe, 0.0..=4000.0)
+                .step_by(50.0)
+                .text(t("flightsim.field_elevation")),
+        )
+        .on_hover_text(t("flightsim.field_elevation_tip"))
+        .changed();
+    atmo_changed |= ui
+        .add(
+            egui::Slider::new(
+                &mut dt_k,
+                sim::world::ISA_DT_RANGE.0..=sim::world::ISA_DT_RANGE.1,
+            )
+            .step_by(1.0)
+            .text(t("flightsim.isa_dt")),
+        )
+        .on_hover_text(t("flightsim.isa_dt_tip"))
+        .changed();
+    if atmo_changed {
+        st.field_elev = Some(fe);
+        st.isa_dt = dt_k;
+        sim.set_atmosphere(fe, dt_k);
+    }
+    let field = crate::physics::isa_dt(fe, dt_k);
+    ui.label(
+        RichText::new(tf(
+            "flightsim.atmo_fmt",
+            &[
+                format!("{:.1}", field.t - 273.15),
+                format!("{:.3}", field.rho),
+                format!("{:.0}", field.rho / crate::physics::constants::RHO0 * 100.0),
+            ],
+        ))
+        .size(font::CAPTION)
+        .color(tk.text_weak),
+    );
+
+    // --- Comparison with the design calculation at this air density
+    let key = st.project_key;
+    let rho_field = field.rho;
+    let fresh = matches!(st.calc_ref, Some((k, r, _)) if k == key && (r - rho_field).abs() < 1e-9);
+    if !fresh {
+        st.calc_ref = Some((key, rho_field, calc_reference(p, m, rho_field)));
+    }
+    if let Some((_, _, cref)) = st.calc_ref {
+        ui.add_space(space::XS);
+        egui::CollapsingHeader::new(RichText::new(t("flightsim.compare")).strong())
+            .id_salt("flightsim_compare")
+            .default_open(false)
+            .show(ui, |ui| compare_table(ui, sim, &cref, tk));
+    }
+
     // --- Model summary
     ui.add_space(space::S);
     ui.separator();
@@ -637,6 +715,106 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
 /// `t` for the key-help list (keys are literal constants above).
 fn t_key(k: &'static str) -> &'static str {
     crate::i18n::t(k)
+}
+
+/// Rows of the comparison table: (label, calculation, simulator now). Values that do not
+/// apply to the vehicle are left out; a dash means "not measured yet".
+fn compare_rows(sim: &Sim, c: &CalcReference) -> Vec<(&'static str, String, String)> {
+    let tel = &sim.telemetry;
+    let dash = || "—".to_string();
+    let f = |v: Option<f64>, unit: &str, dec: usize| match v {
+        Some(x) if x.is_finite() => format!("{x:.dec$} {unit}"),
+        _ => "—".to_string(),
+    };
+    let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
+    let t_now = (tel.power > 1.0).then(|| usable / tel.power * 60.0);
+    let mut rows = Vec::new();
+    if let Some(fw) = c.fw {
+        rows.push((
+            t("flightsim.compare.vstall"),
+            f(Some(fw.v_stall), "m/s", 1),
+            dash(),
+        ));
+        rows.push((
+            t("flightsim.compare.takeoff"),
+            f(fw.ground_roll_m, "m", 0),
+            f(sim.takeoff_roll, "m", 0),
+        ));
+        rows.push((
+            t("flightsim.compare.climb"),
+            f(Some(fw.roc_max), "m/s", 1),
+            f(Some(tel.vz_up), "m/s", 1),
+        ));
+        let gliding = tel.duty_avg <= 0.0 && tel.vz_up < -0.1 && tel.airspeed > 1.0;
+        rows.push((
+            t("flightsim.compare.glide"),
+            f(Some(fw.ld_max), "", 1),
+            if gliding {
+                f(Some(tel.airspeed / -tel.vz_up), "", 1)
+            } else {
+                dash()
+            },
+        ));
+        rows.push((
+            t("flightsim.compare.cruise_power"),
+            f(c.cruise_power_w, "W", 0),
+            f(Some(tel.power), "W", 0),
+        ));
+        rows.push((
+            t("flightsim.compare.endurance"),
+            f(c.cruise_time_min, "min", 1),
+            f(t_now, "min", 1),
+        ));
+    }
+    if c.hover_power_w.is_some() {
+        rows.push((
+            t("flightsim.compare.hover_throttle"),
+            f(c.hover_throttle.map(|d| d * 100.0), "%", 0),
+            f(Some(tel.duty_avg * 100.0), "%", 0),
+        ));
+        rows.push((
+            t("flightsim.compare.hover_power"),
+            f(c.hover_power_w, "W", 0),
+            f(Some(tel.power), "W", 0),
+        ));
+        if c.fw.is_none() {
+            rows.push((
+                t("flightsim.compare.endurance"),
+                f(c.hover_time_min, "min", 1),
+                f(t_now, "min", 1),
+            ));
+        }
+    }
+    rows.push((
+        t("flightsim.compare.thrust"),
+        f(c.static_thrust_n, "N", 1),
+        f(Some(tel.thrust), "N", 1),
+    ));
+    rows
+}
+
+fn compare_table(ui: &mut Ui, sim: &Sim, c: &CalcReference, tk: &theme::Tokens) {
+    egui::Grid::new("flightsim_compare_grid")
+        .num_columns(3)
+        .spacing(vec2(8.0, 2.0))
+        .show(ui, |ui| {
+            let head = |s: &str| RichText::new(s).size(font::CAPTION).color(tk.text_weak);
+            ui.label(head(""));
+            ui.label(head(t("flightsim.compare.calc")));
+            ui.label(head(t("flightsim.compare.sim")));
+            ui.end_row();
+            for (k, calc, now) in compare_rows(sim, c) {
+                ui.label(RichText::new(k).size(font::CAPTION).color(tk.text_weak));
+                ui.label(RichText::new(calc).size(font::CAPTION).color(tk.text));
+                ui.label(RichText::new(now).size(font::CAPTION).color(tk.accent));
+                ui.end_row();
+            }
+        });
+    ui.label(
+        RichText::new(t("flightsim.compare.note"))
+            .size(font::CAPTION)
+            .color(tk.text_weak),
+    );
 }
 
 #[cfg(test)]
