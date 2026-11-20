@@ -12,6 +12,7 @@ pub mod multirotor;
 pub mod performance;
 pub mod presets;
 pub mod propulsion;
+pub mod sensitivity;
 pub mod stability;
 pub mod structure;
 pub mod weight;

@@ -380,6 +380,15 @@ impl App {
                 self.export_report_excel(model);
                 ui.close();
             }
+            if self.project.ui_level != UiLevel::Simple
+                && ui
+                    .button(t("menu_sensitivity"))
+                    .on_hover_text(t("menu_sensitivity_tip"))
+                    .clicked()
+            {
+                self.sens_state.open = true;
+                ui.close();
+            }
             ui.menu_button(t("menu_examples"), |ui| {
                 for (file, key) in EXAMPLE_PROJECTS {
                     if ui.button(t(key)).clicked() {

@@ -37,6 +37,7 @@ pub mod regulation;
 pub mod reliability;
 pub mod rfemi;
 pub mod schematic;
+pub mod sensitivity;
 pub mod sensorfov;
 pub mod settings_page;
 pub mod shell;
@@ -156,6 +157,8 @@ pub struct App {
     pub baseline: Option<baseline::Baseline>,
     /// Varyant menüsündeki ad kutusu.
     pub variant_name: String,
+    /// "Ne en çok etkiler?" duyarlılık penceresi.
+    pub sens_state: sensitivity::SensState,
 }
 
 impl App {
@@ -263,6 +266,7 @@ impl App {
             prev_design_key: String::new(),
             baseline: None,
             variant_name: String::new(),
+            sens_state: Default::default(),
         };
 
         startup_prefs.apply(&mut app, &cc.egui_ctx);
@@ -347,6 +351,7 @@ impl App {
             prev_design_key: String::new(),
             baseline: None,
             variant_name: String::new(),
+            sens_state: Default::default(),
         }
     }
 
@@ -1152,6 +1157,18 @@ impl App {
             self.cred_store.clone(),
         );
 
+        // Duyarlılık penceresi (hesap yalnız düğmeyle; açıkken karede yalnız JSON karması).
+        if self.sens_state.open {
+            let hash = sensitivity::json_hash(&self.prev_json);
+            sensitivity::window(
+                ui.ctx(),
+                &mut self.sens_state,
+                &self.project,
+                &self.lib,
+                hash,
+            );
+        }
+
         // Üç panelli kabuk: üst çubuk, sol adımlar, merkez görünüm + çalışma alanı, sağ analiz.
         let actions = self.shell_ui(ui, &model);
         self.apply_shell_actions(actions, &model);
@@ -1766,6 +1783,38 @@ mod tests {
             app.baseline = None;
             let out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
             assert!(!drawn(&out, "(+300 g)"));
+        }
+    }
+
+    /// The sensitivity window renders a computed tornado for every type and both languages,
+    /// and marks the result stale after an edit.
+    #[test]
+    fn sensitivity_window_renders_for_every_type() {
+        use crate::project::DroneType;
+        for dt in DroneType::ALL {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            let mut frame = 0;
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            for out in crate::calc::sensitivity::SensOutput::for_type(dt) {
+                app.sens_state.open = true;
+                app.sens_state.output = out;
+                app.sens_state.result =
+                    crate::calc::sensitivity::analyze(&app.project, &app.lib, out, 0.1);
+                assert!(app.sens_state.result.is_some(), "{dt:?} {out:?}");
+                app.sens_state.result_hash = super::sensitivity::json_hash(&app.prev_json);
+                for _ in 0..2 {
+                    app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+                }
+            }
+            app.project.m_payload += 0.1;
+            for _ in 0..2 {
+                app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            assert_ne!(
+                app.sens_state.result_hash,
+                super::sensitivity::json_hash(&app.prev_json)
+            );
         }
     }
 

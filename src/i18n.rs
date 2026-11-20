@@ -537,6 +537,7 @@ mod tests {
             include_str!("competition/compare.rs"),
             include_str!("competition/interop.rs"),
             include_str!("ui/competition.rs"),
+            include_str!("ui/sensitivity.rs"),
         ];
 
         let tr = tr_table();
