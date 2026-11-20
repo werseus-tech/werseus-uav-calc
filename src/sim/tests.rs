@@ -870,3 +870,33 @@ fn extreme_atmosphere_and_wind_settings_stay_finite() {
         }
     }
 }
+
+#[test]
+fn applied_calibration_reaches_the_simulator() {
+    for s in [Sample::FixedWing, Sample::Quad] {
+        let (p, m) = project(s);
+        let base = VehicleParams::from_project(&p, &m);
+        let mut pc = p.clone();
+        pc.calibration.factors.ct_scale = 1.2;
+        pc.calibration.factors.cd0_scale = 1.3;
+        pc.calibration.factors.battery_capacity_scale = 0.9;
+        pc.calibration.factors.current_offset_a = 0.5;
+        // Factors that are stored but not applied leave the simulator unchanged.
+        let mc = crate::calc::evaluate(&pc, &Library::embedded());
+        let stored = VehicleParams::from_project(&pc, &mc);
+        assert_eq!(stored.battery.energy_wh, base.battery.energy_wh, "{s:?}");
+        assert_eq!(stored.rotors[0].t_max, base.rotors[0].t_max, "{s:?}");
+        pc.calibration.applied = true;
+        let mc = crate::calc::evaluate(&pc, &Library::embedded());
+        let cal = VehicleParams::from_project(&pc, &mc);
+        assert!(
+            (cal.battery.energy_wh / base.battery.energy_wh - 0.9).abs() < 1e-9,
+            "{s:?}"
+        );
+        assert!(cal.battery.p_hotel > base.battery.p_hotel, "{s:?}");
+        assert!(cal.rotors[0].t_max > base.rotors[0].t_max, "{s:?}");
+        if let (Some(w0), Some(w1)) = (&base.wing, &cal.wing) {
+            assert!(w1.cd0 > w0.cd0, "{s:?}");
+        }
+    }
+}

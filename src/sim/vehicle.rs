@@ -247,10 +247,28 @@ impl VehicleParams {
         };
 
         // --- Rotors from the drawn geometry, driven by the propcurves motor / propeller model
-        let eta_mot = fp(p.eta_mot, 0.85).min(1.0);
+        // Applied measured-data calibration is honoured the same way as in the calc: the
+        // propcurves `Setup` already carries the scaled FM, motor efficiency, CT and thrust,
+        // `m.aero.cd0` the scaled CD0; the fallback drives, battery energy and standby current
+        // below use the same factors. The log-fitted total power scale is NOT applied here:
+        // it is a lump correction of the calc, whereas the simulator stays a physical model
+        // (comparing it with a flight log is then still meaningful).
+        let cal = p
+            .calibration
+            .is_active()
+            .then(|| p.calibration.factors.sanitized());
+        let eta_mot_raw = match &cal {
+            Some(c) => (p.eta_mot * c.motor_eff_scale).clamp(0.05, 0.999),
+            None => p.eta_mot,
+        };
+        let fm_raw = match &cal {
+            Some(c) => (p.fm * c.fm_scale).clamp(0.05, 0.999),
+            None => p.fm,
+        };
+        let eta_mot = fp(eta_mot_raw, 0.85).min(1.0);
         let eta_esc = fp(p.eta_esc, 0.95).min(1.0);
         let v_nom = fp(m.weight.pack_voltage, 14.8);
-        let fm = fp(p.fm, 0.65).clamp(0.2, 0.95);
+        let fm = fp(fm_raw, 0.65).clamp(0.2, 0.95);
         let setup = crate::propcurves::setup::build(p, m, &[Default::default(); 2]);
         let mut rotors = Vec::new();
         let lift_specs: Vec<_> = spec
@@ -534,6 +552,18 @@ impl VehicleParams {
             .iter()
             .any(|c| matches!(c.kind, ContactKind::Wheel { .. }));
 
+        let cal_cap_scale = cal
+            .as_ref()
+            .map(|c| c.battery_capacity_scale.clamp(0.1, 3.0))
+            .unwrap_or(1.0);
+        // Measured per-motor standby current, drawn from the pack like the avionics.
+        let n_drawn_motors = setup.lift.as_ref().map(|u| u.n_motors).unwrap_or(0)
+            + setup.forward.as_ref().map(|u| u.n_motors).unwrap_or(0);
+        let cal_standby_w = cal
+            .as_ref()
+            .map(|c| finite_or(c.current_offset_a, 0.0) * v_nom * n_drawn_motors as f64)
+            .unwrap_or(0.0);
+
         VehicleParams {
             drone_type: dt,
             mass,
@@ -543,9 +573,9 @@ impl VehicleParams {
             contacts,
             battery: Battery {
                 v_nom: fp(m.weight.pack_voltage, 14.8),
-                energy_wh: fp(m.weight.pack_wh, 50.0),
+                energy_wh: fp(m.weight.pack_wh, 50.0) * cal_cap_scale,
                 dod: fp(p.dod, 0.8).min(1.0),
-                p_hotel: finite_or(p.p_hotel, 5.0).max(0.0),
+                p_hotel: (finite_or(p.p_hotel, 5.0) + cal_standby_w).max(0.0),
                 r_ohm: setup
                     .lift
                     .as_ref()

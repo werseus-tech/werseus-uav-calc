@@ -113,7 +113,7 @@ fn fixed_wing_cruise_power_and_endurance_match_calc() {
         "FW cruise power vs Endurance tab [W]",
         power,
         r.cruise_power_const_w.unwrap(),
-        0.25,
+        0.20,
     );
     let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
     let t_sim = usable / power * 60.0;
