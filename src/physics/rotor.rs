@@ -41,6 +41,18 @@ pub fn rpm_from_kv(kv: f64, volts: f64) -> f64 {
     }
 }
 
+/// Rotation speed [RPM] at which the blade tips of a propeller of diameter `diameter_m` [m]
+/// move at `v_tip` [m/s]: `rpm = 60 v_tip / (pi D)`.
+///
+/// Returns `0.0` for non-positive or non-finite inputs.
+pub fn rpm_at_tip_speed(v_tip: f64, diameter_m: f64) -> f64 {
+    if v_tip.is_finite() && v_tip > 0.0 && diameter_m.is_finite() && diameter_m > 0.0 {
+        60.0 * v_tip / (std::f64::consts::PI * diameter_m)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +78,14 @@ mod tests {
         assert_eq!(rpm_from_thrust(10.0, 1.225, 0.254, 0.0), None);
         assert_eq!(rpm_from_thrust(f64::NAN, 1.225, 0.254, 0.10), None);
         assert_eq!(rpm_from_thrust(f64::INFINITY, 1.225, 0.254, 0.10), None);
+    }
+
+    #[test]
+    fn rpm_at_tip_speed_matches_circumference() {
+        let rpm = rpm_at_tip_speed(200.0, 0.254);
+        assert!((rpm / 60.0 * std::f64::consts::PI * 0.254 - 200.0).abs() < 1e-9);
+        assert_eq!(rpm_at_tip_speed(200.0, 0.0), 0.0);
+        assert_eq!(rpm_at_tip_speed(f64::NAN, 0.254), 0.0);
     }
 
     #[test]

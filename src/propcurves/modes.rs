@@ -315,3 +315,79 @@ pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
         v_max_ms: v_max,
     }
 }
+
+/// The main flight time of a vehicle (fixed-wing cruise, multirotor hover) from both models:
+/// the constant-efficiency estimate of the Endurance / Multirotor tabs and the motor /
+/// propeller / battery model of this module (the value the optimizer uses), plus the operating
+/// point quantities that explain the difference.
+#[derive(Clone, Copy, Debug)]
+pub struct EnduranceCompare {
+    /// Cruise for a fixed wing or VTOL, hover for a multirotor.
+    pub kind: ModeKind,
+    /// Constant-efficiency estimate [min] (Endurance tab cruise row / Multirotor tab hover).
+    pub constant_eff_min: f64,
+    /// Motor / propeller / battery model [min]; `None` if the propulsion cannot reach it.
+    pub prop_model_min: Option<f64>,
+    /// Real propeller efficiency `T V / P_shaft` at cruise (fixed wing only).
+    pub eta_prop: Option<f64>,
+    /// Propeller efficiency input of the constant model (fixed wing only).
+    pub eta_prop_input: Option<f64>,
+    /// Real motor efficiency (shaft power / motor electrical input) at this throttle.
+    pub eta_motor: Option<f64>,
+    /// Motor efficiency input of the constant model.
+    pub eta_motor_input: f64,
+    /// Open-circuit over loaded pack voltage: the extra cell power lost in the pack resistance.
+    pub sag_factor: Option<f64>,
+}
+
+/// Flight time of the main condition by both models (see [`EnduranceCompare`]). `None` when
+/// the inputs are invalid or the vehicle has no propulsion group for that condition.
+pub fn endurance_compare(p: &Project, m: &Model) -> Option<EnduranceCompare> {
+    if !m.inputs_ok {
+        return None;
+    }
+    let setup = super::setup::build(p, m, &[Default::default(); 2]);
+    let (kind, unit, constant, mode, v) = if p.drone_type == DroneType::Multirotor {
+        let u = setup.lift.as_ref()?;
+        (
+            ModeKind::Hover,
+            u,
+            m.mr.hover_endurance_min,
+            lift_hover(p, m, u),
+            0.0,
+        )
+    } else if p.drone_type.is_fixed_wing() {
+        let u = setup.forward.as_ref()?;
+        (
+            ModeKind::Cruise,
+            u,
+            m.perf_cr.endurance_min(),
+            forward_cruise(p, m, u),
+            p.v_cr,
+        )
+    } else {
+        return None;
+    };
+    let mut out = EnduranceCompare {
+        kind,
+        constant_eff_min: constant,
+        prop_model_min: None,
+        eta_prop: None,
+        eta_prop_input: (kind == ModeKind::Cruise).then_some(p.eta_p_cr),
+        eta_motor: None,
+        eta_motor_input: p.eta_mot,
+        sag_factor: None,
+    };
+    let (ModeStatus::Ok, Some(d)) = (mode.status, mode.throttle) else {
+        return Some(out);
+    };
+    let op = unit.operating_point(d, v);
+    let pos = |x: f64| (x.is_finite() && x > 0.0).then_some(x);
+    out.prop_model_min = mode.time_min;
+    if kind == ModeKind::Cruise {
+        out.eta_prop = pos(op.thrust_n * v / op.p_shaft_w);
+    }
+    out.eta_motor = pos(op.p_shaft_w / (d * op.v_bus * op.i_motor_a));
+    out.sag_factor = pos(unit.pack.v_oc / op.v_bus);
+    Some(out)
+}

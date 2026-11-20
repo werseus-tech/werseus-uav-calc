@@ -18,6 +18,7 @@ fn loose_req(p: &Project) -> Requirements {
         mtow_max_kg: 50.0,
         cost_max_usd: 1.0e6,
         payload_kg: p.m_payload,
+        allow_frame_resize: false,
     }
 }
 
@@ -120,6 +121,7 @@ fn constraint_filtering_respects_every_limit() {
         mtow_max_kg: 2.2,
         cost_max_usd: 330.0,
         payload_kg: p.m_payload,
+        allow_frame_resize: false,
     };
     let r = run_job(&job(p.clone(), req.clone(), small_fw_space(&p)));
     assert_eq!(r.outcomes.len(), small_fw_space(&p).size(Family::FixedWing));
@@ -480,8 +482,9 @@ fn multirotor_best_endurance_is_not_the_smallest_rotor() {
         ("hexa_550_x", load_example("hexa_550_x.json").unwrap()),
     ];
     for (name, p) in samples {
-        let mut space = SearchSpace::default_for(&p, &l);
-        space.cells.truncate(1);
+        // Both default cells: with the frame kept, the small default packs cannot deliver the
+        // current of every rotor size, so the high-current cell is needed for a feasible set.
+        let space = SearchSpace::default_for(&p, &l);
         let smallest = space.prop_d_in.values()[0];
         let r = run_job(&job(p.clone(), loose_req(&p), space));
         let best = best_endurance(&r);
@@ -614,11 +617,113 @@ fn multirotor_resize_moves_components_and_plate() {
         prop_d_m: q.mr_d_prop * 1.4,
         pitch_m: 0.0,
     };
-    let t = space::trial(&q, &loose_req(&q), &d, &l);
+    let req = Requirements {
+        allow_frame_resize: true,
+        ..loose_req(&q)
+    };
+    let t = space::trial(&q, &req, &d, &l);
     let ratio = t.project.mr_frame_size / q.mr_frame_size;
     assert!(ratio > 1.2);
     assert!((t.project.mr_r_plate - q.mr_r_plate * ratio).abs() < 1e-12);
     for (a, b) in t.project.mr_components.iter().zip(&q.mr_components) {
         assert!((a.x - b.x * ratio).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn quad_250_keeps_its_frame_unless_resize_is_allowed() {
+    let l = lib();
+    let q = load_example("quad_250_x.json").unwrap();
+    let fit_m = space::frame_max_prop_m(&q);
+    assert!(
+        fit_m / INCH < 7.0,
+        "a 7 in rotor must not fit a 250 mm quad"
+    );
+    let default_space = SearchSpace::default_for(&q, &l);
+    assert!(
+        default_space
+            .prop_d_in
+            .values()
+            .iter()
+            .all(|&d| d * INCH <= fit_m + 1e-9),
+        "{:?}",
+        default_space.prop_d_in
+    );
+    // A hand-widened range still never gives a feasible or suggested rotor that does not fit.
+    let mut wide = default_space.clone();
+    wide.cells.truncate(1);
+    wide.series = IntRange { lo: 4, hi: 4 };
+    wide.parallel = IntRange { lo: 1, hi: 2 };
+    wide.tw = Range::new(2.6, 2.6, 1);
+    wide.prop_d_in = Range::new(3.0, 7.0, 5);
+    let req = loose_req(&q);
+    let r = run_job(&job(q.clone(), req.clone(), wide.clone()));
+    for o in r.outcomes.iter().filter(|o| o.feasible()) {
+        assert!(o.design.prop_d_m <= fit_m + 1e-9, "{:?}", o.design);
+        assert!((o.frame_size_m - q.mr_frame_size).abs() < 1e-12);
+    }
+    for (_, i) in pareto::top3(&r.picks) {
+        assert!(r.outcomes[i].design.prop_d_m <= fit_m + 1e-9);
+    }
+    let seven = |r: &SweepResult| {
+        r.outcomes
+            .iter()
+            .find(|o| (o.design.prop_d_m / INCH - 7.0).abs() < 1e-6 && o.design.parallel == 1)
+            .cloned()
+            .expect("7 in candidate")
+    };
+    let s7 = seven(&r);
+    assert!(s7.slack(Limit::Clearance).unwrap() < 0.0, "{:?}", s7.checks);
+    assert!(!s7.feasible());
+    // With the frame allowed to grow, the 7 in rotor gets a bigger frame that fits it.
+    let resize = Requirements {
+        allow_frame_resize: true,
+        ..req
+    };
+    let r2 = run_job(&job(q.clone(), resize, wide));
+    let s7 = seven(&r2);
+    assert!(s7.frame_size_m > 1.2 * q.mr_frame_size);
+    assert!(s7.slack(Limit::Clearance).unwrap() >= 0.0);
+}
+
+#[test]
+fn multirotor_current_limit_is_not_a_false_active_limit() {
+    let l = lib();
+    let prices = PriceTable::default();
+    for name in ["quad_250_x.json", "hexa_550_x.json"] {
+        let q = load_example(name).unwrap();
+        let o = eval::baseline(&q, &loose_req(&q), &prices, &l);
+        let motor = o.slack(Limit::Motor).expect("motor checked");
+        assert!(motor > eval::NEAR_LIMIT, "{name}: motor slack {motor:.3}");
+    }
+}
+
+#[test]
+fn invalid_climb_or_launch_speed_fails() {
+    let l = lib();
+    let prices = PriceTable::default();
+    for (v_y, v_launch) in [
+        (0.0, 11.0),
+        (-3.0, 11.0),
+        (f64::NAN, 11.0),
+        (12.5, 0.0),
+        (12.5, f64::INFINITY),
+    ] {
+        let mut p = Project::default();
+        p.v_y = v_y;
+        p.v_launch = v_launch;
+        assert!(!evaluate(&p, &l).inputs_ok, "v_y {v_y} v_launch {v_launch}");
+        let o = evaluate_design(
+            &p,
+            &loose_req(&p),
+            &fw_design(&p),
+            [0; space::DIMS],
+            &prices,
+            &l,
+        );
+        assert!(
+            !o.feasible() && o.model_error(),
+            "v_y {v_y} v_launch {v_launch}"
+        );
     }
 }

@@ -668,6 +668,8 @@ fn build_warnings(p: &Project, m: &mut Model) -> Vec<Warn> {
             && finite_pos(p.d_prop)
             && finite_pos(p.prop_pitch)
             && finite_pos(p.tw_static)
+            && finite_pos(p.v_y)
+            && finite_pos(p.v_launch)
             && finite_pos(m.weight.m_mtow)
             && finite_pos(m.aero.cd0)
             && finite_pos(m.aero.k)

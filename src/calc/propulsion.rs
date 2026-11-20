@@ -62,7 +62,7 @@ pub fn propulsion(i: &PropIn) -> PropOut {
     let p_shaft_static = p_ideal / i.fm;
     let p_elec_static = p_shaft_static / eta_el;
     let v_tip_max = i.m_tip_max * i.a_sound;
-    let rpm_max = 60.0 * v_tip_max / (PI * i.d_prop);
+    let rpm_max = crate::physics::rotor::rpm_at_tip_speed(v_tip_max, i.d_prop);
     // Tepe elektrik gücü: statik kalkış ile seyir/tırmanış tasarım gücünden büyük olanı.
     let p_elec_peak = p_elec_static.max(i.p_elec_design);
     let p_motor_suggest = p_elec_peak * i.motor_margin;

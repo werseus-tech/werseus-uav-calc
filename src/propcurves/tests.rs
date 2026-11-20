@@ -452,7 +452,8 @@ fn propeller_efficiency_peaks_below_the_ceiling_and_falls_off() {
     let n = 100.0;
     for fm in [0.5, 0.65, 0.8] {
         let mut last_peak_j = 0.0;
-        for j0 in [0.3, 0.45, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0] {
+        // Up to beyond the accepted pitch / diameter range (1.5).
+        for j0 in [0.3, 0.45, 0.6, 0.8, 1.0, 1.5, 2.0] {
             let prop = Propeller::new(d, j0 * d, 2, fm);
             // Static coefficients are exactly the figure-of-merit values.
             assert!((prop.cp(0.0, n) - prop.cp0).abs() < 1e-12);
@@ -505,4 +506,83 @@ fn forward_motor_spins_fast_enough_for_cruise() {
             );
         }
     }
+}
+
+#[test]
+fn endurance_compare_explains_the_difference() {
+    let lib = Library::embedded();
+    let p = Project::default();
+    let m = evaluate(&p, &lib);
+    let c = endurance_compare(&p, &m).expect("fixed wing compare");
+    assert_eq!(c.kind, ModeKind::Cruise);
+    assert!((c.constant_eff_min - m.perf_cr.endurance_min()).abs() < 1e-9);
+    let t = c.prop_model_min.expect("cruise reachable");
+    let rel = (t - c.constant_eff_min) / c.constant_eff_min;
+    assert!(rel.abs() < 0.25, "difference {:.1} %", rel * 100.0);
+    // The constant-efficiency formula with the real propeller and motor efficiencies and the
+    // pack sag reproduces the model time: those three effects are the whole difference.
+    let (eta_p, eta_m, sag) = (
+        c.eta_prop.unwrap(),
+        c.eta_motor.unwrap(),
+        c.sag_factor.unwrap(),
+    );
+    assert!(eta_p > 0.3 && eta_p < model::ETA_PROP_MAX);
+    assert!(eta_m > 0.5 && eta_m < 1.0);
+    assert!((1.0..1.1).contains(&sag));
+    let p_aero = m.perf_cr.p_aero;
+    let hotel = p.p_hotel.max(0.0);
+    let p_const = p_aero / (p.eta_p_cr * p.eta_mot * p.eta_esc) + hotel;
+    let p_real = sag * (p_aero / (eta_p * eta_m * p.eta_esc) + hotel);
+    let explained = c.constant_eff_min * p_const / p_real;
+    assert!(
+        (explained - t).abs() / t < 0.01,
+        "explained {explained:.2} min vs model {t:.2} min"
+    );
+
+    // Multirotor: hover, same propeller in both, so only motor and sag effects remain.
+    let q = load_example("quad_250_x.json").unwrap();
+    let mq = evaluate(&q, &lib);
+    let c = endurance_compare(&q, &mq).expect("multirotor compare");
+    assert_eq!(c.kind, ModeKind::Hover);
+    assert!(c.eta_prop.is_none());
+    let t = c.prop_model_min.expect("hover reachable");
+    assert!(((t - c.constant_eff_min) / c.constant_eff_min).abs() < 0.25);
+}
+
+#[test]
+fn multirotor_motor_and_esc_ratings_have_a_margin() {
+    let lib = Library::embedded();
+    for name in ["quad_250_x.json", "hexa_550_x.json"] {
+        let p = load_example(name).unwrap();
+        let m = evaluate(&p, &lib);
+        let s = build(&p, &m, &[Overrides::default(); 2]);
+        let u = s.lift.expect("lift unit");
+        let full = u.operating_point(1.0, 0.0);
+        assert!(
+            u.motor.i_max_a > 1.05 * full.i_motor_a,
+            "{name}: motor rating {:.2} A vs full throttle {:.2} A",
+            u.motor.i_max_a,
+            full.i_motor_a
+        );
+        assert!(u.esc.i_max_a > 1.05 * full.i_motor_a, "{name}: ESC rating");
+    }
+}
+
+#[test]
+fn coarse_pitch_lowers_static_efficiency() {
+    let fine = model::Propeller::new(0.254, 0.6 * 0.254, 2, 0.65);
+    let coarse = model::Propeller::new(0.254, 1.0 * 0.254, 2, 0.65);
+    assert!((fine.cp0 - model::Propeller::new(0.254, 0.7 * 0.254, 2, 0.65).cp0).abs() < 1e-12);
+    assert!(
+        coarse.cp0 > 1.5 * fine.cp0,
+        "{} vs {}",
+        coarse.cp0,
+        fine.cp0
+    );
+    // NaN inputs never propagate into the coefficients.
+    let (ct, cp) = fine.coefficients(f64::NAN, 100.0);
+    assert!(ct.is_finite() && cp.is_finite());
+    let (ct, cp) = fine.coefficients(10.0, f64::NAN);
+    assert!(ct.is_finite() && cp.is_finite());
+    assert_eq!(fine.efficiency(f64::NAN, 100.0), 0.0);
 }

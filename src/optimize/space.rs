@@ -20,21 +20,31 @@
 //!   swept T/W is the *minimum* static thrust: the motor is wound so that the full-throttle
 //!   pitch speed is at least `FW_MIN_PITCH_SPEED_RATIO` times the cruise speed (see
 //!   `propcurves::setup`), so a large, slowly turning propeller gets the bigger (heavier) motor
-//!   it really needs and the written T/W is raised to match. Mass
-//!   `m = 10 g + P / 4.5 W/g` ([`MOTOR_BASE_G`], [`MOTOR_W_PER_G`]): typical hobby outrunners
-//!   handle 3.5-6 W of continuous electrical power per gram.
+//!   it really needs and the written T/W is raised to match. The rated power is never below
+//!   the full-throttle power of the matched motor (`propcurves`) times the motor margin.
+//!   Mass `m = 10 g + max(P / 4.5 W/g, Q * 250 g/Nm)` ([`MOTOR_BASE_G`], [`MOTOR_W_PER_G`],
+//!   [`MOTOR_G_PER_NM`]), with `Q` the full-throttle static shaft torque times the motor
+//!   margin: typical hobby outrunners handle 3.5-6 W of continuous electrical power per gram
+//!   (heat limit) and about 4 Nm of torque per kg (magnet and copper limit). A big, slowly
+//!   turning propeller needs the same power at a higher torque, so it gets a heavier, lower-KV
+//!   motor.
 //! * **ESC**: current rating `I = P / V_pack`, mass `4 g + 0.6 g/A`.
 //! * **Propeller**: `0.2 g per square inch` of diameter (a 10 inch prop is about 20 g).
 //! * **Fixed wing propulsion lump** = motor + ESC + propeller + 25 g for mount, wiring and spinner.
-//! * **Multirotor frame**: the frame diameter scales with `(D_prop + clearance)` relative to the
-//!   user's frame (same geometry style, the rotors keep their spacing ratio); the frame mass
+//! * **Multirotor frame**: by default the user's frame is kept and the rotor diameter is
+//!   limited by it (prop-to-prop clearance, checked as [`super::eval::Limit::Clearance`]; the
+//!   default search range stops at the largest rotor that fits, see [`frame_max_prop_m`]).
+//!   Only with [`Requirements::allow_frame_resize`] the frame diameter scales with
+//!   `(D_prop + clearance)` relative to the user's frame (same geometry style, the rotors keep
+//!   their spacing ratio); the frame mass
 //!   scales with the square of the size ([`FRAME_SIZE_EXPONENT`]): arms get longer and need a
 //!   stiffer section, the centre plate grows. The centre plate radius, a manual arm length and
 //!   the positions of the component list scale with the frame too; the battery, ESC and payload
 //!   rows of the component list get the new masses so the centre-of-gravity check stays valid.
 //! * **Multirotor motor**: the full-throttle power per motor follows from the hover power by
 //!   momentum theory, `P_max = P_hover (T_max / T_hover)^1.5`, so no new propeller formula is
-//!   introduced; motor, ESC and prop masses then use the rules above.
+//!   introduced; the full-throttle torque follows from that power and the rotation speed of the
+//!   static thrust relation. Motor, ESC and prop masses then use the rules above.
 //!
 //! When the new masses push a fixed wing's static margin out of its band, the battery is slid
 //! to the target centre of gravity with the existing balance solver (what a builder does);
@@ -62,6 +72,8 @@ pub const PROP_BOUNDS_IN: (f64, f64) = (2.0, 40.0);
 pub const PITCH_RATIO_BOUNDS: (f64, f64) = (0.2, 1.5);
 pub const MOTOR_BASE_G: f64 = 10.0;
 pub const MOTOR_W_PER_G: f64 = 4.5;
+/// Motor mass per Nm of rated shaft torque [g/Nm] (about 4 Nm per kg).
+pub const MOTOR_G_PER_NM: f64 = 250.0;
 pub const ESC_BASE_G: f64 = 4.0;
 pub const ESC_G_PER_A: f64 = 0.6;
 pub const PROP_G_PER_IN2: f64 = 0.2;
@@ -119,6 +131,9 @@ pub struct Requirements {
     pub cost_max_usd: f64,
     /// Payload carried by every candidate [kg].
     pub payload_kg: f64,
+    /// Multirotor: let the frame grow (or shrink) with the rotor diameter. Off: the user's
+    /// frame is kept and only rotors that fit it are accepted.
+    pub allow_frame_resize: bool,
 }
 
 /// Evenly spaced real values from `lo` to `hi` (inclusive).
@@ -269,9 +284,30 @@ pub fn default_cells(p: &Project, lib: &Library, count: usize) -> Vec<String> {
     out
 }
 
+/// Largest rotor diameter [m] that fits the user's multirotor frame with the project's
+/// prop-to-prop clearance (the same rule as the main multirotor check).
+pub fn frame_max_prop_m(p: &Project) -> f64 {
+    use crate::calc::multirotor::{adjacent_spacing, max_prop_diameter};
+    let s_adj = adjacent_spacing(
+        p.mr_frame_size,
+        p.mr_arm_count,
+        p.mr_layout,
+        p.mr_h_lx,
+        p.mr_h_wy,
+    );
+    max_prop_diameter(s_adj, p.mr_prop_clearance.max(0.0))
+}
+
 impl SearchSpace {
-    /// A modest default grid around the user's current design.
+    /// A modest default grid around the user's current design, with the user's multirotor
+    /// frame kept (see [`Self::default_for_with`]).
     pub fn default_for(p: &Project, lib: &Library) -> Self {
+        Self::default_for_with(p, lib, false)
+    }
+
+    /// A modest default grid around the user's current design. Without `allow_frame_resize`
+    /// the multirotor rotor range stops at the largest whole-inch rotor that fits the frame.
+    pub fn default_for_with(p: &Project, lib: &Library, allow_frame_resize: bool) -> Self {
         let fam = Family::of(p.drone_type).unwrap_or(Family::FixedWing);
         let s0 = p.n_series.max(1);
         let p0 = p.n_parallel.max(1);
@@ -315,6 +351,13 @@ impl SearchSpace {
             }
             Family::Multirotor => {
                 let d0 = (p.mr_d_prop / INCH).round().max(3.0);
+                let mut prop_d_in = Range::new((d0 - 2.0).max(3.0), d0 + 2.0, 5);
+                let fit_in = (frame_max_prop_m(p) / INCH + 1e-9).floor();
+                if !allow_frame_resize && fit_in.is_finite() && fit_in >= PROP_BOUNDS_IN.0 {
+                    let hi = prop_d_in.hi.min(fit_in);
+                    let lo = prop_d_in.lo.min(hi);
+                    prop_d_in = Range::new(lo, hi, ((hi - lo).round() as u32 + 1).clamp(1, 5));
+                }
                 SearchSpace {
                     span_m: Range::new(0.0, 0.0, 1),
                     aspect: Range::new(0.0, 0.0, 1),
@@ -326,7 +369,7 @@ impl SearchSpace {
                     },
                     // Hover at no more than 70 % throttle needs a T/W of about 2.
                     tw: Range::new(2.0, 3.2, 3),
-                    prop_d_in: Range::new((d0 - 2.0).max(3.0), d0 + 2.0, 5),
+                    prop_d_in,
                     pitch_ratio: Range::new(0.0, 0.0, 1),
                 }
             }
@@ -413,9 +456,16 @@ pub struct Trial {
     pub model: Model,
 }
 
-/// Motor mass [kg] from its rated electrical power [W].
-pub fn motor_mass_kg(p_rated_w: f64) -> f64 {
-    (MOTOR_BASE_G + p_rated_w.max(0.0) / MOTOR_W_PER_G) / 1000.0
+/// Motor mass [kg] from its rated electrical power [W] and rated shaft torque [Nm]: the
+/// larger of the heat-limited (power) and the torque-limited size.
+pub fn motor_mass_kg(p_rated_w: f64, q_rated_nm: f64) -> f64 {
+    let by_power = p_rated_w.max(0.0) / MOTOR_W_PER_G;
+    let by_torque = if q_rated_nm.is_finite() {
+        q_rated_nm.max(0.0) * MOTOR_G_PER_NM
+    } else {
+        0.0
+    };
+    (MOTOR_BASE_G + by_power.max(by_torque)) / 1000.0
 }
 
 /// ESC mass [kg] from its current rating [A].
@@ -473,11 +523,22 @@ fn size_fixed_wing(t: &mut Project, m: &Model, tw_min: f64) {
             t.tw_static = tw_min.max(t_cruise / m.weight.w);
         }
     }
-    let p_rated = m.prop.p_motor_suggest;
+    // Full-throttle static point of the motor matched to this propeller: its power sets the
+    // lowest rating (a coarse pitch needs more static power than the closed-form estimate)
+    // and its torque the torque-limited motor size.
+    let margin = t.motor_margin.max(1.0);
+    let (p_full, q_full) = crate::propcurves::build(t, m, &[Default::default(); 2])
+        .forward
+        .map(|u| {
+            let op = u.operating_point(1.0, 0.0);
+            (u.n_motors as f64 * op.p_elec_w, op.torque_nm)
+        })
+        .unwrap_or((0.0, 0.0));
+    let p_rated = m.prop.p_motor_suggest.max(p_full * margin);
     let v = m.weight.pack_voltage;
     if ok(p_rated) && ok(v) {
         t.p_max_elec = p_rated;
-        t.m_propulsion = motor_mass_kg(p_rated)
+        t.m_propulsion = motor_mass_kg(p_rated, q_full * margin)
             + esc_mass_kg(p_rated / v)
             + prop_mass_kg(t.d_prop)
             + FW_MOUNT_G / 1000.0;
@@ -516,6 +577,26 @@ fn is_row(c: &MrComponent, key: &'static str) -> bool {
         .any(|&l| name.eq_ignore_ascii_case(t_lang(key, l)))
 }
 
+/// Default component rows (battery, ESC group, payload) that the optimizer keeps in sync.
+const SYNCED_ROWS: [&str; 3] = [
+    "comp.default.battery",
+    "comp.default.esc_group",
+    "comp.default.camera_payload",
+];
+
+/// Default rows the optimizer cannot find in a multirotor component list (renamed by the
+/// user): their masses are not updated by an applied design, so the centre-of-gravity check
+/// may use stale values. Empty when the list is empty (the CG check then uses no rows).
+pub fn unsynced_mr_rows(p: &Project) -> Vec<&'static str> {
+    if p.mr_components.is_empty() {
+        return Vec::new();
+    }
+    SYNCED_ROWS
+        .into_iter()
+        .filter(|k| !p.mr_components.iter().any(|c| is_row(c, k)))
+        .collect()
+}
+
 /// Give the battery, ESC and payload rows of the multirotor component list the sized masses
 /// (their positions are scaled by [`fit_frame`]), so the centre-of-gravity check is not stale.
 fn sync_mr_components(t: &mut Project, m_battery: f64) {
@@ -539,9 +620,27 @@ fn size_multirotor(t: &mut Project, m: &Model, tw: f64) {
     if !(t_max.is_finite() && t_max > 0.0 && p_full > 0.0 && v.is_finite() && v > 0.0) {
         return;
     }
-    let p_rated = p_full * t.motor_margin;
+    let margin = t.motor_margin.max(1.0);
+    let p_rated = p_full * margin;
+    // Full-throttle shaft torque: shaft power at the rotation speed of the static thrust.
+    let ct0 = crate::propcurves::model::Propeller::new(
+        t.mr_d_prop,
+        crate::propcurves::setup::MR_PITCH_RATIO * t.mr_d_prop,
+        t.mr_prop_blades,
+        t.fm,
+    )
+    .ct0;
+    let n_full = crate::physics::rotor::rpm_from_thrust(t_max, m.atmo.rho, t.mr_d_prop, ct0)
+        .unwrap_or(0.0)
+        / 60.0;
+    let p_shaft = p_full * t.eta_mot.clamp(0.3, 1.0) * t.eta_esc.clamp(0.3, 1.0);
+    let q_full = if n_full > 0.0 {
+        p_shaft / (2.0 * std::f64::consts::PI * n_full)
+    } else {
+        0.0
+    };
     t.mr_t_max_motor = t_max;
-    t.mr_m_motor = motor_mass_kg(p_rated) + prop_mass_kg(t.mr_d_prop);
+    t.mr_m_motor = motor_mass_kg(p_rated, q_full * margin) + prop_mass_kg(t.mr_d_prop);
     t.mr_m_esc_tot = n * esc_mass_kg(p_rated / v);
     sync_mr_components(t, m.weight.m_battery);
 }
@@ -579,7 +678,9 @@ pub fn trial(base: &Project, req: &Requirements, d: &Design, lib: &Library) -> T
         }
         Some(Family::Multirotor) => {
             t.mr_d_prop = d.prop_d_m;
-            fit_frame(&mut t, base);
+            if req.allow_frame_resize {
+                fit_frame(&mut t, base);
+            }
             for _ in 0..MASS_PASSES {
                 let m = evaluate(&t, lib);
                 size_multirotor(&mut t, &m, d.tw);

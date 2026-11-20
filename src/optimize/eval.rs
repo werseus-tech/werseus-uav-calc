@@ -64,11 +64,13 @@ pub enum Limit {
     /// Motor winding temperature in cruise / hover above its limit, or full-throttle motor
     /// current above the motor or ESC rating.
     Motor,
-    /// Propeller too small for the fuselage or too large for the airframe (fixed wing).
+    /// Propeller too small for the fuselage or too large for the airframe (fixed wing), or
+    /// rotors closer than the prop-to-prop clearance of the frame (multirotor).
     Clearance,
     /// The battery would have to sit outside the fuselage to balance the aircraft (fixed wing).
     BatteryFit,
-    /// Full-throttle battery current above the pack's continuous limit.
+    /// Full-throttle battery current (propulsion plus hotel load) above the pack's continuous
+    /// limit.
     Current,
     /// Propeller tip speed above the project's tip Mach limit at full throttle.
     TipSpeed,
@@ -161,6 +163,8 @@ pub struct Outcome {
     /// Total battery current at full throttle [A].
     pub current_full_a: f64,
     pub v_stall_ms: f64,
+    /// Multirotor frame size (diagonal) [m]; NaN for a fixed wing.
+    pub frame_size_m: f64,
     pub checks: Vec<Check>,
     /// The first error-level warning of the main model that no optimizer check covers.
     pub model_issue: Option<Warn>,
@@ -332,6 +336,13 @@ pub fn outcome(
             limit: Limit::BatteryFit,
             slack: battery_fit_slack(p),
         });
+    } else {
+        // Rotors must keep the prop-to-prop clearance of the frame (the frame only changes when
+        // the user allows it, see `Requirements::allow_frame_resize`).
+        checks.push(Check {
+            limit: Limit::Clearance,
+            slack: rel(m.mr.d_prop_max, p.mr_d_prop),
+        });
     }
 
     let mut endurance_min = f64::NAN;
@@ -355,7 +366,8 @@ pub fn outcome(
             let n = u.n_motors as f64;
             let w = if mr { m.mr.w } else { m.weight.w };
             motor_kv = u.motor.kv;
-            current_full_a = n * full.i_bat_a;
+            // The hotel load (avionics, payload) draws from the same pack.
+            current_full_a = n * full.i_bat_a + p.p_hotel.max(0.0) / full.v_bus.max(0.1);
             checks.push(Check {
                 limit: Limit::Current,
                 slack: rel(u.pack.max_cont_a, current_full_a),
@@ -365,22 +377,36 @@ pub fn outcome(
             if !mr {
                 // Launch: the real thrust at launch speed against the launch formula, and a
                 // static T/W floor for a hand launch.
-                let at_launch = u.operating_point(1.0, p.v_launch.max(0.0)).thrust_n / w;
+                // An invalid launch speed or climb speed fails its check (it is never treated as
+                // "no requirement").
+                let valid = |x: f64| x.is_finite() && x > 0.0;
+                let launch_slack = if valid(p.v_launch) {
+                    let at_launch = u.operating_point(1.0, p.v_launch).thrust_n / w;
+                    above(m.cons.launch_tw, at_launch)
+                        .min(above(FW_MIN_STATIC_TW, full.thrust_n / w))
+                } else {
+                    -1.0
+                };
                 checks.push(Check {
                     limit: Limit::Launch,
-                    slack: above(m.cons.launch_tw, at_launch)
-                        .min(above(FW_MIN_STATIC_TW, full.thrust_n / w)),
+                    slack: launch_slack,
                 });
                 // Climb at v_y with the project's climb rate: T = W (rc / v_y + D / L).
                 let v_y = p.v_y;
-                let need = if v_y.is_finite() && v_y > 0.0 {
-                    w * (p.rc.max(0.0) / v_y + 1.0 / performance::at_speed(v_y, &m.perf_in).ld)
+                let climb_slack = if valid(v_y) {
+                    let need =
+                        w * (p.rc.max(0.0) / v_y + 1.0 / performance::at_speed(v_y, &m.perf_in).ld);
+                    if valid(need) {
+                        above(need, u.operating_point(1.0, v_y).thrust_n)
+                    } else {
+                        -1.0
+                    }
                 } else {
-                    f64::NAN
+                    -1.0
                 };
                 checks.push(Check {
                     limit: Limit::Climb,
-                    slack: above(need, u.operating_point(1.0, v_y.max(0.0)).thrust_n),
+                    slack: climb_slack,
                 });
             }
             checks.push(Check {
@@ -458,6 +484,7 @@ pub fn outcome(
         throttle,
         current_full_a,
         v_stall_ms: if mr { f64::NAN } else { m.cons.v_stall },
+        frame_size_m: if mr { p.mr_frame_size } else { f64::NAN },
         checks,
         model_issue,
     }

@@ -15,7 +15,6 @@ use super::model::{
 use crate::calc::Model;
 use crate::calc::custom_battery::BatterySourceKind;
 use crate::project::{DroneType, Project};
-use std::f64::consts::PI;
 
 /// Pitch to diameter ratio assumed for multirotor propellers (the project stores no pitch).
 pub const MR_PITCH_RATIO: f64 = 0.5;
@@ -108,6 +107,9 @@ struct UnitSpec {
     rpm_limit: f64,
     /// Default current rating when the project gives one (installed electric power / voltage).
     i_rating: Option<f64>,
+    /// Without `i_rating`: the motor and ESC are rated for the full-throttle current times
+    /// this margin (the project's motor margin), never less than the full-throttle current.
+    rating_margin: f64,
     /// Cruise speed the full-throttle pitch speed must exceed (forward-flight propellers).
     v_cruise: Option<f64>,
 }
@@ -142,8 +144,12 @@ fn pack_from(p: &Project, m: &Model) -> Pack {
 /// cruise speed divided by the pitch, so the static thrust may then exceed `T_max`).
 /// The motor input power is `P_shaft / eta_mot`; the loss is split into copper
 /// ([`COPPER_LOSS_SHARE`]) and iron/no-load shares, which fixes `R` and `I0`; the back-EMF at
-/// that point then fixes `KV`. Two passes account for the pack sag. The resistance is a hot
-/// value at the winding temperature of the design point; `hot_factor` converts it to 20 degC.
+/// that point then fixes `KV`. A damped fixed-point iteration accounts for the pack sag (the
+/// same relaxation as [`PropUnit::operating_point`], so both agree under heavy sag). The
+/// resistance is a hot value at the winding temperature of the design point; `hot_factor`
+/// converts it to 20 degC. The current rating is the project's installed power over the pack
+/// voltage when given, otherwise the full-throttle current times the motor margin: a builder
+/// never buys a motor or ESC rated exactly at the full-throttle current.
 fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     let n_m = spec.n_motors.max(1) as f64;
     let eta_mot = spec.eta_mot.clamp(0.3, 0.99);
@@ -166,17 +172,31 @@ fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     let loss = p_in - p_shaft;
     let mut v_m = spec.pack.v_oc;
     let mut i_m = p_in / v_m;
-    for _ in 0..4 {
+    for _ in 0..60 {
         let i_bat = i_m / eta_esc;
-        v_m = (spec.pack.v_oc - n_m * i_bat * spec.pack.r_ohm).max(0.3 * spec.pack.v_oc);
+        let v_new = (spec.pack.v_oc - n_m * i_bat * spec.pack.r_ohm).max(0.3 * spec.pack.v_oc);
+        let done = (v_new - v_m).abs() < 1e-9;
+        v_m = 0.5 * (v_m + v_new);
         i_m = p_in / v_m;
+        if done {
+            break;
+        }
     }
     // `r` is the hot design resistance; the stored 20 degC value is lower by `hot_factor`.
     let r = COPPER_LOSS_SHARE * loss / (i_m * i_m);
     let emf = (v_m - i_m * r).max(0.1);
     let i0 = (1.0 - COPPER_LOSS_SHARE) * loss / emf;
     let kv = 60.0 * n_max / emf;
-    let i_rating = spec.i_rating.unwrap_or(i_m).max(i_m);
+    let margin = if spec.rating_margin.is_finite() {
+        spec.rating_margin.max(1.0)
+    } else {
+        1.0
+    };
+    let i_rating = spec
+        .i_rating
+        .filter(|i| i.is_finite())
+        .unwrap_or(i_m * margin)
+        .max(i_m);
     Motor {
         kv,
         r_ohm: r / hot_factor.max(1.0),
@@ -234,10 +254,9 @@ fn build_unit(spec: UnitSpec, ov: &Overrides) -> PropUnit {
     unit
 }
 
-/// Rotation speed at a tip Mach limit: the existing static-thrust expression
-/// `rpm = 60 M_tip a / (pi D)`.
+/// Rotation speed at a tip Mach limit (shared `rpm = 60 M_tip a / (pi D)` relation).
 fn tip_rpm(m: &Model, mach: f64, d: f64) -> f64 {
-    60.0 * mach * m.atmo.a / (PI * d.max(1e-3))
+    crate::physics::rotor::rpm_at_tip_speed(mach * m.atmo.a, d.max(1e-3))
 }
 
 /// Static thrust [N] of the forward-flight propeller when it spins at the lowest full-throttle
@@ -293,6 +312,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, MR_TIP_MACH_LIMIT, d),
                 i_rating: None,
+                rating_margin: p.motor_margin,
                 v_cruise: None,
             },
             &ov[0],
@@ -314,6 +334,7 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, p.m_tip_max, d),
                 i_rating: Some(p.p_max_elec / pack.v_oc),
+                rating_margin: p.motor_margin,
                 v_cruise: Some(p.v_cr),
             },
             &ov[1],

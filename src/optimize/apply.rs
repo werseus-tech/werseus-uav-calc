@@ -198,6 +198,16 @@ pub fn preview(
                 num(a.mr_frame_size * 1000.0, 0),
             );
             row(
+                "opt.field.r_plate",
+                num(c.mr_r_plate * 1000.0, 0),
+                num(a.mr_r_plate * 1000.0, 0),
+            );
+            row(
+                "opt.field.arm_l",
+                num(c.mr_arm_l_override * 1000.0, 0),
+                num(a.mr_arm_l_override * 1000.0, 0),
+            );
+            row(
                 "opt.field.m_frame",
                 num(c.mr_m_frame * 1000.0, 0),
                 num(a.mr_m_frame * 1000.0, 0),

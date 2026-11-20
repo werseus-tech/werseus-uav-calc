@@ -22,8 +22,8 @@
 //!    genuinely change current, efficiency and flight time: an oversized motor cruises at low
 //!    throttle where its no-load loss weighs more, a different diameter or pitch moves the
 //!    propeller's advance ratio, a bigger diameter needs less static power, and so on. The main
-//!    calculation tabs use constant efficiencies, so their endurance can differ from the
-//!    optimizer's figure.
+//!    calculation tabs use constant efficiencies; the Endurance tab (Multirotor tab for hover)
+//!    shows both values side by side and names the effects behind the difference.
 //! 4. Cost comes from the editable rough price table in [`prices`].
 //!
 //! # Motor KV
@@ -50,8 +50,8 @@
 //! # Vehicle types
 //!
 //! Fixed wing (conventional, V-tail) and flying wing share one search space (wing + battery +
-//! motor + propeller); multirotors sweep battery, thrust class and rotor diameter (the frame
-//! grows with the rotor). VTOL quadplanes are not supported yet: their lift and cruise systems
+//! motor + propeller); multirotors sweep battery, thrust class and rotor diameter (the user's
+//! frame is kept and limits the rotor, unless frame resizing is allowed). VTOL quadplanes are not supported yet: their lift and cruise systems
 //! would need two coupled propulsion sweeps.
 
 pub mod apply;

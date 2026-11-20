@@ -50,6 +50,8 @@ impl Drop for Running {
 struct Pending {
     after: Project,
     rows: Vec<Change>,
+    /// Default multirotor component rows that were renamed, so their masses are not updated.
+    unsynced: Vec<&'static str>,
     before: Outcome,
     predicted: Outcome,
 }
@@ -85,12 +87,19 @@ fn round_up(x: f64, step: f64) -> f64 {
 }
 
 /// Requirements that the user's current design (just) meets, as a starting point.
-fn requirements_from(p: &Project, lib: &Library, prices: &PriceTable) -> Requirements {
+/// `allow_frame_resize` is the user's choice and is carried over unchanged.
+fn requirements_from(
+    p: &Project,
+    lib: &Library,
+    prices: &PriceTable,
+    allow_frame_resize: bool,
+) -> Requirements {
     let probe = Requirements {
         endurance_min: 0.0,
         mtow_max_kg: f64::INFINITY,
         cost_max_usd: f64::INFINITY,
         payload_kg: p.m_payload,
+        allow_frame_resize,
     };
     let b = eval::baseline(p, &probe, prices, lib);
     let end = if b.endurance_min.is_finite() && b.endurance_min > 1.0 {
@@ -113,6 +122,7 @@ fn requirements_from(p: &Project, lib: &Library, prices: &PriceTable) -> Require
         mtow_max_kg: mtow,
         cost_max_usd: cost,
         payload_kg: p.m_payload.max(0.0),
+        allow_frame_resize,
     }
 }
 
@@ -136,8 +146,9 @@ fn error_text(e: SweepError) -> String {
     }
 }
 
-/// Short description of the design vector.
-fn design_text(fam: Family, o: &Outcome) -> String {
+/// Short description of the design vector; `frame` adds the multirotor frame size (shown when
+/// the frame may be resized).
+fn design_text(fam: Family, o: &Outcome, frame: bool) -> String {
     let d = &o.design;
     let batt = format!("{}S{}P", d.series, d.parallel);
     match fam {
@@ -150,6 +161,15 @@ fn design_text(fam: Family, o: &Outcome) -> String {
                 n(d.prop_d_m / INCH, 0),
                 n(d.pitch_m / INCH, 1),
                 n(o.motor_kv, 0),
+            ],
+        ),
+        Family::Multirotor if frame => tf(
+            "opt.design_mr_frame",
+            &[
+                batt,
+                n(d.prop_d_m / INCH, 0),
+                n(o.motor_kv, 0),
+                n(o.frame_size_m * 1000.0, 0),
             ],
         ),
         Family::Multirotor => tf(
@@ -188,7 +208,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
         };
     }
     if st.req.is_none() {
-        st.req = Some(requirements_from(p, lib, &st.prices));
+        st.req = Some(requirements_from(p, lib, &st.prices, false));
     }
     if st.space.is_none() {
         st.space = Some(SearchSpace::default_for(p, lib));
@@ -202,7 +222,8 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
         prices_ui(ui, st);
     } else {
         ui.label(RichText::new(t("opt.simple_note")).small().weak());
-        // The price table itself (with this note) is only shown in advanced mode.
+        // Simple mode has no price table, so the price note is shown here; in advanced mode
+        // `prices_ui` shows it inside the price table instead.
         ui.label(RichText::new(t("opt.prices_note")).small().weak());
     }
     ui.add_space(space::S);
@@ -242,6 +263,33 @@ fn requirements_ui(ui: &mut Ui, p: &Project, lib: &Library, st: &mut OptState) {
     let Some(req) = st.req.as_mut() else {
         return;
     };
+    if Family::of(p.drone_type) == Some(Family::Multirotor) {
+        let resp = ui
+            .checkbox(&mut req.allow_frame_resize, t("opt.req.allow_resize"))
+            .on_hover_text(t("opt.req.allow_resize_help"));
+        ui.label(
+            RichText::new(tf(
+                "opt.req.frame_note",
+                &[
+                    n(p.mr_frame_size * 1000.0, 0),
+                    n(crate::optimize::space::frame_max_prop_m(p) / INCH, 1),
+                ],
+            ))
+            .small()
+            .weak(),
+        );
+        if resp.changed() {
+            // The rotor range follows the frame rule (fits the frame, or around the current
+            // rotor when the frame may grow).
+            let allow = req.allow_frame_resize;
+            if let Some(sp) = st.space.as_mut() {
+                sp.prop_d_in = SearchSpace::default_for_with(p, lib, allow).prop_d_in;
+            }
+        }
+    }
+    let Some(req) = st.req.as_mut() else {
+        return;
+    };
     number_row(
         ui,
         NumberInput::new(t("opt.req.endurance"), &mut req.endurance_min)
@@ -275,7 +323,8 @@ fn requirements_ui(ui: &mut Ui, p: &Project, lib: &Library, st: &mut OptState) {
             .help(t("opt.req.payload_help")),
     );
     if ui.button(t("opt.btn.from_current")).clicked() {
-        st.req = Some(requirements_from(p, lib, &st.prices));
+        let allow = req.allow_frame_resize;
+        st.req = Some(requirements_from(p, lib, &st.prices, allow));
     }
     ui.add_space(space::S);
 }
@@ -318,6 +367,7 @@ fn int_row(ui: &mut Ui, label: &str, r: &mut IntRange, max: u32) {
 }
 
 fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptState) {
+    let allow_resize = st.req.as_ref().is_some_and(|r| r.allow_frame_resize);
     egui::CollapsingHeader::new(t("opt.space.title"))
         .id_salt("opt_space")
         .default_open(true)
@@ -395,7 +445,7 @@ fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptSt
                 }
             });
             if ui.button(t("opt.space.reset")).clicked() {
-                *sp = SearchSpace::default_for(p, lib);
+                *sp = SearchSpace::default_for_with(p, lib, allow_resize);
             }
         });
 }
@@ -526,9 +576,11 @@ fn open_confirm(p: &Project, lib: &Library, st: &mut OptState, i: usize) {
     let (after, rows) = preview(p, &r.req, &o.design, lib);
     let before = eval::baseline(p, &r.req, &st.prices, lib);
     let predicted = eval::baseline(&after, &r.req, &st.prices, lib);
+    let unsynced = crate::optimize::space::unsynced_mr_rows(p);
     st.pending = Some(Pending {
         after,
         rows,
+        unsynced,
         before,
         predicted,
     });
@@ -555,7 +607,7 @@ fn card(
                 ui.label(RichText::new(t(role.key())).strong().color(tk.accent));
                 ui.label(RichText::new(metrics_text(o)).strong());
             });
-            ui.label(RichText::new(design_text(fam, o)).small());
+            ui.label(RichText::new(design_text(fam, o, r.req.allow_frame_resize)).small());
             ui.add_space(space::XS);
             for l in explain::explain(r, i, role, &r.req) {
                 ui.label(format!("• {}", line_text(&l)));
@@ -598,7 +650,10 @@ fn results_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut Opt
     ui.label(
         RichText::new(tf(
             "opt.current_design",
-            &[metrics_text(&r.baseline), design_text(fam, &r.baseline)],
+            &[
+                metrics_text(&r.baseline),
+                design_text(fam, &r.baseline, r.req.allow_frame_resize),
+            ],
         ))
         .small(),
     );
@@ -808,7 +863,7 @@ fn table_ui(ui: &mut Ui, fam: Family, r: &SweepResult, selected: Option<usize>) 
                 ui.label(n(o.mtow_kg, 2));
                 ui.label(n(o.endurance_min, 0));
                 ui.label(n(o.cost.total, 0));
-                ui.label(design_text(fam, o));
+                ui.label(design_text(fam, o, r.req.allow_frame_resize));
                 if ui
                     .selectable_label(selected == Some(i), t("opt.btn.select"))
                     .clicked()
@@ -836,7 +891,7 @@ fn detail_ui(ui: &mut Ui, fam: Family, r: &SweepResult, i: usize) -> bool {
     ui.add_space(space::M);
     section_header(ui, t("opt.detail.title"));
     ui.label(RichText::new(metrics_text(o)).strong());
-    ui.label(design_text(fam, o));
+    ui.label(design_text(fam, o, r.req.allow_frame_resize));
     let role = if o.feasible() {
         Role::Balanced
     } else {
@@ -954,6 +1009,14 @@ fn confirm_ui(ui: &mut Ui, p: &mut Project, st: &mut OptState) {
             if !pd.predicted.feasible() {
                 components::banner(ui, Status::Warn, t("opt.confirm.warn_infeasible"));
             }
+            if !pd.unsynced.is_empty() {
+                let names: Vec<&str> = pd.unsynced.iter().map(|k| t(k)).collect();
+                components::banner(
+                    ui,
+                    Status::Warn,
+                    &tf("opt.confirm.warn_custom_rows", &[names.join(", ")]),
+                );
+            }
             ui.label(RichText::new(t("opt.confirm.note")).small().weak());
             ui.add_space(space::S);
             ui.horizontal(|ui| {
@@ -987,7 +1050,7 @@ mod tests {
         let lib = Library::embedded();
         let p = Project::default();
         let prices = PriceTable::default();
-        let req = requirements_from(&p, &lib, &prices);
+        let req = requirements_from(&p, &lib, &prices, false);
         let b = eval::baseline(&p, &req, &prices, &lib);
         assert!(b.mtow_kg <= req.mtow_max_kg);
         assert!(b.cost.total <= req.cost_max_usd);
