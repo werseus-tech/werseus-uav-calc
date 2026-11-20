@@ -8,6 +8,7 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 ### Added
 - **Rüzgârlı görev yarıçapı**: Uçuş süresi ve Multirotor sekmelerinde rüzgâr hızı ve yönü girişi; gidiş-dönüş yarıçapı durgun havada (menzilin yarısı), girilen rüzgârda, rota boyunca rüzgârda (en kötü yön) ve yan rüzgârda gösterilir (rüzgâr üçgeni). Sabit kanatta rüzgârda en iyi yarıçap ve onu veren hava hızı da gösterilir. Rüzgâr 0 iken sonuç eski menzilin yarısıyla aynıdır; eski projeler rüzgârsız açılır.
 - **UIUC pervane doğrulaması**: pervane modeli UIUC Propeller Data Site rüzgâr tüneli verileriyle (APC 10x4.7SF, 10x7E, 9x6E, 11x4.7SF) karşılaştırılır; bulunan sapmalar (statik CT %5–19 düşük, yüksek ilerleme oranında itki eksik) `docs/accuracy.md` içinde açıkça belirtildi.
+- **Kontrol yüzeyi etkinliği**: AVL dışa aktarımı kontrol yüzeylerinden `CONTROL` blokları yazar (kanatçık, irtifa/istikamet dümeni, elevon, ruddervator, flap). Kontrol ayarı sekmesi tam kanatçıkta yatış sarmal açısını (pb/2V), seyirde yatış hızını ve irtifa dümeni kontrol gücünü (Cm_δe) gösterir.
 - Simülatörde motor sargı sıcaklığı: her motorun sargısı yüke göre birinci dereceden gecikmeyle ısınır (zaman sabiti 120 s, varsayım), direnç bakırın 0,00393/K katsayısıyla değişir. Simülatör telemetrisine en sıcak sargı sıcaklığı eklendi.
 - Güç sistemi sekmesinde kullanılabilir şarjın sonundaki (1 − DoD) motor gerilimi satırı.
 

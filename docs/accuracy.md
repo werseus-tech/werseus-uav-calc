@@ -139,6 +139,18 @@ What this shows:
   cruise on a low-pitch propeller will look worse in the model than in reality. The model was
   deliberately not tuned to this data; the test pins the found deviations.
 
+## Control-surface effectiveness
+
+The AVL export now writes `CONTROL` blocks for the project's control surfaces (aileron,
+elevator, rudder, elevon = elevator + aileron, ruddervator = elevator + rudder, flap), with
+extra sections at each surface's span ends and the hinge at `1 − chord ratio`. The control
+tuning tab shows the steady roll helix angle `pb/2V` and roll rate at full aileron (strip
+theory, R. C. Nelson, *Flight Stability and Automatic Control*, ch. 5) and the elevator pitch
+control power `Cm_δe` (tail volume × thin-airfoil flap effectiveness). The flap effectiveness
+is the ideal thin-airfoil value, so both are upper estimates; tip losses and aileron reversal
+are not modelled. The bundled examples give pb/2V ≈ 0.18 (fixed wing, VTOL) and ≈ 0.34
+(flying wing, wide default elevons).
+
 ## What is verified by automated tests
 
 | Check | Where | Meaning |

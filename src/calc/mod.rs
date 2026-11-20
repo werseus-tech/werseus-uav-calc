@@ -5,6 +5,7 @@ pub mod aero;
 pub mod aero_presets;
 pub mod atmosphere;
 pub mod constraint;
+pub mod control_authority;
 pub mod custom_battery;
 pub mod geometry;
 pub mod mission_radius;
