@@ -5148,6 +5148,8 @@
   "ui.nav.go_to_fix_fmt": "{0} adımına git",
   "ui.strip.mtow_fmt": "MTOW {0}",
   "ui.strip.endurance_fmt": "Uçuş süresi {0}",
+  "ui.strip.endurance_tip_fw": "En uzun havada kalma süresi; en uzun süre hızında ({0} m/s) uçulursa. Optimizasyon, kalibrasyon ve simülatörün karşılaştırdığı seyir hızında ({1} m/s): {2}.",
+  "ui.strip.endurance_tip_mr": "Askıda (hover) uçuş süresi.",
   "ui.strip.vstall_fmt": "V_stall {0} m/s",
   "ui.strip.hover_fmt": "Askı gazı {0}",
   "ui.strip.sm_fmt": "Statik marj {0}",

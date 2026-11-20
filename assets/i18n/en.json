@@ -5148,6 +5148,8 @@
   "ui.nav.go_to_fix_fmt": "Go to {0}",
   "ui.strip.mtow_fmt": "MTOW {0}",
   "ui.strip.endurance_fmt": "Flight time {0}",
+  "ui.strip.endurance_tip_fw": "Longest time aloft, flown at the best-endurance speed ({0} m/s). At the cruise speed ({1} m/s), which the optimizer, calibration and simulator compare: {2}.",
+  "ui.strip.endurance_tip_mr": "Hover flight time.",
   "ui.strip.vstall_fmt": "V_stall {0} m/s",
   "ui.strip.hover_fmt": "Hover throttle {0}",
   "ui.strip.sm_fmt": "Static margin {0}",
