@@ -287,13 +287,7 @@ pub fn go_back(p: &mut Project, tab: &mut Tab) -> bool {
 pub fn tab_for_step(step: StepId, dt: DroneType) -> Option<Tab> {
     Some(match step {
         StepId::Mission => Tab::Mission,
-        StepId::Weight => {
-            if dt == DroneType::Multirotor {
-                Tab::Multirotor
-            } else {
-                Tab::Weight
-            }
-        }
+        StepId::Weight => Tab::Weight,
         StepId::Geometry => Tab::Geometry,
         StepId::Aero => Tab::Aero,
         StepId::DesignPoint => Tab::DesignPoint,
@@ -712,6 +706,31 @@ mod tests {
         }
     }
 
+    /// Jumping to a step opens a tab that shows that step for the drone type, and the tab's
+    /// primary step agrees with it (multirotor "Weight" goes to the Weight tab, not Multirotor).
+    #[test]
+    fn tab_for_step_opens_a_tab_showing_that_step() {
+        for dt in DroneType::ALL {
+            for s in wizard::steps_for(dt) {
+                if s == StepId::Outputs {
+                    continue;
+                }
+                let tab = tab_for_step(s, dt).expect("step has a tab");
+                let screen = crate::ui::steps::screen_for_tab(tab, dt);
+                assert!(
+                    crate::ui::steps::tests::screen_covers_step(screen, s, dt),
+                    "{dt:?} {s:?} -> {tab:?} ({screen:?})"
+                );
+                let primary = primary_step_for_tab(tab, dt).expect("core tab");
+                assert_eq!(tab_for_step(primary, dt), Some(tab), "{dt:?} {tab:?}");
+            }
+        }
+        assert_eq!(
+            tab_for_step(StepId::Weight, DroneType::Multirotor),
+            Some(Tab::Weight)
+        );
+    }
+
     /// The simulator is an entry of the list; choosing another entry leaves it.
     #[test]
     fn choosing_another_entry_leaves_the_simulator() {
@@ -747,7 +766,12 @@ mod tests {
         for dt in DroneType::ALL {
             let (mut p, m) = setup(dt);
             assert_eq!(sim_gate(&p, &m), Ok(()), "{dt:?} default design");
-            p.m_avionics = 0.0;
+            // A multirotor's mass has no fixed-wing avionics item; break one of its own parts.
+            if dt == DroneType::Multirotor {
+                p.mr_m_motor = -1.0;
+            } else {
+                p.m_avionics = 0.0;
+            }
             let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
             assert_eq!(sim_gate(&p, &m), Err(StepId::Weight), "{dt:?}");
             let (mut p, _) = setup(dt);

@@ -117,6 +117,21 @@ pub fn steps_for(dt: DroneType) -> Vec<StepId> {
     }
 }
 
+/// Zorunlu parametre listesi, araç türüne göre. Multirotorda "Ağırlık" adımı sabit kanat
+/// kalemlerini (aviyonik, itki, gövde/kuyruk) değil multirotor bileşen kütlelerini ister.
+pub fn step_required_params_for(step: StepId, dt: DroneType) -> Vec<&'static str> {
+    match step {
+        StepId::Weight if dt == DroneType::Multirotor => vec![
+            t("wizard.req.payload"),
+            t("wizard.req.mr_component_masses"),
+            t("wizard.req.battery_sp"),
+            t("wizard.req.pack_overhead"),
+            t("wizard.req.mtow"),
+        ],
+        _ => step_required_params(step),
+    }
+}
+
 /// Her adım için zorunlu (öncelikli) parametre listesi (tek bir merkezden tanımlı).
 pub fn step_required_params(step: StepId) -> Vec<&'static str> {
     match step {
@@ -206,6 +221,57 @@ pub fn all_steps_valid(p: &Project, m: &Model) -> bool {
     first_invalid_step(p, m).is_none()
 }
 
+/// Seçili pil kaynağının (kütüphane, şablon, özel hücre, özel paket) verisi geçerli mi?
+fn validate_battery_source(p: &Project) -> Result<(), &'static str> {
+    match p.battery_source {
+        crate::calc::custom_battery::BatterySourceKind::Library => {
+            if p.n_series < 1 || p.n_parallel < 1 {
+                return Err(t("wizard.val.batt_sp_zero"));
+            }
+        }
+        crate::calc::custom_battery::BatterySourceKind::GenericTemplate => {
+            if p.n_series < 1 || p.n_parallel < 1 {
+                return Err(t("wizard.val.batt_sp_zero"));
+            }
+            if !p.generic_cell.nominal_v.is_finite()
+                || p.generic_cell.nominal_v <= 0.0
+                || !p.generic_cell.capacity_ah.is_finite()
+                || p.generic_cell.capacity_ah <= 0.0
+                || !p.generic_cell.mass_g.is_finite()
+                || p.generic_cell.mass_g <= 0.0
+            {
+                return Err(t("wizard.val.cell_data_invalid"));
+            }
+        }
+        crate::calc::custom_battery::BatterySourceKind::CustomCell => {
+            if p.n_series < 1 || p.n_parallel < 1 {
+                return Err(t("wizard.val.batt_sp_zero"));
+            }
+            if !p.custom_cell.nominal_v.is_finite()
+                || p.custom_cell.nominal_v <= 0.0
+                || !p.custom_cell.capacity_ah.is_finite()
+                || p.custom_cell.capacity_ah <= 0.0
+                || !p.custom_cell.mass_g.is_finite()
+                || p.custom_cell.mass_g <= 0.0
+            {
+                return Err(t("wizard.val.cell_data_invalid"));
+            }
+        }
+        crate::calc::custom_battery::BatterySourceKind::CustomPack => {
+            if !p.custom_pack.pack_voltage.is_finite()
+                || p.custom_pack.pack_voltage <= 0.0
+                || !p.custom_pack.capacity_mah.is_finite()
+                || p.custom_pack.capacity_mah <= 0.0
+                || !p.custom_pack.pack_mass_g.is_finite()
+                || p.custom_pack.pack_mass_g <= 0.0
+            {
+                return Err(t("wizard.val.pack_data_invalid"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Bir adımın zorunlu girdilerinin geçerli olup olmadığını denetler.
 pub fn validate_step(step: StepId, p: &Project, m: &Model) -> Result<(), &'static str> {
     match step {
@@ -215,6 +281,29 @@ pub fn validate_step(step: StepId, p: &Project, m: &Model) -> Result<(), &'stati
             }
             if !p.v_cr.is_finite() || p.v_cr < 5.0 || p.v_cr > 100.0 {
                 return Err(t("wizard.val.v_cr_invalid"));
+            }
+            Ok(())
+        }
+        StepId::Weight if p.drone_type == DroneType::Multirotor => {
+            if !p.m_payload.is_finite() || p.m_payload < 0.0 {
+                return Err(t("wizard.val.payload_neg"));
+            }
+            let parts = [
+                p.mr_m_frame,
+                p.mr_m_motor,
+                p.mr_m_esc_tot,
+                p.mr_m_fc,
+                p.mr_m_misc,
+            ];
+            if parts.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err(t("wizard.val.mr_component_mass_neg"));
+            }
+            validate_battery_source(p)?;
+            if !p.pack_overhead.is_finite() || p.pack_overhead < 1.0 {
+                return Err(t("wizard.val.pack_overhead_low"));
+            }
+            if !m.mr.m_mtow.is_finite() || m.mr.m_mtow <= 0.0 {
+                return Err(t("wizard.val.mtow_zero"));
             }
             Ok(())
         }
@@ -231,52 +320,7 @@ pub fn validate_step(step: StepId, p: &Project, m: &Model) -> Result<(), &'stati
             if !p.m_fuse_tail.is_finite() || p.m_fuse_tail < 0.0 {
                 return Err(t("wizard.val.fuse_tail_neg"));
             }
-            match p.battery_source {
-                crate::calc::custom_battery::BatterySourceKind::Library => {
-                    if p.n_series < 1 || p.n_parallel < 1 {
-                        return Err(t("wizard.val.batt_sp_zero"));
-                    }
-                }
-                crate::calc::custom_battery::BatterySourceKind::GenericTemplate => {
-                    if p.n_series < 1 || p.n_parallel < 1 {
-                        return Err(t("wizard.val.batt_sp_zero"));
-                    }
-                    if !p.generic_cell.nominal_v.is_finite()
-                        || p.generic_cell.nominal_v <= 0.0
-                        || !p.generic_cell.capacity_ah.is_finite()
-                        || p.generic_cell.capacity_ah <= 0.0
-                        || !p.generic_cell.mass_g.is_finite()
-                        || p.generic_cell.mass_g <= 0.0
-                    {
-                        return Err(t("wizard.val.cell_data_invalid"));
-                    }
-                }
-                crate::calc::custom_battery::BatterySourceKind::CustomCell => {
-                    if p.n_series < 1 || p.n_parallel < 1 {
-                        return Err(t("wizard.val.batt_sp_zero"));
-                    }
-                    if !p.custom_cell.nominal_v.is_finite()
-                        || p.custom_cell.nominal_v <= 0.0
-                        || !p.custom_cell.capacity_ah.is_finite()
-                        || p.custom_cell.capacity_ah <= 0.0
-                        || !p.custom_cell.mass_g.is_finite()
-                        || p.custom_cell.mass_g <= 0.0
-                    {
-                        return Err(t("wizard.val.cell_data_invalid"));
-                    }
-                }
-                crate::calc::custom_battery::BatterySourceKind::CustomPack => {
-                    if !p.custom_pack.pack_voltage.is_finite()
-                        || p.custom_pack.pack_voltage <= 0.0
-                        || !p.custom_pack.capacity_mah.is_finite()
-                        || p.custom_pack.capacity_mah <= 0.0
-                        || !p.custom_pack.pack_mass_g.is_finite()
-                        || p.custom_pack.pack_mass_g <= 0.0
-                    {
-                        return Err(t("wizard.val.pack_data_invalid"));
-                    }
-                }
-            }
+            validate_battery_source(p)?;
             if !p.pack_overhead.is_finite() || p.pack_overhead < 1.0 {
                 return Err(t("wizard.val.pack_overhead_low"));
             }
@@ -674,7 +718,7 @@ pub fn render_wizard_header(ui: &mut Ui, p: &mut Project, m: &Model) -> Option<S
     ui.add_space(4.0);
 
     // Her adımın başında t("wizard.card_req_title") listesi gösterimi
-    render_step_requirements(ui, current_step);
+    render_step_requirements(ui, current_step, p.drone_type);
 
     ui.separator();
 
@@ -686,8 +730,8 @@ pub fn render_wizard_header(ui: &mut Ui, p: &mut Project, m: &Model) -> Option<S
 }
 
 /// Her adımın başında gösterilen zorunlu gereksinimler kartı.
-pub fn render_step_requirements(ui: &mut Ui, step: StepId) {
-    let reqs = step_required_params(step);
+pub fn render_step_requirements(ui: &mut Ui, step: StepId, dt: DroneType) {
+    let reqs = step_required_params_for(step, dt);
     if reqs.is_empty() {
         return;
     }
@@ -786,6 +830,57 @@ mod tests {
                 res.err()
             );
         }
+    }
+
+    /// A multirotor's Weight step checks the multirotor masses, not the fixed-wing items it
+    /// has no input for (avionics, propulsion, fuselage/tail).
+    #[test]
+    fn multirotor_weight_step_validates_multirotor_fields() {
+        let lib = crate::calc::Library::embedded();
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::Multirotor);
+        p.m_avionics = 0.0;
+        p.m_propulsion = 0.0;
+        p.m_fuse_tail = -1.0;
+        let m = crate::calc::evaluate(&p, &lib);
+        assert_eq!(validate_step(StepId::Weight, &p, &m), Ok(()));
+
+        let base = p.clone();
+        for (name, f) in [
+            (
+                "payload",
+                (|q: &mut Project| q.m_payload = -1.0) as fn(&mut Project),
+            ),
+            ("frame", |q| q.mr_m_frame = -0.1),
+            ("motor", |q| q.mr_m_motor = f64::NAN),
+            ("esc", |q| q.mr_m_esc_tot = -0.1),
+            ("fc", |q| q.mr_m_fc = -0.1),
+            ("misc", |q| q.mr_m_misc = -0.1),
+            ("battery", |q| q.n_series = 0),
+            ("overhead", |q| q.pack_overhead = 0.5),
+        ] {
+            let mut q = base.clone();
+            f(&mut q);
+            let m = crate::calc::evaluate(&q, &lib);
+            assert!(validate_step(StepId::Weight, &q, &m).is_err(), "{name}");
+        }
+        let mut m = crate::calc::evaluate(&base, &lib);
+        m.mr.m_mtow = 0.0;
+        assert!(validate_step(StepId::Weight, &base, &m).is_err());
+
+        // The fixed-wing Weight step still checks its own items.
+        let mut fw = Project::default();
+        fw.m_avionics = 0.0;
+        let m = crate::calc::evaluate(&fw, &lib);
+        assert!(validate_step(StepId::Weight, &fw, &m).is_err());
+
+        let reqs = step_required_params_for(StepId::Weight, DroneType::Multirotor);
+        assert!(!reqs.contains(&t("wizard.req.avionics")));
+        assert!(reqs.contains(&t("wizard.req.mr_component_masses")));
+        assert_eq!(
+            step_required_params_for(StepId::Weight, DroneType::FixedWingConventional),
+            step_required_params(StepId::Weight)
+        );
     }
 
     #[test]

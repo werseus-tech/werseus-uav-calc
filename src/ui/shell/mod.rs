@@ -892,7 +892,7 @@ impl App {
                 );
             }
             if self.project.ui_level == UiLevel::Simple {
-                let reqs = wizard::step_required_params(step);
+                let reqs = wizard::step_required_params_for(step, self.project.drone_type);
                 if !reqs.is_empty() {
                     egui::CollapsingHeader::new(
                         RichText::new(t("wizard.card_req_header"))
