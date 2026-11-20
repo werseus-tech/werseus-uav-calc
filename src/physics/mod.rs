@@ -10,7 +10,7 @@ pub mod momentum;
 pub mod rotor;
 pub mod wire;
 
-pub use crate::calc::atmosphere::{Atmo, isa};
+pub use crate::calc::atmosphere::{Atmo, density_altitude, isa, isa_dt};
 
 #[cfg(test)]
 mod tests {

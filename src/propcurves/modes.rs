@@ -238,12 +238,23 @@ pub fn lift_hover(p: &Project, m: &Model, lift: &PropUnit) -> ModeResult {
 /// Fixed-wing cruise on the forward propeller alone: throttle solved so that thrust equals the
 /// drag-polar drag at the project's cruise speed. Cheaper than [`flight_summary`].
 pub fn forward_cruise(p: &Project, m: &Model, fwd: &PropUnit) -> ModeResult {
-    let t_req = m.weight.w / performance::at_speed(p.v_cr, &m.perf_in).ld;
+    forward_cruise_with(p, m, &m.perf_in, fwd)
+}
+
+/// [`forward_cruise`] with the polar `perf` (e.g. the design polar at another air density);
+/// the reference time is the constant-efficiency estimate for the same polar.
+pub fn forward_cruise_with(
+    p: &Project,
+    m: &Model,
+    perf: &performance::PerfIn,
+    fwd: &PropUnit,
+) -> ModeResult {
+    let t_req = perf.w / performance::at_speed(p.v_cr, perf).ld;
     match fwd.throttle_for_thrust(t_req, p.v_cr) {
         Some(d) => {
             let e_fw = m.weight.pack_wh * p.dod;
             let mut r = solved(ModeKind::Cruise, fwd, d, p.v_cr, p.p_hotel.max(0.0), e_fw);
-            r.reference_time_min = Some(m.perf_cr.endurance_min());
+            r.reference_time_min = Some(performance::at_speed(p.v_cr, perf).endurance_min());
             r
         }
         None => ModeResult::blank(ModeKind::Cruise, ModeStatus::Unreachable),

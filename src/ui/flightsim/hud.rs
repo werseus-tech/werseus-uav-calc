@@ -282,10 +282,13 @@ pub fn paint(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens, paused: bool) {
         );
     }
 
+    paint_atmosphere(p, rect, sim, tk);
+    paint_wind(p, rect, sim, tk);
+
     // --- Bottom left: throttle and battery bars
     let bb = Rect::from_min_size(
         pos2(rect.left() + 10.0, rect.bottom() - 82.0),
-        vec2(190.0, 72.0),
+        vec2(230.0, 72.0),
     );
     panel(p, bb, tk);
     let bar = |row: f32, label: &str, frac: f64, value: String, col: Color32| {
@@ -319,7 +322,12 @@ pub fn paint(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens, paused: bool) {
         0.0,
         t("flightsim.hud.throttle"),
         sim.input.throttle,
-        format!("{:.0} %", sim.input.throttle * 100.0),
+        format!(
+            "{:.0} % · {:.1} N · {:.0} rpm",
+            sim.input.throttle * 100.0,
+            tel.thrust,
+            tel.rpm_avg
+        ),
         tk.accent,
     );
     let usable = sim.params.battery.dod;
@@ -416,6 +424,175 @@ pub fn paint(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens, paused: bool) {
         font::CAPTION,
         tk.text_weak,
     );
+}
+
+/// Direction the wind blows FROM [deg, 0..360, clockwise from north] for a NED air velocity.
+pub fn wind_from_deg(w: crate::sim::math::V3) -> f64 {
+    (-w.y).atan2(-w.x).to_degrees().rem_euclid(360.0)
+}
+
+/// Screen angle [rad, 0 = up, clockwise] of the direction the air moves TO, relative to the
+/// aircraft nose (so a headwind arrow points down, towards the pilot).
+pub fn wind_arrow_angle(w: crate::sim::math::V3, heading: f64) -> f32 {
+    (w.y.atan2(w.x) - heading) as f32
+}
+
+/// Top-right panel: pressure, temperature, density and density altitude at the aircraft.
+fn paint_atmosphere(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens) {
+    let tel = &sim.telemetry;
+    let w = 196.0;
+    let r = Rect::from_min_size(
+        pos2(rect.right() - 10.0 - w, rect.top() + 40.0),
+        vec2(w, 98.0),
+    );
+    panel(p, r, tk);
+    text(
+        p,
+        pos2(r.left() + 8.0, r.top() + 5.0),
+        Align2::LEFT_TOP,
+        t("flightsim.hud.atmosphere"),
+        font::CAPTION,
+        tk.text_weak,
+    );
+    let rows = [
+        (
+            t("flightsim.hud.pressure"),
+            format!("{:.0} hPa", tel.pressure / 100.0),
+        ),
+        (
+            t("flightsim.hud.temperature"),
+            format!("{:.1} °C", tel.temperature - 273.15),
+        ),
+        (t("flightsim.hud.density"), format!("{:.3} kg/m³", tel.rho)),
+        (
+            t("flightsim.hud.density_alt"),
+            format!("{:.0} m", tel.density_altitude),
+        ),
+    ];
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let y = r.top() + 23.0 + i as f32 * 18.0;
+        text(
+            p,
+            pos2(r.left() + 8.0, y),
+            Align2::LEFT_TOP,
+            k,
+            font::CAPTION,
+            tk.text_weak,
+        );
+        text(
+            p,
+            pos2(r.right() - 8.0, y),
+            Align2::RIGHT_TOP,
+            v,
+            font::CAPTION,
+            tk.text,
+        );
+    }
+}
+
+/// Top-left panel: wind arrow relative to the nose, direction, speed and gust flag.
+fn paint_wind(p: &Painter, rect: Rect, sim: &Sim, tk: &Tokens) {
+    let tel = &sim.telemetry;
+    let r = Rect::from_min_size(
+        pos2(rect.left() + 10.0, rect.top() + 40.0),
+        vec2(176.0, 74.0),
+    );
+    panel(p, r, tk);
+    let c = pos2(r.left() + 36.0, r.center().y);
+    let rad = 26.0;
+    p.circle_stroke(c, rad, Stroke::new(1.0, tk.border));
+    // Nose marker (the aircraft flies "up" on this dial).
+    p.line_segment(
+        [c - vec2(0.0, rad), c - vec2(0.0, rad - 6.0)],
+        Stroke::new(2.0, tk.text_weak),
+    );
+    let w = tel.wind;
+    let speed = w.x.hypot(w.y);
+    let gust = tel.gust;
+    let col = if gust { tk.warning } else { tk.accent };
+    if speed > 0.2 {
+        let a = wind_arrow_angle(w, tel.heading);
+        let dir = vec2(a.sin(), -a.cos());
+        let len = rad * (0.45 + 0.5 * (speed / 10.0).min(1.0) as f32);
+        let tail = c - dir * len;
+        let head = c + dir * len;
+        p.line_segment([tail, head], Stroke::new(2.5, col));
+        let side = vec2(-dir.y, dir.x);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                head + dir * 2.0,
+                head - dir * 8.0 + side * 5.0,
+                head - dir * 8.0 - side * 5.0,
+            ],
+            col,
+            Stroke::NONE,
+        ));
+    }
+    let x = r.left() + 70.0;
+    text(
+        p,
+        pos2(x, r.top() + 6.0),
+        Align2::LEFT_TOP,
+        t("flightsim.hud.wind"),
+        font::CAPTION,
+        tk.text_weak,
+    );
+    let line = if speed > 0.2 {
+        tf(
+            "flightsim.hud.wind_from_fmt",
+            &[format!("{:.0}", wind_from_deg(w)), format!("{speed:.1}")],
+        )
+    } else {
+        t("flightsim.hud.calm").to_string()
+    };
+    text(
+        p,
+        pos2(x, r.top() + 24.0),
+        Align2::LEFT_TOP,
+        line,
+        font::CAPTION,
+        tk.text,
+    );
+    if gust {
+        text(
+            p,
+            pos2(x, r.top() + 44.0),
+            Align2::LEFT_TOP,
+            t("flightsim.hud.gust"),
+            font::CAPTION,
+            tk.warning,
+        );
+    } else if w.z.abs() > 0.3 {
+        text(
+            p,
+            pos2(x, r.top() + 44.0),
+            Align2::LEFT_TOP,
+            format!("{:+.1} m/s ↕", -w.z),
+            font::CAPTION,
+            tk.text_weak,
+        );
+    }
+}
+
+#[cfg(test)]
+mod wind_tests {
+    use super::*;
+    use crate::sim::math::V3;
+
+    #[test]
+    fn wind_direction_and_arrow_follow_the_convention() {
+        // Westerly wind (from 270 deg) blows east (+y in NED).
+        let w = V3::new(0.0, 5.0, 0.0);
+        assert!((wind_from_deg(w) - 270.0).abs() < 1e-9);
+        // Flying north, the air moves to the right on screen (+90 deg).
+        assert!((wind_arrow_angle(w, 0.0) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // Flying east, a westerly is a tailwind (arrow up, angle 0).
+        assert!(wind_arrow_angle(w, std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        // Northerly wind (blowing south) against a north heading: arrow down (pi).
+        let n = V3::new(-4.0, 0.0, 0.0);
+        assert!((wind_from_deg(n) - 0.0).abs() < 1e-9 || (wind_from_deg(n) - 360.0).abs() < 1e-9);
+        assert!((wind_arrow_angle(n, 0.0).abs() - std::f32::consts::PI).abs() < 1e-6);
+    }
 }
 
 #[cfg(test)]

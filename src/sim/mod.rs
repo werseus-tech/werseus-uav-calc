@@ -6,7 +6,11 @@
 //!   reusing the design calculations (mass, CG, static margin, polar, thrust, battery).
 //! - [`inertia`]: inertia tensor estimate behind a single function.
 //! - [`aero`]: fixed-wing coefficients incl. stall, sideslip, surfaces and damping.
+//! - [`drive`]: motor, ESC and propeller of each rotor from the propulsion-curve model, so
+//!   thrust, rpm and battery power follow the air density (field elevation, hot / cold day).
 //! - [`env`]: wind, turbulence and gusts.
+//! - [`reference`]: the calculation tabs' values at the simulator's air density, for the
+//!   in-app comparison and the simulator-versus-calculation tests.
 //! - [`control`]: pilot input, stabilised / manual modes, rotor allocation.
 //! - [`world`]: rigid-body integration (RK4, fixed 400 Hz step), ground contact, battery,
 //!   VTOL transition logic and scenarios.
@@ -14,9 +18,11 @@
 //! No egui dependency: the UI lives in `ui::flightsim`.
 pub mod aero;
 pub mod control;
+pub mod drive;
 pub mod env;
 pub mod inertia;
 pub mod math;
+pub mod reference;
 pub mod terrain;
 pub mod vehicle;
 pub mod world;
@@ -54,3 +60,6 @@ pub fn sim_for_project_with(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod calc_check;

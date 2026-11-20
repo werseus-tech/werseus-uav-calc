@@ -11,6 +11,7 @@
 //! for the flight-mode assumptions.
 
 pub mod curves;
+pub mod flight;
 pub mod model;
 pub mod modes;
 pub mod setup;

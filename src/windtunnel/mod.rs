@@ -14,3 +14,6 @@ pub mod panel;
 pub mod polar;
 pub mod section;
 pub mod vlm;
+
+#[cfg(test)]
+mod crosscheck;

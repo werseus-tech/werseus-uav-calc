@@ -144,14 +144,38 @@ impl Propeller {
     /// Thrust and power coefficients `(CT, CP)` at airspeed `v` [m/s] and rotation speed `n`
     /// [rev/s] (see the module notes).
     pub fn coefficients(&self, v: f64, n: f64) -> (f64, f64) {
+        self.coefficients_oblique(v, 0.0, n)
+    }
+
+    /// Thrust and power coefficients with an additional in-plane (edgewise) airspeed
+    /// `v_inplane` [m/s], as on a tilted multirotor rotor in forward flight. The in-plane flow
+    /// lowers the induced inflow (Glauert: `v_i sqrt(V_ip^2 + (V + v_i)^2) = v_h^2`) and raises
+    /// the profile power by `1 + 4.65 mu^2` (`mu` the in-plane advance ratio `V_ip / (omega R)`,
+    /// Leishman, Principles of Helicopter Aerodynamics, ch. 5); the thrust coefficient is kept.
+    /// `v_inplane = 0` is exactly [`Propeller::coefficients`].
+    pub fn coefficients_oblique(&self, v: f64, v_inplane: f64, n: f64) -> (f64, f64) {
         let x = self.x(v, n);
         let j = x * self.j0();
         let ct_lift = self.ct0 * (1.0 - x * x);
         // Momentum theory in advance-ratio form: the static induced advance ratio is
         // `sqrt(2 CT_L / pi)`, the axial one follows the usual actuator-disk relation.
-        let j_i = momentum::induced_velocity_axial_from_vh((2.0 * ct_lift / PI).sqrt(), j);
+        let j_h = (2.0 * ct_lift / PI).sqrt();
+        let mu_e = if n.is_finite() && n > 1e-9 && v_inplane.is_finite() {
+            v_inplane.abs() / (n * self.diameter_m)
+        } else {
+            0.0
+        };
+        let (j_i, edgewise) = if mu_e > 1e-9 {
+            let mu = mu_e / PI;
+            (
+                momentum::induced_velocity_forward_fast(j_h, mu_e, j),
+                1.0 + 4.65 * mu * mu,
+            )
+        } else {
+            (momentum::induced_velocity_axial_from_vh(j_h, j), 1.0)
+        };
         let cp_induced = ct_lift * (j + self.kappa * j_i);
-        let section = (1.0 + (j / STATION).powi(2)).powf(1.5);
+        let section = (1.0 + (j / STATION).powi(2)).powf(1.5) * edgewise;
         let cp_profile = (self.cp_d0 + self.cp_dl * (1.0 - x).powi(2)) * section;
         let ct = (ct_lift - cp_profile * j / (STATION * STATION + j * j)).max(0.0);
         let cp = cp_induced + cp_profile;

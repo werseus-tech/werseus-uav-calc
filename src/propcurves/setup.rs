@@ -78,6 +78,19 @@ impl Setup {
         }
     }
 
+    /// The same hardware (motor constants derived at the project's design altitude) operated
+    /// in air of density `rho` [kg/m^3], e.g. the same aircraft flown from a higher airfield
+    /// or on a hot day. Only the operating density changes; the motors stay as derived.
+    pub fn at_density(&self, rho: f64) -> Setup {
+        let mut s = self.clone();
+        if rho.is_finite() && rho > 0.05 {
+            for u in [s.lift.as_mut(), s.forward.as_mut()].into_iter().flatten() {
+                u.rho = rho;
+            }
+        }
+        s
+    }
+
     /// Groups that exist for this vehicle, lift first.
     pub fn groups(&self) -> Vec<Group> {
         let mut v = Vec::new();

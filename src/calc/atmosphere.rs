@@ -40,6 +40,44 @@ pub fn isa(h: f64) -> Atmo {
     }
 }
 
+/// ISA with a temperature offset `dt_k` [K] (hot or cold day): the pressure follows the
+/// standard atmosphere at altitude `h` (pressure altitude), the temperature is the ISA value
+/// plus `dt_k`, and density, viscosity and speed of sound follow from that temperature.
+/// `dt_k = 0` gives exactly [`isa`]. The offset is clamped to ±60 K.
+pub fn isa_dt(h: f64, dt_k: f64) -> Atmo {
+    let base = isa(h);
+    let dt = if dt_k.is_finite() {
+        dt_k.clamp(-60.0, 60.0)
+    } else {
+        0.0
+    };
+    if dt == 0.0 {
+        return base;
+    }
+    let t = base.t + dt;
+    let rho = base.p / (R_AIR * t);
+    let mu = MU0 * (t / T0).powf(1.5) * (T0 + S_MU) / (t + S_MU);
+    Atmo {
+        t,
+        rho,
+        mu,
+        nu: mu / rho,
+        a: (GAMMA * R_AIR * t).sqrt(),
+        ..base
+    }
+}
+
+/// Density altitude [m]: the ISA altitude whose density equals `rho` (troposphere law,
+/// not clamped, so a cold day at sea level gives a negative value).
+pub fn density_altitude(rho: f64) -> f64 {
+    if !(rho.is_finite() && rho > 0.0) {
+        return f64::NAN;
+    }
+    let rho_sl = P0 / (R_AIR * T0);
+    let n = G / (R_AIR * LAPSE) - 1.0;
+    T0 / LAPSE * (1.0 - (rho / rho_sl).powf(1.0 / n))
+}
+
 pub fn reynolds(rho: f64, v: f64, c: f64, mu: f64) -> f64 {
     rho * v * c / mu
 }
@@ -71,6 +109,27 @@ mod tests {
         near(a.rho, 1.225, 0.001);
         near(a.mu, 1.79e-5, 0.01);
     }
+    #[test]
+    fn temperature_offset_and_density_altitude() {
+        // Standard day: offset 0 is plain ISA and the density altitude is the altitude.
+        let std = isa_dt(1500.0, 0.0);
+        near(std.rho, isa(1500.0).rho, 1e-12);
+        near(density_altitude(std.rho), 1500.0, 1e-6);
+        // Hot day (+20 K) at 1500 m: same pressure, lower density, higher density altitude.
+        let hot = isa_dt(1500.0, 20.0);
+        near(hot.p, std.p, 1e-12);
+        near(hot.t, std.t + 20.0, 1e-12);
+        near(hot.rho / std.rho, std.t / (std.t + 20.0), 1e-12);
+        let da = density_altitude(hot.rho);
+        // Rule of thumb: about 36 m (120 ft) of density altitude per kelvin.
+        assert!((2100.0..2400.0).contains(&da), "density altitude {da}");
+        // Cold day at sea level: denser than ISA, negative density altitude.
+        let cold = isa_dt(0.0, -30.0);
+        assert!(cold.rho > 1.3 && density_altitude(cold.rho) < -900.0);
+        // About 26 % less air at 3000 m than at sea level.
+        near(isa(3000.0).rho / isa(0.0).rho, 0.742, 0.005);
+    }
+
     #[test]
     fn isa_nan_safe() {
         assert!(isa(f64::NAN).rho.is_nan());

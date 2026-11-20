@@ -772,3 +772,55 @@ fn hand_launch_has_no_wheels_in_physics_or_geometry() {
         );
     }
 }
+
+#[test]
+fn mountains_air_start_clears_the_terrain_ahead() {
+    // Regression: the airborne start used to spawn 60 m above the valley floor and fly into
+    // the ridge within seconds. The spawn is now high enough for the first minute of flight.
+    for s in [
+        Sample::FixedWing,
+        Sample::FlyingWing,
+        Sample::Vtol,
+        Sample::Quad,
+    ] {
+        let (p, m) = project(s);
+        for mode in [ControlMode::Stabilized, ControlMode::Manual] {
+            let mut sim = sim_for_project_with(
+                &p,
+                &m,
+                StartPosition::Air,
+                default_takeoff_for(&p),
+                EnvironmentKind::Mountains,
+            );
+            sim.mode = mode;
+            let mut min_agl = f64::MAX;
+            for _ in 0..(20.0 / DT) as usize {
+                sim.step();
+                min_agl = min_agl.min(sim.telemetry.agl);
+                if sim.is_crashed() {
+                    break;
+                }
+            }
+            assert!(
+                !sim.is_crashed() && min_agl > 5.0,
+                "{s:?} {mode:?}: {:?}, lowest {min_agl:.1} m AGL",
+                sim.status
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_environment_restarts_and_clears_a_crash() {
+    let mut sim = sim(Sample::Quad, StartPosition::Air);
+    sim.mode = ControlMode::Manual;
+    sim.input.throttle = 0.0;
+    run(&mut sim, 10.0);
+    assert!(sim.is_crashed());
+    sim.set_environment(EnvironmentKind::Mountains);
+    assert!(!sim.is_crashed(), "{:?}", sim.status);
+    assert_eq!(sim.t, 0.0);
+    assert_eq!(sim.env, EnvironmentKind::Mountains);
+    run(&mut sim, 2.0);
+    assert!(!sim.is_crashed());
+}

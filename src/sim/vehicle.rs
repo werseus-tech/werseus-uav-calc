@@ -3,11 +3,13 @@
 //!
 //! Every number here comes from the existing design calculations where the project has one
 //! (mass, CG, static margin, lift slope, CLmax, CD0, induced-drag factor, tail volumes, static
-//! thrust, rotor max thrust, battery energy, efficiencies). Geometry (rotor, wheel and skid
-//! positions) is taken from the same `geom3d` spec that the 3D view draws, so what you see
-//! is what touches the ground. Values the project does not contain (control-surface
-//! effectiveness, damping derivatives, motor lag, prop zero-thrust speed) are textbook
+//! thrust, rotor max thrust, battery energy, efficiencies). The rotors are driven by the
+//! same motor / propeller model as the propulsion curves (`propcurves`, see [`super::drive`]).
+//! Geometry (rotor, wheel and skid positions) is taken from the same `geom3d` spec that the
+//! 3D view draws, so what you see is what touches the ground. Values the project does not
+//! contain (control-surface effectiveness, damping derivatives, motor lag) are textbook
 //! estimates and are named as such below.
+use super::drive::Drive;
 use super::inertia;
 use super::math::{Inertia, V3};
 use crate::calc::Model;
@@ -50,9 +52,6 @@ const TAU_AILERON: f64 = 0.45;
 const TAU_ELEVATOR: f64 = 0.55;
 const TAU_RUDDER: f64 = 0.58;
 const TAU_ELEVON: f64 = 0.45;
-/// Thrust coefficient used for the rpm estimate (same value as the hover-rpm estimate in
-/// `calc::evaluate`).
-const CT_STATIC: f64 = crate::physics::constants::CT_DEFAULT;
 
 /// Which surfaces share one servo pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,21 +108,21 @@ pub struct Rotor {
     pub pos: V3,
     /// Thrust direction, body FRD (unit).
     pub axis: V3,
-    /// Static thrust at full throttle and nominal voltage [N].
+    /// Static thrust at full throttle, nominal voltage and design density [N].
     pub t_max: f64,
     pub diameter: f64,
     pub disk_area: f64,
     /// Yaw reaction torque sign (+1 nose right) and torque/thrust ratio [m].
     pub spin: f64,
     pub k_q: f64,
-    /// Axial inflow speed where thrust has fallen to zero at full rpm [m/s].
-    pub v_zero: f64,
     /// Motor + prop spin-up time constant [s].
     pub tau: f64,
     /// Lift rotor (multirotor / VTOL hover) versus forward propulsor.
     pub lift: bool,
     /// Tip speed at full rpm [m/s] (rotor in-plane drag scale).
     pub v_tip: f64,
+    /// Motor, ESC and propeller model (thrust, torque and power at any rpm and density).
+    pub drive: Drive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +147,8 @@ pub struct Battery {
     pub energy_wh: f64,
     pub dod: f64,
     pub p_hotel: f64,
+    /// Internal resistance of the whole pack [ohm] (voltage sag under load).
+    pub r_ohm: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -159,9 +160,6 @@ pub struct VehicleParams {
     pub rotors: Vec<Rotor>,
     pub contacts: Vec<Contact>,
     pub battery: Battery,
-    pub eta_el: f64,
-    pub eta_prop: f64,
-    pub fm: f64,
     /// Body drag areas (CdA) along body x, y, z [m^2]; used for rotorcraft fuselage drag.
     pub drag_area: V3,
     pub payload_mass: f64,
@@ -200,11 +198,6 @@ fn fp(x: f64, fallback: f64) -> f64 {
 
 fn finite_or(x: f64, fallback: f64) -> f64 {
     if x.is_finite() { x } else { fallback }
-}
-
-/// Rotor speed at full static thrust from T = CT rho n^2 D^4 [rev/s].
-fn rps_for(t: f64, rho: f64, d: f64) -> f64 {
-    (crate::physics::rotor::rpm_from_thrust(t, rho, d, CT_STATIC).unwrap_or(60.0) / 60.0).max(1.0)
 }
 
 impl VehicleParams {
@@ -253,8 +246,12 @@ impl VehicleParams {
             None
         };
 
-        // --- Rotors from the drawn geometry
-        let eta_el = fp(p.eta_mot, 0.85).min(1.0) * fp(p.eta_esc, 0.95).min(1.0);
+        // --- Rotors from the drawn geometry, driven by the propcurves motor / propeller model
+        let eta_mot = fp(p.eta_mot, 0.85).min(1.0);
+        let eta_esc = fp(p.eta_esc, 0.95).min(1.0);
+        let v_nom = fp(m.weight.pack_voltage, 14.8);
+        let fm = fp(p.fm, 0.65).clamp(0.2, 0.95);
+        let setup = crate::propcurves::setup::build(p, m, &[Default::default(); 2]);
         let mut rotors = Vec::new();
         let lift_specs: Vec<_> = spec
             .rotors
@@ -268,11 +265,28 @@ impl VehicleParams {
             .collect();
         if dt.is_multirotor() {
             let d = fp(p.mr_d_prop, 0.127);
-            let t_max = fp(p.mr_t_max_motor, mass * G * 2.0 / 4.0);
-            let n_rps = rps_for(t_max, rho, d);
-            // Hover props: geometric pitch ~0.6 D, zero thrust slightly beyond pitch speed.
-            let v_zero = (1.25 * n_rps * 0.6 * d).max(8.0);
+            let t_design = fp(p.mr_t_max_motor, mass * G * 2.0 / 4.0);
             let tau = (0.03 + 0.2 * d).clamp(0.04, 0.2);
+            let drive = setup
+                .lift
+                .as_ref()
+                .and_then(|u| Drive::from_unit(u, 1.0))
+                .unwrap_or_else(|| {
+                    Drive::synthetic(d, 0.5 * d, fm, t_design, rho, v_nom, eta_mot, eta_esc)
+                });
+            let template = Rotor {
+                pos: V3::ZERO,
+                axis: V3::new(0.0, 0.0, -1.0),
+                t_max: t_design,
+                diameter: d,
+                disk_area: std::f64::consts::PI * 0.25 * d * d,
+                spin: 1.0,
+                k_q: 0.06 * d,
+                tau,
+                lift: true,
+                v_tip: 1.0,
+                drive,
+            };
             let centre = lift_specs
                 .iter()
                 .fold(geom3d::Vec3::ZERO, |a, r| a + r.center)
@@ -294,16 +308,8 @@ impl VehicleParams {
                 let spin = if rank % 2 == 0 { 1.0 } else { -1.0 };
                 rotors.push(Rotor {
                     pos: to_body(r.center),
-                    axis: V3::new(0.0, 0.0, -1.0),
-                    t_max,
-                    diameter: d,
-                    disk_area: std::f64::consts::PI * 0.25 * d * d,
                     spin,
-                    k_q: 0.06 * d,
-                    v_zero,
-                    tau,
-                    lift: true,
-                    v_tip: std::f64::consts::PI * n_rps * d,
+                    ..template.clone()
                 });
                 // Coaxial partner below (same xy), opposite spin.
                 if let Some(bottom) = lift_specs.iter().find(|q| {
@@ -314,7 +320,7 @@ impl VehicleParams {
                     rotors.push(Rotor {
                         pos: to_body(bottom.center),
                         spin: -spin,
-                        ..rotors.last().cloned().expect("just pushed")
+                        ..template.clone()
                     });
                 }
             }
@@ -326,29 +332,37 @@ impl VehicleParams {
                 {
                     rotors.push(Rotor {
                         pos: V3::new(x, y, -0.02),
-                        axis: V3::new(0.0, 0.0, -1.0),
-                        t_max,
-                        diameter: d,
-                        disk_area: std::f64::consts::PI * 0.25 * d * d,
                         spin: if k % 2 == 0 { 1.0 } else { -1.0 },
-                        k_q: 0.06 * d,
-                        v_zero,
-                        tau,
-                        lift: true,
-                        v_tip: std::f64::consts::PI * n_rps * d,
+                        ..template.clone()
                     });
                 }
+            }
+            // The modelled unit stands for `n_motors` motors; spread them over the drawn rotors.
+            let n_unit = setup.lift.as_ref().map(|u| u.n_motors).unwrap_or(0);
+            let share = if n_unit > 0 {
+                n_unit as f64 / rotors.len() as f64
+            } else {
+                1.0
+            };
+            for r in rotors.iter_mut() {
+                r.drive.share = share;
             }
         }
         if dt.has_wing() {
             let d = fp(p.d_prop, 0.25);
             let n = fwd_specs.len().max(1);
-            let t_total = fp(m.prop.t_static, 0.5 * mass * G);
-            let t_max = t_total / n as f64;
-            let n_rps = rps_for(t_max, rho, d);
             let pitch = fp(p.prop_pitch, 0.6 * d);
-            let v_zero = (1.25 * n_rps * pitch).max(1.6 * fp(p.v_cr, 15.0));
+            let t_total = fp(m.prop.t_static, 0.5 * mass * G);
             let tau = (0.03 + 0.2 * d).clamp(0.04, 0.2);
+            let mut drive = setup
+                .forward
+                .as_ref()
+                .and_then(|u| Drive::from_unit(u, 1.0))
+                .unwrap_or_else(|| {
+                    Drive::synthetic(d, pitch, fm, t_total, rho, v_nom, eta_mot, eta_esc)
+                });
+            // One modelled propeller unit, shared by the drawn propellers.
+            drive.share /= n as f64;
             let positions: Vec<V3> = if fwd_specs.is_empty() {
                 vec![V3::ZERO]
             } else {
@@ -359,19 +373,29 @@ impl VehicleParams {
                     // Thrust line assumed through the CG height (no pitching moment from thrust).
                     pos: V3::new(pos.x, pos.y, 0.0),
                     axis: V3::new(1.0, 0.0, 0.0),
-                    t_max,
+                    t_max: t_total / n as f64,
                     diameter: d,
                     disk_area: std::f64::consts::PI * 0.25 * d * d,
                     spin: 1.0,
                     k_q: 0.06 * d,
-                    v_zero,
                     tau,
                     lift: false,
-                    v_tip: std::f64::consts::PI * n_rps * d,
+                    v_tip: 1.0,
+                    drive: drive.clone(),
                 });
             }
         }
-
+        // Reference values from the drive at the design point (design density, nominal
+        // voltage, full throttle, static): thrust, torque / thrust ratio and tip speed.
+        for r in rotors.iter_mut() {
+            let n_ref = r.drive.n_ref;
+            let l = r.drive.loads(0.0, 0.0, n_ref, rho);
+            if l.thrust.is_finite() && l.thrust > 1e-6 {
+                r.t_max = l.thrust;
+                r.k_q = l.torque / l.thrust;
+            }
+            r.v_tip = std::f64::consts::PI * n_ref * r.diameter;
+        }
         // --- Ground contacts from the drawn geometry
         let mut contacts = Vec::new();
         for w in &spec.wheels {
@@ -522,10 +546,14 @@ impl VehicleParams {
                 energy_wh: fp(m.weight.pack_wh, 50.0),
                 dod: fp(p.dod, 0.8).min(1.0),
                 p_hotel: finite_or(p.p_hotel, 5.0).max(0.0),
+                r_ohm: setup
+                    .lift
+                    .as_ref()
+                    .or(setup.forward.as_ref())
+                    .map(|u| u.pack.r_ohm)
+                    .filter(|r| r.is_finite() && *r >= 0.0)
+                    .unwrap_or(0.0),
             },
-            eta_el,
-            eta_prop: fp(p.eta_p_cr, 0.7).min(0.95),
-            fm: fp(p.fm, 0.65).clamp(0.2, 0.95),
             drag_area,
             payload_mass: finite_or(p.m_payload, 0.0).clamp(0.0, 0.8 * mass),
             payload_pos,

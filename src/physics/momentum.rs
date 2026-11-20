@@ -85,10 +85,51 @@ pub fn induced_velocity_forward(v_h: f64, v_fwd: f64, v_c: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+/// Same Glauert solution as [`induced_velocity_forward`], by Newton iteration instead of
+/// bisection (for real-time use). The residual `v (v_fwd^2 + (v_c + v)^2)^0.5 - v_h^2` is
+/// increasing and convex in `v`, so Newton started above the root (at the axial solution)
+/// converges monotonically from above.
+pub fn induced_velocity_forward_fast(v_h: f64, v_fwd: f64, v_c: f64) -> f64 {
+    if !(v_h.is_finite() && v_h > 0.0 && v_fwd.is_finite() && v_c.is_finite()) {
+        return 0.0;
+    }
+    let vc = v_c.max(0.0);
+    let mut v = induced_velocity_axial_from_vh(v_h, vc);
+    for _ in 0..30 {
+        let s = (v_fwd * v_fwd + (vc + v).powi(2)).sqrt().max(1e-12);
+        let f = v * s - v_h * v_h;
+        let df = s + v * (vc + v) / s;
+        let step = f / df.max(1e-12);
+        v = (v - step).max(0.0);
+        if step.abs() <= 1e-12 * v_h {
+            break;
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::physics::constants::RHO0;
+
+    #[test]
+    fn fast_forward_flight_solution_matches_bisection() {
+        for &(vh, vf, vc) in &[
+            (8.975, 12.0, 2.0),
+            (5.0, 0.0, 0.0),
+            (5.0, 30.0, 0.0),
+            (12.0, 3.0, 10.0),
+            (0.4, 25.0, 1.0),
+        ] {
+            let a = induced_velocity_forward(vh, vf, vc);
+            let b = induced_velocity_forward_fast(vh, vf, vc);
+            assert!(
+                (a - b).abs() < 1e-9 * vh.max(1.0),
+                "{vh} {vf} {vc}: {a} vs {b}"
+            );
+        }
+    }
 
     #[test]
     fn hover_and_ideal_power_match_closed_form() {
