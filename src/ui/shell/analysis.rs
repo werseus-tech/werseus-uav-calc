@@ -289,6 +289,8 @@ pub struct AnalysisActions {
     pub go_to: Option<StepId>,
     pub why: Option<ResultMetric>,
     pub fix_warning: Option<String>,
+    /// Sağlık karnesindeki "Ne en çok etkiler?" düğmesi.
+    pub open_sensitivity: bool,
 }
 
 /// Uyarı satırları: tıklayınca ilgili adıma gider; sağ tık menüsünde "adıma git" ve "YZ ile
@@ -363,6 +365,11 @@ pub fn show(
         ui.add_space(space::XS);
         crate::ui::calibration::active_banner(ui, &p.calibration, false);
     }
+    // Duyarlılık penceresi Gelişmiş/Uzman seviyede (Proje menüsündeki girişle aynı).
+    let sensitivity_button = p.ui_level != crate::project::UiLevel::Simple;
+    let sc = super::scorecard::show(ui, p, m, sensitivity_button);
+    act.go_to = sc.go_to;
+    act.open_sensitivity = sc.open_sensitivity;
     ui.add_space(space::S);
 
     let data = cards_for_phase(p, m, phase);

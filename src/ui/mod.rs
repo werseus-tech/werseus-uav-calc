@@ -3,6 +3,7 @@
 pub mod aero;
 pub mod aero_simple;
 pub mod ai;
+pub mod baseline;
 pub mod bom;
 pub mod cad_fast;
 pub mod calibration;
@@ -19,10 +20,12 @@ pub mod flow_tunnel;
 pub mod formulas;
 pub mod geometry;
 pub mod help;
+pub mod history;
 pub mod library;
 pub mod massprops;
 pub mod math;
 pub mod mission;
+pub mod mission_starter;
 pub mod missionenergy;
 pub mod mr_structure;
 pub mod multirotor;
@@ -35,6 +38,7 @@ pub mod regulation;
 pub mod reliability;
 pub mod rfemi;
 pub mod schematic;
+pub mod sensitivity;
 pub mod sensorfov;
 pub mod settings_page;
 pub mod shell;
@@ -145,6 +149,21 @@ pub struct App {
     // Flight simulator screen state (not saved in the project)
     pub flightsim_state: flightsim::FlightSimState,
     pub library_ui: library::LibraryUi,
+
+    /// Proje düzenlemelerinin geri al / yinele yığını (projeye yazılmaz).
+    pub history: history::History,
+    /// Son karedeki tasarım anahtarı (görünüm alanları hariç; düzenleme tespiti için).
+    prev_design_key: String,
+    /// "Mevcut tasarımı sabitle" referansı (projeye yazılmaz).
+    pub baseline: Option<baseline::Baseline>,
+    /// Varyant menüsündeki ad kutusu.
+    pub variant_name: String,
+    /// "Ne en çok etkiler?" duyarlılık penceresi.
+    pub sens_state: sensitivity::SensState,
+    /// Yeni projede tür penceresinde "Görevden başla" bölümü gösterilsin mi?
+    pub starter_offer: bool,
+    /// "Görevden başla" formunun cevapları.
+    pub starter: crate::starter::StarterInput,
 }
 
 impl App {
@@ -248,6 +267,15 @@ impl App {
             shell: shell::ShellState::with_settings(settings.theme, settings.nav_phases_open, true),
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
+            history: Default::default(),
+            prev_design_key: String::new(),
+            baseline: None,
+            variant_name: String::new(),
+            sens_state: Default::default(),
+            starter_offer: !start_uninstall,
+            starter: crate::starter::StarterInput::defaults_for(
+                crate::starter::MissionKind::Survey,
+            ),
         };
 
         startup_prefs.apply(&mut app, &cc.egui_ctx);
@@ -328,7 +356,107 @@ impl App {
             shell: shell::ShellState::new(theme::ThemeChoice::Dark),
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
+            history: Default::default(),
+            prev_design_key: String::new(),
+            baseline: None,
+            variant_name: String::new(),
+            sens_state: Default::default(),
+            starter_offer: false,
+            starter: crate::starter::StarterInput::defaults_for(
+                crate::starter::MissionKind::Survey,
+            ),
         }
+    }
+
+    /// Geri al / yinele geçmişini sıfırlar (yeni proje, proje açma, örnek yükleme).
+    fn reset_history(&mut self) {
+        self.prev_json.clear();
+        self.prev_design_key.clear();
+        self.history.clear();
+    }
+
+    /// Bir anlık görüntüyü geri yükler; sihirbaz konumu ve arayüz seviyesi korunur.
+    fn restore_snapshot(&mut self, json: &str) -> bool {
+        match Project::from_json(json) {
+            Ok(mut p) => {
+                history::keep_view_fields(&mut p, &self.project);
+                self.project = p;
+                self.prev_json = self.project.to_json().unwrap_or_default();
+                self.prev_design_key = history::design_key(&self.project);
+                if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
+                    .contains(&self.tab)
+                {
+                    self.tab = Tab::Mission;
+                }
+                true
+            }
+            Err(e) => {
+                crate::support::log_error(&format!("Geri alma anlık görüntüsü okunamadı: {e}"));
+                false
+            }
+        }
+    }
+
+    /// "Görevden başla" cevaplarından başlangıç projesini kurar (yeni proje; geçmiş sıfırlanır).
+    pub(crate) fn apply_starter(&mut self) {
+        let (mut p, plan) = crate::starter::build(&self.starter, &self.project.name);
+        p.set_ui_level(self.project.ui_level);
+        self.project = p;
+        self.reset_history();
+        self.show_type_modal = false;
+        self.starter_offer = false;
+        self.tab = Tab::Mission;
+        self.status = tf("status_starter_applied", &[plan.drone_type.label()]);
+    }
+
+    /// Son düzenlemeyi geri alır (Ctrl+Z).
+    pub(crate) fn undo(&mut self) {
+        let cur = self.project.to_json().unwrap_or_default();
+        if let Some(prev) = self.history.undo(cur) {
+            if self.restore_snapshot(&prev) {
+                self.status = t("status_undone").into();
+            }
+        }
+    }
+
+    /// Geri alınan düzenlemeyi yineler (Ctrl+Y / Ctrl+Shift+Z).
+    pub(crate) fn redo(&mut self) {
+        let cur = self.project.to_json().unwrap_or_default();
+        if let Some(next) = self.history.redo(cur) {
+            if self.restore_snapshot(&next) {
+                self.status = t("status_redone").into();
+            }
+        }
+    }
+
+    /// Kare başında: proje bir önceki kareden beri değiştiyse ve değişiklik görünüm alanlarının
+    /// dışındaysa geri al yığınına önceki anlık görüntüyü ekler. Yalnız değişiklik olan karelerde
+    /// ek serileştirme yapılır.
+    fn track_history(&mut self, ctx: &egui::Context, current_json: &str) {
+        if self.prev_json.is_empty() {
+            self.prev_design_key = history::design_key(&self.project);
+            return;
+        }
+        if current_json == self.prev_json {
+            return;
+        }
+        let key = history::design_key(&self.project);
+        if key == self.prev_design_key {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        // Süren etkileşim: basılı fare tuşunun basılma anı, yoksa odaktaki metin kutusu.
+        let gesture = ctx
+            .input(|i| {
+                if i.pointer.any_down() {
+                    i.pointer.press_start_time().map(f64::to_bits)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| ctx.memory(|m| m.focused()).map(|id| id.value()));
+        self.history.record(self.prev_json.clone(), now, gesture);
+        self.prev_design_key = key;
     }
 
     fn export_report_markdown(&mut self, model: &Model) {
@@ -351,6 +479,34 @@ impl App {
             Err(e) => {
                 crate::support::log_error(&format!("Rapor kaydetme hatası: {}", e));
                 self.status = tf("status_report_failed", &[e.to_string()]);
+            }
+        }
+    }
+
+    /// Yarışma teknik rapor paketini kullanıcının seçtiği klasöre yazar.
+    fn export_report_package(&mut self, model: &Model, tpl: crate::report_pack::ReportTemplate) {
+        let Some(parent) = rfd::FileDialog::new()
+            .set_title(t("menu_report_pack_pick"))
+            .pick_folder()
+        else {
+            return;
+        };
+        let lang = crate::i18n::current_lang();
+        match crate::report_pack::write_package(
+            &parent,
+            &self.project,
+            model,
+            lang,
+            tpl,
+            &self.bom_state.overrides,
+        ) {
+            Ok(dir) => {
+                crate::support::log_info(&format!("Rapor paketi yazıldı: {}", dir.display()));
+                self.status = tf("status_report_pack_exported", &[dir.display().to_string()]);
+            }
+            Err(e) => {
+                crate::support::log_error(&format!("Rapor paketi hatası: {e}"));
+                self.status = tf("status_report_failed", &[e]);
             }
         }
     }
@@ -394,8 +550,9 @@ impl App {
                     self.tab = Tab::Mission;
                 }
                 self.show_type_modal = false;
+                self.starter_offer = false;
                 self.path = None;
-                self.prev_json.clear();
+                self.reset_history();
                 crate::support::log_info(&format!("Örnek proje yüklendi: {}", label));
                 self.status = tf("status_example_loaded", &[label]);
             }
@@ -409,9 +566,10 @@ impl App {
         self.project = Project::default();
         self.path = None;
         self.show_type_modal = true;
+        self.starter_offer = true;
         self.tab = Tab::Mission;
         self.status = t("status_new_project").into();
-        self.prev_json.clear();
+        self.reset_history();
     }
 
     fn open(&mut self) {
@@ -433,9 +591,10 @@ impl App {
                     self.tab = Tab::Mission;
                 }
                 self.show_type_modal = false;
+                self.starter_offer = false;
                 self.status = tf("status_opened", &[path.display().to_string()]);
                 self.path = Some(path);
-                self.prev_json.clear();
+                self.reset_history();
             }
             Err(e) => self.status = tf("status_open_failed", std::slice::from_ref(&e)),
         }
@@ -558,11 +717,29 @@ impl App {
             self.ai_state.is_panel_open = !self.ai_state.is_panel_open;
         }
 
+        // Geri al / yinele. Metin kutusu odaktayken kutunun kendi geri alması çalışır.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (undo, redo) = ui.input_mut(|i| {
+                let redo = i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                let undo = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+                (undo, redo)
+            });
+            if undo {
+                self.undo();
+            } else if redo {
+                self.redo();
+            }
+        }
+
         self.project.sync_ui_level_fields();
         let model: Model = calc::evaluate(&self.project, &self.lib);
 
         // Dirty tracking: Kullanıcı tamamlanmış adıma dönüp değer değiştirirse, sonraki adımları "NeedsUpdate" yap
         let current_json = self.project.to_json().unwrap_or_default();
+        self.track_history(ui.ctx(), &current_json);
         if !self.prev_json.is_empty() && current_json != self.prev_json {
             let curr = self.project.wizard_step;
             for i in (curr + 1)..self.project.step_states.len() {
@@ -583,6 +760,21 @@ impl App {
                 .show(ui.ctx(), |ui| {
                     ui.heading(t("dialog_choose_type_subtitle"));
                     ui.add_space(space::S);
+                    if self.starter_offer {
+                        let mut create = false;
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new(t("starter.header")).strong(),
+                        )
+                        .id_salt("mission_starter")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            create = mission_starter::panel(ui, &mut self.starter);
+                        });
+                        if create {
+                            self.apply_starter();
+                        }
+                        ui.separator();
+                    }
 
                     let max_h = (ui.ctx().content_rect().height() - 190.0).max(200.0);
                     egui::ScrollArea::vertical()
@@ -597,6 +789,7 @@ impl App {
                                     self.project.tail_kind = self.vtol_modal_tail;
                                 }
                                 self.show_type_modal = false;
+                                self.starter_offer = false;
                                 self.tab = Tab::Mission;
                                 self.status = tf("status_platform_selected", &[dt.label()]);
                             }
@@ -620,6 +813,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(t("btn_cancel")).clicked() {
                             self.show_type_modal = false;
+                            self.starter_offer = false;
                         }
                     });
                 });
@@ -1036,6 +1230,18 @@ impl App {
             self.cred_store.clone(),
         );
 
+        // Duyarlılık penceresi (hesap yalnız düğmeyle; açıkken karede yalnız JSON karması).
+        if self.sens_state.open {
+            let hash = sensitivity::json_hash(&self.prev_json);
+            sensitivity::window(
+                ui.ctx(),
+                &mut self.sens_state,
+                &self.project,
+                &self.lib,
+                hash,
+            );
+        }
+
         // Üç panelli kabuk: üst çubuk, sol adımlar, merkez görünüm + çalışma alanı, sağ analiz.
         let actions = self.shell_ui(ui, &model);
         self.apply_shell_actions(actions, &model);
@@ -1368,6 +1574,88 @@ mod tests {
         out
     }
 
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Ctrl+Z / Ctrl+Y through real egui key events undo and redo project edits; idle frames
+    /// and navigation record nothing; loading a new project clears the history.
+    #[test]
+    fn ctrl_z_and_ctrl_y_undo_and_redo_project_edits() {
+        use crate::project::DroneType;
+        let ctx = egui::Context::default();
+        let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+        let mut frame = 0;
+        for _ in 0..5 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo(), "idle frames must not record");
+        // Navigation (wizard step / tab) is not an undo step.
+        app.project.wizard_step = 2;
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo(), "navigation must not record");
+        let b0 = app.project.b;
+        app.project.b = b0 + 0.2;
+        for _ in 0..12 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.project.b = b0 + 0.4;
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert_eq!(app.history.undo_len(), 2);
+        let ctrl = egui::Modifiers::COMMAND;
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl)],
+        );
+        assert!((app.project.b - (b0 + 0.2)).abs() < 1e-12);
+        assert_eq!(app.project.wizard_step, 2, "undo keeps the wizard position");
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl)],
+        );
+        assert!((app.project.b - b0).abs() < 1e-12);
+        for _ in 0..3 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        assert!(!app.history.can_undo());
+        assert_eq!(
+            app.history.redo_len(),
+            2,
+            "restoring must not record a new step"
+        );
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Y, ctrl)],
+        );
+        assert!((app.project.b - (b0 + 0.2)).abs() < 1e-12);
+        app_frame_with(
+            &mut app,
+            &ctx,
+            &mut frame,
+            vec![key_event(egui::Key::Z, ctrl | egui::Modifiers::SHIFT)],
+        );
+        assert!((app.project.b - (b0 + 0.4)).abs() < 1e-12);
+        app.load_example_project("quad_250_x.json", "quad");
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(!app.history.can_undo() && !app.history.can_redo());
+    }
+
     /// Real mouse clicks on the "Next" button (through egui input, as in the app) move exactly
     /// one entry per click, through every visible entry.
     #[test]
@@ -1532,6 +1820,106 @@ mod tests {
             });
             assert!(found, "{dt:?}: strip text {want:?} not drawn");
         }
+    }
+
+    /// Pinning the design shows a coloured difference badge next to the strip values after an
+    /// edit; unpinning hides it. Pinning is not an undo step.
+    #[test]
+    fn pinned_baseline_shows_delta_badges_in_the_strip() {
+        use crate::project::DroneType;
+        let drawn = |out: &egui::FullOutput, want: &str| {
+            out.shapes.iter().any(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => t.galley.text() == want,
+                _ => false,
+            })
+        };
+        for dt in [DroneType::FixedWingConventional, DroneType::Multirotor] {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            let mut frame = 0;
+            for _ in 0..2 {
+                app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            let m = crate::calc::evaluate(&app.project, &app.lib);
+            app.pin_current(&m);
+            app.project.m_payload += 0.3;
+            let mut out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            for _ in 0..2 {
+                out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            assert!(drawn(&out, "(+300 g)"), "{dt:?}: MTOW badge missing");
+            assert_eq!(
+                app.history.undo_len(),
+                1,
+                "only the payload edit is recorded"
+            );
+            app.baseline = None;
+            let out = app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            assert!(!drawn(&out, "(+300 g)"));
+        }
+    }
+
+    /// The sensitivity window renders a computed tornado for every type and both languages,
+    /// and marks the result stale after an edit.
+    #[test]
+    fn sensitivity_window_renders_for_every_type() {
+        use crate::project::DroneType;
+        for dt in DroneType::ALL {
+            let ctx = egui::Context::default();
+            let mut app = super::App::new_headless(&ctx, dt);
+            let mut frame = 0;
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            for out in crate::calc::sensitivity::SensOutput::for_type(dt) {
+                app.sens_state.open = true;
+                app.sens_state.output = out;
+                app.sens_state.result =
+                    crate::calc::sensitivity::analyze(&app.project, &app.lib, out, 0.1);
+                assert!(app.sens_state.result.is_some(), "{dt:?} {out:?}");
+                app.sens_state.result_hash = super::sensitivity::json_hash(&app.prev_json);
+                for _ in 0..2 {
+                    app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+                }
+            }
+            app.project.m_payload += 0.1;
+            for _ in 0..2 {
+                app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+            }
+            assert_ne!(
+                app.sens_state.result_hash,
+                super::sensitivity::json_hash(&app.prev_json)
+            );
+        }
+    }
+
+    /// New project: the type window offers the optional mission starter; applying it builds a
+    /// valid project with the requirements and closes the window. Opening a project never shows it.
+    #[test]
+    fn mission_starter_in_type_window() {
+        use crate::project::DroneType;
+        use crate::starter::{MissionKind, StarterInput};
+        let ctx = egui::Context::default();
+        let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+        assert!(
+            !app.starter_offer,
+            "existing/headless projects get no starter"
+        );
+        app.new_project();
+        assert!(app.starter_offer && app.show_type_modal);
+        let mut frame = 0;
+        for _ in 0..2 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.starter = StarterInput::defaults_for(MissionKind::Fpv);
+        app.apply_starter();
+        assert_eq!(app.project.drone_type, DroneType::Multirotor);
+        assert!(!app.show_type_modal && !app.starter_offer);
+        assert_eq!(app.project.requirements.endurance_min, 5.0);
+        assert!(!app.history.can_undo());
+        for _ in 0..2 {
+            app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        }
+        app.load_example_project("quad_250_x.json", "quad");
+        assert!(!app.starter_offer);
     }
 
     #[test]

@@ -428,7 +428,43 @@ pub struct Project {
     // --- Kontrol yüzeyleri (boş = `defaults_for_project` varsayılanları)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_surfaces: Vec<crate::control_surface::ControlSurfaceSpec>,
+
+    // --- Görev gereksinimleri ("Görevden başla"; boş = belirtilmedi, eski dosyalarla aynı)
+    #[serde(default, skip_serializing_if = "DesignRequirements::is_empty")]
+    pub requirements: DesignRequirements,
+
+    // --- Adlandırılmış tasarım varyantları (A / B / C); boş = eski dosyalarla aynı
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<DesignVariant>,
 }
+
+/// Görev gereksinimleri (0 = belirtilmedi). Sağlık karnesi ve rapor bunlara göre karşılaştırır.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesignRequirements {
+    /// İstenen havada kalma süresi [dk].
+    pub endurance_min: f64,
+    /// İstenen menzil [km].
+    pub range_km: f64,
+}
+
+impl DesignRequirements {
+    pub fn is_empty(&self) -> bool {
+        let set = |v: f64| v.is_finite() && v > 0.0;
+        !set(self.endurance_min) && !set(self.range_km)
+    }
+}
+
+/// Proje içinde saklanan adlandırılmış tasarım anlık görüntüsü ("Varyant A: 4S").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignVariant {
+    pub name: String,
+    /// Projenin JSON kopyası (varyant listesi boş olarak).
+    pub json: String,
+}
+
+/// Bir projede saklanabilecek en çok varyant.
+pub const MAX_VARIANTS: usize = 8;
 
 fn default_fw_blades() -> u32 {
     2
@@ -602,6 +638,8 @@ impl Default for Project {
             competition: crate::competition::ProjectCompetitionConfig::default(),
             calibration: crate::calibration::AppliedCalibration::default(),
             control_surfaces: Vec::new(),
+            requirements: DesignRequirements::default(),
+            variants: Vec::new(),
         }
     }
 }
@@ -698,6 +736,49 @@ impl Project {
     pub fn sync_ui_level_fields(&mut self) {
         self.aero_simple.simple_mode = self.ui_level == UiLevel::Simple;
         self.expert_mode = self.ui_level == UiLevel::Expert;
+    }
+
+    /// Görünüm alanlarını (arayüz seviyesi, sihirbaz konumu) ve varyant listesini `src`
+    /// projesinden kopyalar. Geri alma ve varyant geri yükleme bunları korur.
+    pub fn copy_view_fields_from(&mut self, src: &Project) {
+        self.ui_level = src.ui_level;
+        self.expert_mode = src.expert_mode;
+        self.aero_simple.simple_mode = src.aero_simple.simple_mode;
+        self.wizard_step = src.wizard_step;
+        self.step_states = src.step_states.clone();
+        self.variants = src.variants.clone();
+    }
+
+    /// Mevcut tasarımı adlandırılmış varyant olarak saklar (aynı adlı varyant güncellenir).
+    /// Liste doluysa (`MAX_VARIANTS`) hata döner.
+    pub fn save_variant(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("empty name".into());
+        }
+        let mut copy = self.clone();
+        copy.variants.clear();
+        let json = copy.to_json()?;
+        if let Some(v) = self.variants.iter_mut().find(|v| v.name == name) {
+            v.json = json;
+            return Ok(());
+        }
+        if self.variants.len() >= MAX_VARIANTS {
+            return Err("full".into());
+        }
+        self.variants.push(DesignVariant {
+            name: name.to_string(),
+            json,
+        });
+        Ok(())
+    }
+
+    /// Varyantın tasarımı (görünüm alanları ve varyant listesi bu projeden).
+    pub fn variant_project(&self, idx: usize) -> Result<Project, String> {
+        let v = self.variants.get(idx).ok_or("no such variant")?;
+        let mut p = Project::from_json(&v.json)?;
+        p.copy_view_fields_from(self);
+        Ok(p)
     }
 
     pub fn to_json(&self) -> Result<String, String> {
@@ -1141,6 +1222,36 @@ mod tests {
             assert_eq!(loaded.drone_type, DroneType::VtolQuadplane);
             assert_eq!(loaded.tail_kind, kind);
         }
+    }
+
+    #[test]
+    fn variants_save_restore_and_stay_out_of_old_files() {
+        let mut p = Project::default();
+        // Empty list is not written: old files stay byte-identical.
+        assert!(!p.to_json().unwrap().contains("\"variants\""));
+        p.save_variant("A 4S").unwrap();
+        p.n_series = 6;
+        p.save_variant("B 6S").unwrap();
+        assert_eq!(p.variants.len(), 2);
+        // Snapshots never nest the variant list.
+        assert!(p.variants.iter().all(|v| !v.json.contains("\"variants\"")));
+        p.wizard_step = 4;
+        let a = p.variant_project(0).unwrap();
+        assert_eq!(a.n_series, 4);
+        assert_eq!(a.variants.len(), 2, "restore keeps the list");
+        assert_eq!(a.wizard_step, 4, "restore keeps the wizard position");
+        // Same name updates in place; the list is bounded.
+        p.n_series = 3;
+        p.save_variant("A 4S").unwrap();
+        assert_eq!(p.variant_project(0).unwrap().n_series, 3);
+        for i in 0..MAX_VARIANTS {
+            let _ = p.save_variant(&format!("v{i}"));
+        }
+        assert_eq!(p.variants.len(), MAX_VARIANTS);
+        assert!(p.save_variant("extra").is_err());
+        assert!(p.save_variant("  ").is_err());
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(back.variants, p.variants);
     }
 
     #[test]

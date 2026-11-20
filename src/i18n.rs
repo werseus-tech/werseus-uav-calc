@@ -493,6 +493,7 @@ mod tests {
             include_str!("ui/shell/mod.rs"),
             include_str!("ui/shell/analysis.rs"),
             include_str!("ui/shell/nav.rs"),
+            include_str!("ui/shell/scorecard.rs"),
             include_str!("ui/viewport3d/mod.rs"),
             include_str!("ui/teach.rs"),
             include_str!("ui/outputs.rs"),
@@ -514,6 +515,7 @@ mod tests {
             include_str!("cad/freecad.rs"),
             include_str!("cad/runner.rs"),
             include_str!("report.rs"),
+            include_str!("report_pack.rs"),
             include_str!("export/xlsx.rs"),
             include_str!("support.rs"),
             include_str!("footprint.rs"),
@@ -537,6 +539,9 @@ mod tests {
             include_str!("competition/compare.rs"),
             include_str!("competition/interop.rs"),
             include_str!("ui/competition.rs"),
+            include_str!("ui/sensitivity.rs"),
+            include_str!("ui/mission_starter.rs"),
+            include_str!("starter.rs"),
         ];
 
         let tr = tr_table();
