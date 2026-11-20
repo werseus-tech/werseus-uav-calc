@@ -716,6 +716,49 @@ mod tests {
         assert_eq!(&d[7..8], "-");
     }
 
+    /// Fixed wing: a power calibration also moves the values derived from peak power (peak
+    /// current, C-rate, motor suggestion and the current / installed-power checks).
+    #[test]
+    fn fixed_wing_calibration_updates_peak_current_and_checks() {
+        let lib = Library::embedded();
+        let p = Project::default();
+        assert!(!p.drone_type.is_multirotor());
+        let base = evaluate(&p, &lib);
+
+        let mut q = p.clone();
+        q.calibration.applied = true;
+        q.calibration.factors.power_scale = 1.3;
+        let m = evaluate(&q, &lib);
+        let ratio = m.prop.i_peak / base.prop.i_peak;
+        assert!((ratio - 1.3).abs() < 1e-9, "i_peak ratio {ratio}");
+        assert!((m.prop.c_rate / base.prop.c_rate - 1.3).abs() < 1e-9);
+        assert!((m.prop.p_motor_suggest / base.prop.p_motor_suggest - 1.3).abs() < 1e-9);
+        // Peak current follows the calibrated static/design power, not the raw one.
+        let peak_w = m.prop.i_peak * m.weight.pack_voltage;
+        assert!(peak_w + 1e-9 >= m.prop.p_elec_static, "{peak_w}");
+
+        // A standby current adds its power (and so its current) to the peak.
+        let mut r = p.clone();
+        r.calibration.applied = true;
+        r.calibration.factors.current_offset_a = 2.0;
+        let m = evaluate(&r, &lib);
+        assert!(
+            (m.prop.i_peak - base.prop.i_peak - 2.0).abs() < 1e-9,
+            "{}",
+            m.prop.i_peak
+        );
+
+        // Installed power that covers the model peak but not the calibrated one fails the check.
+        let mut s = p.clone();
+        s.p_max_elec = base.prop.i_peak * base.weight.pack_voltage * 1.05;
+        let m_raw = evaluate(&s, &lib);
+        assert!(m_raw.prop.installed_ok);
+        s.calibration.applied = true;
+        s.calibration.factors.power_scale = 1.3;
+        let m = evaluate(&s, &lib);
+        assert!(!m.prop.installed_ok);
+    }
+
     #[test]
     fn applied_calibration_updates_key_predictions_and_resets_cleanly() {
         let lib = Library::embedded();

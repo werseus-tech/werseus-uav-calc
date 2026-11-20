@@ -497,6 +497,9 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
             }
             prop.p_elec_cr = ((prop.p_elec_cr + p_off) * fw_power_scale).max(0.0);
             prop.p_elec_static = ((prop.p_elec_static + p_off) * fw_power_scale).max(0.0);
+            // Tepe akım, C oranı, motor önerisi ve denetimler kalibre güçlerden türer.
+            let p_design = ((prop_in.p_elec_design + p_off) * fw_power_scale).max(0.0);
+            propulsion::apply_peak(&mut prop, &prop_in, p_design);
         }
     }
 
