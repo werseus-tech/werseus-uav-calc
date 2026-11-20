@@ -75,6 +75,16 @@ pub fn render_formulas_section(
                         )
                         .wrap(),
                     );
+                    if let Some(tip) = f.tip_key {
+                        ui.add_space(space::XS);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}: {}", t("formula.ui.tip"), t(tip)))
+                                    .color(tk.text),
+                            )
+                            .wrap(),
+                        );
+                    }
                     ui.add_space(space::XS);
                     ui.add(
                         egui::Label::new(
@@ -97,6 +107,17 @@ pub fn render_formulas_section(
                     }
 
                     if level == DetailLevel::Expert {
+                        if let Some(deep) = f.deep_key {
+                            ui.add_space(space::XS);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}: {}", t("formula.ui.deep"), t(deep)))
+                                        .small()
+                                        .color(tk.text_weak),
+                                )
+                                .wrap(),
+                            );
+                        }
                         ui.add_space(space::XS);
                         ui.add(
                             egui::Label::new(

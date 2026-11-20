@@ -101,16 +101,24 @@ fn intuition_from_registry(
         DetailLevel::Simple => t_lang(reg.plain_key, lang).to_string(),
         DetailLevel::Advanced => {
             let sub = with_lang(lang, || (reg.substitute)(p, m));
-            format!(
+            let mut out = format!(
                 "{}\n\n{}: {}",
                 t_lang(reg.plain_key, lang),
                 t_lang("formula.numeric_eval", lang),
                 sub
-            )
+            );
+            if let Some(tip) = reg.tip_key {
+                out.push_str(&format!(
+                    "\n\n{}: {}",
+                    t_lang("formula.ui.tip", lang),
+                    t_lang(tip, lang)
+                ));
+            }
+            out
         }
         DetailLevel::Expert => {
             let sub = with_lang(lang, || (reg.substitute)(p, m));
-            format!(
+            let mut out = format!(
                 "{}\n\n{}: {}\n{}: {}\n{}: {}",
                 sub,
                 t_lang("formula.ui.assumptions", lang),
@@ -119,7 +127,16 @@ fn intuition_from_registry(
                 t_lang(reg.limits_key, lang),
                 t_lang("formula.ui.source", lang),
                 t_lang(reg.source_key, lang)
-            )
+            );
+            for (label, key) in [
+                ("formula.ui.tip", reg.tip_key),
+                ("formula.ui.deep", reg.deep_key),
+            ] {
+                if let Some(key) = key {
+                    out.push_str(&format!("\n{}: {}", t_lang(label, lang), t_lang(key, lang)));
+                }
+            }
+            out
         }
     }
 }

@@ -42,6 +42,10 @@ pub struct Formula {
     pub assumptions_key: &'static str,
     pub limits_key: &'static str,
     pub source_key: &'static str,
+    /// Optional practical design target or everyday tip, shown from Advanced upwards.
+    pub tip_key: Option<&'static str>,
+    /// Optional formula-heavy extra explanation, shown at Expert level only.
+    pub deep_key: Option<&'static str>,
     pub substitute: fn(&Project, &Model) -> String,
 }
 
@@ -903,10 +907,18 @@ fn sub_f10(p: &Project, m: &Model) -> String {
     )
 }
 
+/// Formats a percentage the way the active language writes it: "%12.5" (Turkish) or "12.5%" (English).
+fn pct(value: f64, decimals: usize) -> String {
+    match crate::i18n::current_lang() {
+        crate::i18n::Lang::Tr => format!("%{value:.decimals$}"),
+        crate::i18n::Lang::En => format!("{value:.decimals$}%"),
+    }
+}
+
 fn sub_f11(p: &Project, m: &Model) -> String {
     let w = &m.weight;
     format!(
-        "MTOW = {:.3} + {:.3} + {:.3} + {:.3} + {:.3} + {:.3} = {:.3} kg (W = {:.2} N, f_batt = %{:.1})",
+        "MTOW = {:.3} + {:.3} + {:.3} + {:.3} + {:.3} + {:.3} = {:.3} kg (W = {:.2} N, f_batt = {})",
         p.m_payload,
         p.m_avionics,
         p.m_propulsion,
@@ -915,7 +927,7 @@ fn sub_f11(p: &Project, m: &Model) -> String {
         w.m_battery,
         w.m_mtow,
         w.w,
-        w.f_batt * 100.0
+        pct(w.f_batt * 100.0, 1)
     )
 }
 
@@ -1096,12 +1108,14 @@ fn sub_f27(p: &Project, m: &Model) -> String {
 
 fn sub_f28(p: &Project, m: &Model) -> String {
     format!(
-        "t = {:.1} Wh / ({:.1} W + {:.1} W) = {:.2} h ({:.1} min)",
+        "t = {:.1} Wh / ({:.1} W + {:.1} W) = {:.2} {} ({:.1} {})",
         performance::e_usable_j(&m.perf_in) / 3600.0,
         m.perf_cr.p_prop_elec,
         p.p_hotel,
         m.perf_cr.endurance_h(),
-        m.perf_cr.endurance_h() * 60.0
+        crate::i18n::t("ui.unit.h"),
+        m.perf_cr.endurance_h() * 60.0,
+        crate::i18n::t("ui.unit.min")
     )
 }
 
@@ -1169,20 +1183,20 @@ fn sub_f34(p: &Project, m: &Model) -> String {
 fn sub_f35(_p: &Project, m: &Model) -> String {
     let s = &m.stab;
     format!(
-        "x_cg = {:.4} kg·m / {:.3} kg = {:.3} m ({}: {} mm, MAC: %{:.1})",
+        "x_cg = {:.4} kg·m / {:.3} kg = {:.3} m ({}: {} mm, MAC: {})",
         s.cg_nose.sum_mx,
         s.cg_nose.mass,
         s.cg_nose.x,
         crate::i18n::t("formula.eval.from_nose"),
         (s.cg_nose.x * 1000.0) as i64,
-        s.x_cg_rel / m.wing.mac * 100.0
+        pct(s.x_cg_rel / m.wing.mac * 100.0, 1)
     )
 }
 
 fn sub_f36(p: &Project, m: &Model) -> String {
     let s = &m.stab;
     format!(
-        "x_np = {:.4} + ({:.2}/{:.2}) · {:.2} · ({:.3}/{:.3}) · {:.3} · (1 − {:.3}) = {:.4} m ({} mm, MAC: %{:.1})",
+        "x_np = {:.4} + ({:.2}/{:.2}) · {:.2} · ({:.3}/{:.3}) · {:.3} · (1 − {:.3}) = {:.4} m ({} mm, MAC: {})",
         s.np.x_ac_w,
         p.cla_h,
         m.aero.cla_w,
@@ -1193,20 +1207,20 @@ fn sub_f36(p: &Project, m: &Model) -> String {
         s.np.deps,
         s.np.x_np,
         (s.np.x_np * 1000.0) as i64,
-        s.np.x_np / m.wing.mac * 100.0
+        pct(s.np.x_np / m.wing.mac * 100.0, 1)
     )
 }
 
 fn sub_f37(_p: &Project, m: &Model) -> String {
     let s = &m.stab;
     format!(
-        "SM = ({:.4} − {:.4}) / {:.4} = %{:.1} ({:.0}% – {:.0}%)",
+        "SM = ({:.4} − {:.4}) / {:.4} = {} ({} – {})",
         s.np.x_np,
         s.x_cg_rel,
         m.wing.mac,
-        s.sm * 100.0,
-        s.band.0 * 100.0,
-        s.band.1 * 100.0
+        pct(s.sm * 100.0, 1),
+        pct(s.band.0 * 100.0, 0),
+        pct(s.band.1 * 100.0, 0)
     )
 }
 
@@ -1297,10 +1311,10 @@ fn sub_f46(_p: &Project, m: &Model) -> String {
 fn sub_f47(_p: &Project, m: &Model) -> String {
     let mr = &m.mr;
     format!(
-        "P_elec = {:.1} W/motor (Σ = {:.1} W) | Throttle = %{:.1} (T/W = {:.2})",
+        "P_elec = {:.1} W/motor (Σ = {:.1} W) | Throttle = {} (T/W = {:.2})",
         mr.p_elec_motor,
         mr.p_elec_hover_total,
-        mr.hover_throttle * 100.0,
+        pct(mr.hover_throttle * 100.0, 1),
         mr.tw_ratio
     )
 }
@@ -1308,23 +1322,27 @@ fn sub_f47(_p: &Project, m: &Model) -> String {
 fn sub_f48(p: &Project, m: &Model) -> String {
     let mr = &m.mr;
     format!(
-        "t_hover = [{:.1} Wh / ({:.1} W + {:.1} W)] · 60 = {:.1} min ({:.2} h)",
+        "t_hover = [{:.1} Wh / ({:.1} W + {:.1} W)] · 60 = {:.1} {} ({:.2} {})",
         mr.e_usable_wh,
         mr.p_elec_hover_total,
         p.p_hotel,
         mr.hover_endurance_min,
-        mr.hover_endurance_min / 60.0
+        crate::i18n::t("ui.unit.min"),
+        mr.hover_endurance_min / 60.0,
+        crate::i18n::t("ui.unit.h")
     )
 }
 
 fn sub_f49(_p: &Project, m: &Model) -> String {
     let mr = &m.mr;
     format!(
-        "P_cruise = {:.1} W (%85: {:.1} W) | {}: {:.1} min | {}: {:.1} km ({}: {:.1} km @ {:.0} m/s)",
+        "P_cruise = {:.1} W ({}: {:.1} W) | {}: {:.1} {} | {}: {:.1} km ({}: {:.1} km @ {:.0} m/s)",
         mr.p_total_cruise,
+        pct(85.0, 0),
         mr.p_total_cruise_85,
         crate::i18n::t("formula.eval.duration"),
         mr.cruise_endurance_min,
+        crate::i18n::t("ui.unit.min"),
         crate::i18n::t("formula.eval.range"),
         mr.range_km,
         crate::i18n::t("formula.eval.best"),
@@ -1336,14 +1354,14 @@ fn sub_f49(_p: &Project, m: &Model) -> String {
 fn sub_f50(_p: &Project, m: &Model) -> String {
     let mr = &m.mr;
     format!(
-        "Geom: ({:.1}, {:.1}) mm | CG: ({:.1}, {:.1}) mm | {}: {:.1} mm (%{:.1} D_frame, {}: {})",
+        "Geom: ({:.1}, {:.1}) mm | CG: ({:.1}, {:.1}) mm | {}: {:.1} mm ({} D_frame, {}: {})",
         mr.geom_center_x * 1000.0,
         mr.geom_center_y * 1000.0,
         mr.cg_x * 1000.0,
         mr.cg_y * 1000.0,
         crate::i18n::t("formula.eval.offset"),
         mr.cg_offset_d * 1000.0,
-        mr.cg_offset_frac * 100.0,
+        pct(mr.cg_offset_frac * 100.0, 1),
         crate::i18n::t("formula.eval.limit_3pct"),
         if mr.cg_offset_ok {
             crate::i18n::t("status.suitable")
@@ -1365,6 +1383,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f01.assumptions",
         limits_key: "formula.f01.limits",
         source_key: "formula.f01.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f01,
     },
     Formula {
@@ -1378,6 +1398,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f02.assumptions",
         limits_key: "formula.f02.limits",
         source_key: "formula.f02.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f02,
     },
     Formula {
@@ -1391,6 +1413,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f03.assumptions",
         limits_key: "formula.f03.limits",
         source_key: "formula.f03.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f03,
     },
     Formula {
@@ -1404,6 +1428,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f04.assumptions",
         limits_key: "formula.f04.limits",
         source_key: "formula.f04.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f04,
     },
     Formula {
@@ -1417,6 +1443,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f05.assumptions",
         limits_key: "formula.f05.limits",
         source_key: "formula.f05.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f05,
     },
     Formula {
@@ -1430,6 +1458,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f06.assumptions",
         limits_key: "formula.f06.limits",
         source_key: "formula.f06.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f06,
     },
     Formula {
@@ -1443,6 +1473,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f07.assumptions",
         limits_key: "formula.f07.limits",
         source_key: "formula.f07.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f07,
     },
     Formula {
@@ -1456,6 +1488,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f08.assumptions",
         limits_key: "formula.f08.limits",
         source_key: "formula.f08.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f08,
     },
     Formula {
@@ -1469,6 +1503,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f09.assumptions",
         limits_key: "formula.f09.limits",
         source_key: "formula.f09.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f09,
     },
     Formula {
@@ -1482,6 +1518,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f10.assumptions",
         limits_key: "formula.f10.limits",
         source_key: "formula.f10.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f10,
     },
     Formula {
@@ -1495,6 +1533,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f11.assumptions",
         limits_key: "formula.f11.limits",
         source_key: "formula.f11.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f11,
     },
     Formula {
@@ -1508,6 +1548,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f12.assumptions",
         limits_key: "formula.f12.limits",
         source_key: "formula.f12.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f12,
     },
     Formula {
@@ -1521,6 +1563,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f13.assumptions",
         limits_key: "formula.f13.limits",
         source_key: "formula.f13.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f13,
     },
     Formula {
@@ -1534,6 +1578,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f14.assumptions",
         limits_key: "formula.f14.limits",
         source_key: "formula.f14.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f14,
     },
     Formula {
@@ -1547,6 +1593,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f15.assumptions",
         limits_key: "formula.f15.limits",
         source_key: "formula.f15.source",
+        tip_key: Some("formula.f15.tip"),
+        deep_key: Some("formula.f15.deep"),
         substitute: sub_f15,
     },
     Formula {
@@ -1560,6 +1608,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f16.assumptions",
         limits_key: "formula.f16.limits",
         source_key: "formula.f16.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f16,
     },
     Formula {
@@ -1573,6 +1623,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f17.assumptions",
         limits_key: "formula.f17.limits",
         source_key: "formula.f17.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f17,
     },
     Formula {
@@ -1586,6 +1638,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f18.assumptions",
         limits_key: "formula.f18.limits",
         source_key: "formula.f18.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f18,
     },
     Formula {
@@ -1599,6 +1653,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f19.assumptions",
         limits_key: "formula.f19.limits",
         source_key: "formula.f19.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f19,
     },
     Formula {
@@ -1612,6 +1668,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f20.assumptions",
         limits_key: "formula.f20.limits",
         source_key: "formula.f20.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f20,
     },
     Formula {
@@ -1625,6 +1683,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f21.assumptions",
         limits_key: "formula.f21.limits",
         source_key: "formula.f21.source",
+        tip_key: None,
+        deep_key: Some("formula.f21.deep"),
         substitute: sub_f21,
     },
     Formula {
@@ -1638,6 +1698,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f22.assumptions",
         limits_key: "formula.f22.limits",
         source_key: "formula.f22.source",
+        tip_key: Some("formula.f22.tip"),
+        deep_key: Some("formula.f22.deep"),
         substitute: sub_f22,
     },
     Formula {
@@ -1651,6 +1713,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f23.assumptions",
         limits_key: "formula.f23.limits",
         source_key: "formula.f23.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f23,
     },
     Formula {
@@ -1664,6 +1728,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f24.assumptions",
         limits_key: "formula.f24.limits",
         source_key: "formula.f24.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f24,
     },
     Formula {
@@ -1677,6 +1743,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f25.assumptions",
         limits_key: "formula.f25.limits",
         source_key: "formula.f25.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f25,
     },
     Formula {
@@ -1690,6 +1758,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f26.assumptions",
         limits_key: "formula.f26.limits",
         source_key: "formula.f26.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f26,
     },
     Formula {
@@ -1703,6 +1773,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f27.assumptions",
         limits_key: "formula.f27.limits",
         source_key: "formula.f27.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f27,
     },
     Formula {
@@ -1716,6 +1788,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f28.assumptions",
         limits_key: "formula.f28.limits",
         source_key: "formula.f28.source",
+        tip_key: Some("formula.f28.tip"),
+        deep_key: Some("formula.f28.deep"),
         substitute: sub_f28,
     },
     Formula {
@@ -1729,6 +1803,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f29.assumptions",
         limits_key: "formula.f29.limits",
         source_key: "formula.f29.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f29,
     },
     Formula {
@@ -1742,6 +1818,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f30.assumptions",
         limits_key: "formula.f30.limits",
         source_key: "formula.f30.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f30,
     },
     Formula {
@@ -1755,6 +1833,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f31.assumptions",
         limits_key: "formula.f31.limits",
         source_key: "formula.f31.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f31,
     },
     Formula {
@@ -1768,6 +1848,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f32.assumptions",
         limits_key: "formula.f32.limits",
         source_key: "formula.f32.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f32,
     },
     Formula {
@@ -1781,6 +1863,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f33.assumptions",
         limits_key: "formula.f33.limits",
         source_key: "formula.f33.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f33,
     },
     Formula {
@@ -1794,6 +1878,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f34.assumptions",
         limits_key: "formula.f34.limits",
         source_key: "formula.f34.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f34,
     },
     Formula {
@@ -1807,6 +1893,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f35.assumptions",
         limits_key: "formula.f35.limits",
         source_key: "formula.f35.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f35,
     },
     Formula {
@@ -1820,6 +1908,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f36.assumptions",
         limits_key: "formula.f36.limits",
         source_key: "formula.f36.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f36,
     },
     Formula {
@@ -1833,6 +1923,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f37.assumptions",
         limits_key: "formula.f37.limits",
         source_key: "formula.f37.source",
+        tip_key: Some("formula.f37.tip"),
+        deep_key: Some("formula.f37.deep"),
         substitute: sub_f37,
     },
     Formula {
@@ -1846,6 +1938,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f38.assumptions",
         limits_key: "formula.f38.limits",
         source_key: "formula.f38.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f38,
     },
     Formula {
@@ -1859,6 +1953,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f39.assumptions",
         limits_key: "formula.f39.limits",
         source_key: "formula.f39.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f39,
     },
     Formula {
@@ -1872,6 +1968,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f40.assumptions",
         limits_key: "formula.f40.limits",
         source_key: "formula.f40.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f40,
     },
     Formula {
@@ -1885,6 +1983,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f41.assumptions",
         limits_key: "formula.f41.limits",
         source_key: "formula.f41.source",
+        tip_key: Some("formula.f41.tip"),
+        deep_key: Some("formula.f41.deep"),
         substitute: sub_f41,
     },
     Formula {
@@ -1898,6 +1998,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f43.assumptions",
         limits_key: "formula.f43.limits",
         source_key: "formula.f43.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f43,
     },
     Formula {
@@ -1911,6 +2013,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f44.assumptions",
         limits_key: "formula.f44.limits",
         source_key: "formula.f44.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f44,
     },
     Formula {
@@ -1924,6 +2028,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f45.assumptions",
         limits_key: "formula.f45.limits",
         source_key: "formula.f45.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f45,
     },
     Formula {
@@ -1937,6 +2043,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f46.assumptions",
         limits_key: "formula.f46.limits",
         source_key: "formula.f46.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f46,
     },
     Formula {
@@ -1950,6 +2058,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f47.assumptions",
         limits_key: "formula.f47.limits",
         source_key: "formula.f47.source",
+        tip_key: Some("formula.f47.tip"),
+        deep_key: Some("formula.f47.deep"),
         substitute: sub_f47,
     },
     Formula {
@@ -1963,6 +2073,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f48.assumptions",
         limits_key: "formula.f48.limits",
         source_key: "formula.f48.source",
+        tip_key: Some("formula.f48.tip"),
+        deep_key: None,
         substitute: sub_f48,
     },
     Formula {
@@ -1976,6 +2088,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f49.assumptions",
         limits_key: "formula.f49.limits",
         source_key: "formula.f49.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f49,
     },
     Formula {
@@ -1989,6 +2103,8 @@ static FORMULAS: &[Formula] = &[
         assumptions_key: "formula.f50.assumptions",
         limits_key: "formula.f50.limits",
         source_key: "formula.f50.source",
+        tip_key: None,
+        deep_key: None,
         substitute: sub_f50,
     },
 ];

@@ -114,15 +114,66 @@ mod tests {
                     f.id
                 );
                 if !f.result_unit.is_empty() {
+                    let unit = match f.result_unit {
+                        "h" => crate::i18n::t("ui.unit.h"),
+                        "min" => crate::i18n::t("ui.unit.min"),
+                        other => other,
+                    };
                     assert!(
-                        out.contains(f.result_unit),
+                        out.contains(unit),
                         "{} ({dt:?}) substitution missing unit '{}': {out}",
                         f.id,
-                        f.result_unit
+                        unit
                     );
                 }
             }
         }
+    }
+
+    fn tip(id: &str, lang: Lang) -> &'static str {
+        t_lang(get(id).unwrap().tip_key.expect("tip"), lang)
+    }
+
+    fn deep(id: &str, lang: Lang) -> &'static str {
+        t_lang(get(id).unwrap().deep_key.expect("deep"), lang)
+    }
+
+    #[test]
+    fn restored_design_guidance_is_present_in_both_languages() {
+        for lang in [Lang::Tr, Lang::En] {
+            assert!(tip("f22", lang).contains("1.3"));
+            assert!(deep("f22", lang).contains("dV_stall/dS"));
+            let ld = t_lang("formula.f21.plain", lang);
+            assert!(ld.contains("1400") || ld.contains("1,400"));
+            assert!(deep("f21", lang).contains("C_L_range"));
+            assert!(tip("f37", lang).contains("8") && tip("f37", lang).contains("12"));
+            assert!(deep("f37", lang).contains("C_m_alpha") && deep("f37", lang).contains("V_H"));
+            assert!(tip("f47", lang).contains("50-70") && tip("f47", lang).contains("2.0"));
+            assert!(tip("f15", lang).contains("40") && tip("f15", lang).contains("80"));
+            assert!(tip("f28", lang).contains("30") && tip("f28", lang).contains("45"));
+            assert!(tip("f48", lang).contains("45"));
+            assert!(deep("f28", lang).contains("Breguet"));
+            assert!(tip("f41", lang).contains("1.5"));
+            assert!(deep("f41", lang).contains("M_b") && deep("f41", lang).contains('Z'));
+        }
+    }
+
+    #[test]
+    fn substitutions_use_language_correct_units_and_percent() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::FixedWingConventional);
+        let m = evaluate(&p, &lib);
+        let f28 = get("f28").unwrap();
+        let tr = crate::i18n::with_lang(Lang::Tr, || (f28.substitute)(&p, &m));
+        let en = crate::i18n::with_lang(Lang::En, || (f28.substitute)(&p, &m));
+        assert!(tr.contains(" sa ") && tr.contains(" dk)"), "{tr}");
+        assert!(en.contains(" h ") && en.contains(" min)"), "{en}");
+        let f37 = get("f37").unwrap();
+        let tr = crate::i18n::with_lang(Lang::Tr, || (f37.substitute)(&p, &m));
+        let en = crate::i18n::with_lang(Lang::En, || (f37.substitute)(&p, &m));
+        assert!(tr.contains("= %") && !tr.contains("%)"), "{tr}");
+        assert!(en.contains("%)") && !en.contains("= %"), "{en}");
     }
 
     #[test]
