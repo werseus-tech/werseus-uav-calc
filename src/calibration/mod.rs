@@ -130,6 +130,35 @@ pub const RANGE_BATTERY: (f64, f64) = (0.5, 1.5);
 /// Below this R² a fit is reported to the user as poor.
 pub const POOR_FIT_R2: f64 = 0.9;
 
+/// Standby power [W] from a measured per-motor idle current, by flight phase.
+///
+/// The calculation and the simulator both use this, so they cannot drift apart:
+/// - `cruise_w`: forward flight on the winged path (fixed wing and VTOL cruise). The
+///   calculation adds the offset of one forward motor.
+/// - `hover_w`: rotor-borne flight (multirotor, VTOL hover). The offset of every lift motor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StandbyPower {
+    pub cruise_w: f64,
+    pub hover_w: f64,
+}
+
+/// [`StandbyPower`] for `current_offset_a` [A per motor] at `pack_voltage` [V] with
+/// `n_lift_motors` lift motors. Non-finite inputs give zero.
+pub fn standby_power(
+    current_offset_a: f64,
+    pack_voltage: f64,
+    n_lift_motors: usize,
+) -> StandbyPower {
+    let per_motor = current_offset_a * pack_voltage;
+    if !per_motor.is_finite() {
+        return StandbyPower::default();
+    }
+    StandbyPower {
+        cruise_w: per_motor,
+        hover_w: per_motor * n_lift_motors as f64,
+    }
+}
+
 /// Limits `v` to `range`; the flag is true when the value had to be changed.
 pub fn clamp_to(v: f64, (lo, hi): (f64, f64)) -> (f64, bool) {
     let c = v.clamp(lo, hi);

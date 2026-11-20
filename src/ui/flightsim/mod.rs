@@ -16,10 +16,12 @@ use crate::sim::{self, ControlMode, EnvironmentKind, Sim, StartPosition, Takeoff
 use crate::ui::components::{segmented, toggle_chip, tool_button};
 use crate::ui::theme::{self, font, space};
 use egui::{Key, RichText, Sense, Ui, vec2};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 
 /// Result slot of a flight log being read on a background thread.
-type ReplayPending = Arc<Mutex<Option<Result<replay::Replay, String>>>>;
+/// Result channel of a background log load. Dropping the receiver (Reset, design change,
+/// leaving the replay) discards a load that is still running.
+type ReplayPending = mpsc::Receiver<Result<replay::Replay, String>>;
 
 /// Most physics steps per frame (0.1 s of simulated time).
 const MAX_STEPS_PER_FRAME: usize = 40;
@@ -174,8 +176,8 @@ impl FlightSimState {
         else {
             return;
         };
-        let slot: ReplayPending = Arc::new(Mutex::new(None));
-        self.replay_pending = Some(slot.clone());
+        let (tx, rx) = mpsc::channel();
+        self.replay_pending = Some(rx);
         self.replay_error = None;
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
@@ -188,9 +190,8 @@ impl FlightSimState {
                 let res = crate::ui::flightlog::read_log_file(&path).and_then(|log| {
                     replay::Replay::from_log(&log, name).map_err(|e| e.message().to_string())
                 });
-                if let Ok(mut g) = slot.lock() {
-                    *g = Some(res);
-                }
+                // The receiver is gone when the load was discarded meanwhile.
+                let _ = tx.send(res);
                 ctx.request_repaint();
             });
         if spawned.is_err() {
@@ -201,20 +202,24 @@ impl FlightSimState {
 
     /// Picks up a finished background load.
     fn poll_replay(&mut self) {
-        let Some(slot) = self.replay_pending.clone() else {
+        let Some(rx) = self.replay_pending.as_ref() else {
             return;
         };
-        let done = slot.lock().ok().and_then(|mut g| g.take());
-        match done {
-            Some(Ok(r)) => {
+        match rx.try_recv() {
+            Ok(Ok(r)) => {
                 self.replay_pending = None;
                 self.enter_replay(r);
             }
-            Some(Err(e)) => {
+            Ok(Err(e)) => {
                 self.replay_pending = None;
                 self.replay_error = Some(e);
             }
-            None => {}
+            Err(mpsc::TryRecvError::Empty) => {}
+            // The loader thread ended without a result (it panicked).
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.replay_pending = None;
+                self.replay_error = Some(t("flightlog.err_thread").to_string());
+            }
         }
     }
 
@@ -261,6 +266,15 @@ impl FlightSimState {
         let takeoff = sim::default_takeoff_for(p);
         self.takeoff = Some(takeoff);
         self.rebuild(p, m, takeoff);
+        // A log still loading belongs to the old design: discard it.
+        self.replay_pending = None;
+        // The replay HUD "Model" column must show the new aircraft (the controls panel that
+        // normally refreshes it is hidden during a replay).
+        self.calc_ref = self.sim.as_ref().map(|s| {
+            let fe = self.field_elev.unwrap_or(s.params.field_elevation);
+            let rho = crate::physics::isa_dt(fe, self.isa_dt).rho;
+            (key, rho, calc_reference(p, m, rho))
+        });
         // A design change during a replay keeps replaying on the new aircraft.
         if let Some(r) = self.replay.take() {
             self.enter_replay(r);
@@ -268,6 +282,8 @@ impl FlightSimState {
     }
 
     fn reset(&mut self) {
+        // Reset discards a log that is still loading.
+        self.replay_pending = None;
         if let Some(s) = self.sim.as_mut() {
             s.reset(self.start);
             s.set_wind(self.wind);
@@ -1272,6 +1288,59 @@ mod tests {
         st.sync(&p2, &m2);
         assert!(st.replay().is_some() && st.view.has_replay_path());
         let _ = m;
+    }
+
+    #[test]
+    fn design_change_during_replay_refreshes_the_model_column() {
+        let (p, _, mut st) = sim_state();
+        st.enter_replay(replay::Replay::from_log(&replay_log(), "f.csv").unwrap());
+        let mut p2 = p.clone();
+        p2.v_cr += 3.0;
+        let m2 = crate::calc::evaluate(&p2, &crate::calc::Library::embedded());
+        st.sync(&p2, &m2);
+        let (key, rho, cref) = st.calc_ref.as_ref().expect("calc reference refreshed");
+        assert_eq!(*key, project_key(&p2));
+        let sim = st.sim().unwrap();
+        let want_rho = crate::physics::isa_dt(sim.params.field_elevation, 0.0).rho;
+        assert!((rho - want_rho).abs() < 1e-12);
+        let want = calc_reference(&p2, &m2, want_rho);
+        assert_eq!(cref.cruise_power_w, want.cruise_power_w);
+        assert_eq!(cref.hover_throttle, want.hover_throttle);
+    }
+
+    #[test]
+    fn a_failed_or_discarded_log_load_never_stays_pending() {
+        let (p, _, mut st) = sim_state();
+        // Loader thread ended without sending (e.g. it panicked): error, not a stuck spinner.
+        let (tx, rx) = mpsc::channel::<Result<replay::Replay, String>>();
+        st.replay_pending = Some(rx);
+        drop(tx);
+        st.poll_replay();
+        assert!(st.replay_pending.is_none());
+        assert!(st.replay_error.is_some());
+        assert!(st.replay().is_none());
+        // Still loading: nothing happens yet.
+        let (tx, rx) = mpsc::channel();
+        st.replay_pending = Some(rx);
+        st.poll_replay();
+        assert!(st.replay_pending.is_some());
+        // Reset discards the pending load; a late result goes nowhere.
+        st.reset();
+        assert!(st.replay_pending.is_none());
+        assert!(
+            tx.send(Ok(replay::Replay::from_log(&replay_log(), "f.csv").unwrap()))
+                .is_err()
+        );
+        st.poll_replay();
+        assert!(st.replay().is_none());
+        // A design change also discards it.
+        let (_tx, rx) = mpsc::channel();
+        st.replay_pending = Some(rx);
+        let mut p2 = p.clone();
+        p2.v_cr += 1.0;
+        let m2 = crate::calc::evaluate(&p2, &crate::calc::Library::embedded());
+        st.sync(&p2, &m2);
+        assert!(st.replay_pending.is_none());
     }
 
     #[test]

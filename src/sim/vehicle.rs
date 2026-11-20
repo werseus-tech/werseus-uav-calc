@@ -147,6 +147,9 @@ pub struct Battery {
     pub energy_wh: f64,
     pub dod: f64,
     pub p_hotel: f64,
+    /// Extra standby power [W] drawn while any lift rotor runs (VTOL: the idle current of
+    /// every lift motor instead of the one forward motor counted in `p_hotel`).
+    pub p_standby_lift: f64,
     /// Internal resistance of the whole pack [ohm] (voltage sag under load).
     pub r_ohm: f64,
 }
@@ -556,13 +559,26 @@ impl VehicleParams {
             .as_ref()
             .map(|c| c.battery_capacity_scale.clamp(0.1, 3.0))
             .unwrap_or(1.0);
-        // Measured per-motor standby current, drawn from the pack like the avionics.
-        let n_drawn_motors = setup.lift.as_ref().map(|u| u.n_motors).unwrap_or(0)
-            + setup.forward.as_ref().map(|u| u.n_motors).unwrap_or(0);
-        let cal_standby_w = cal
+        // Measured per-motor standby current, drawn from the pack like the avionics and
+        // counted exactly as the calc does (shared helper): fixed wing one forward motor;
+        // multirotor every lift motor; VTOL one motor in cruise and every lift motor while
+        // the lift rotors run.
+        let n_lift_motors = setup.lift.as_ref().map(|u| u.n_motors).unwrap_or(0);
+        let standby = cal
             .as_ref()
-            .map(|c| finite_or(c.current_offset_a, 0.0) * v_nom * n_drawn_motors as f64)
-            .unwrap_or(0.0);
+            .map(|c| {
+                crate::calibration::standby_power(
+                    finite_or(c.current_offset_a, 0.0),
+                    m.weight.pack_voltage,
+                    n_lift_motors as usize,
+                )
+            })
+            .unwrap_or_default();
+        let (cal_standby_w, cal_standby_lift_w) = match dt {
+            DroneType::Multirotor => (standby.hover_w, 0.0),
+            DroneType::VtolQuadplane => (standby.cruise_w, standby.hover_w - standby.cruise_w),
+            _ => (standby.cruise_w, 0.0),
+        };
 
         VehicleParams {
             drone_type: dt,
@@ -576,6 +592,7 @@ impl VehicleParams {
                 energy_wh: fp(m.weight.pack_wh, 50.0) * cal_cap_scale,
                 dod: fp(p.dod, 0.8).min(1.0),
                 p_hotel: (finite_or(p.p_hotel, 5.0) + cal_standby_w).max(0.0),
+                p_standby_lift: finite_or(cal_standby_lift_w, 0.0),
                 r_ohm: setup
                     .lift
                     .as_ref()

@@ -481,7 +481,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     let mut prop = propulsion::propulsion(&prop_in);
 
     if cal_active {
-        let p_off = eff_i_off * weight.pack_voltage;
+        let p_off = crate::calibration::standby_power(eff_i_off, weight.pack_voltage, 0).cruise_w;
         let fw_power_scale = if !p.drone_type.is_multirotor() {
             eff_power_scale
         } else {
@@ -657,8 +657,10 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     if cal_active {
         let n_m = mr.n_motors.max(1) as f64;
         let v_pack = weight.pack_voltage.max(0.1);
-        let p_off_motor = eff_i_off * v_pack;
-        let p_off_tot = n_m * p_off_motor;
+        let standby =
+            crate::calibration::standby_power(eff_i_off, v_pack, mr.n_motors.max(1) as usize);
+        let p_off_motor = standby.cruise_w;
+        let p_off_tot = standby.hover_w;
         if p_off_tot.abs() > 1e-12 {
             mr.p_elec_motor = (mr.p_elec_motor + p_off_motor).max(0.0);
             mr.p_elec_hover_total = (mr.p_elec_hover_total + p_off_tot).max(0.0);

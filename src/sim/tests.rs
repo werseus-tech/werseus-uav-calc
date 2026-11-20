@@ -900,3 +900,98 @@ fn applied_calibration_reaches_the_simulator() {
         }
     }
 }
+
+/// The measured standby current reaches the simulator exactly as the calc counts it: one
+/// forward motor for fixed wing (and VTOL cruise), every lift motor for multirotor and for
+/// VTOL while the lift rotors run.
+#[test]
+fn standby_current_follows_the_calc_per_drone_type() {
+    let i_off = 0.5;
+    for s in ALL {
+        let (p, m) = project(s);
+        let base = VehicleParams::from_project(&p, &m);
+        let mut pc = p.clone();
+        pc.calibration.factors.current_offset_a = i_off;
+        pc.calibration.applied = true;
+        let mc = crate::calc::evaluate(&pc, &Library::embedded());
+        let cal = VehicleParams::from_project(&pc, &mc);
+        let per_motor = i_off * mc.weight.pack_voltage;
+        let n_lift = mc.mr.n_motors.max(1) as f64;
+        let (hotel, lift) = match p.drone_type {
+            DroneType::Multirotor => (n_lift * per_motor, 0.0),
+            DroneType::VtolQuadplane => (per_motor, (n_lift - 1.0) * per_motor),
+            _ => (per_motor, 0.0),
+        };
+        let d_hotel = cal.battery.p_hotel - base.battery.p_hotel;
+        assert!(
+            (d_hotel - hotel).abs() < 1e-9,
+            "{s:?}: {d_hotel} vs {hotel}"
+        );
+        assert!((cal.battery.p_standby_lift - lift).abs() < 1e-9, "{s:?}");
+        assert_eq!(base.battery.p_standby_lift, 0.0, "{s:?}");
+
+        // Same offset power in the calc: forward flight adds one motor, hover every lift motor.
+        let m0 = crate::calc::evaluate(&p, &Library::embedded());
+        if p.drone_type.is_multirotor() {
+            let d_calc = mc.mr.p_total_hover - m0.mr.p_total_hover;
+            let sim_hover = d_hotel + cal.battery.p_standby_lift;
+            assert!(
+                (d_calc - sim_hover).abs() < 1e-6,
+                "{s:?}: {d_calc} vs {sim_hover}"
+            );
+        }
+        if p.drone_type != DroneType::Multirotor {
+            let d_calc = mc.perf_cr.p_total - m0.perf_cr.p_total;
+            assert!(
+                (d_calc - d_hotel).abs() < 1e-6,
+                "{s:?}: {d_calc} vs {d_hotel}"
+            );
+        }
+    }
+}
+
+/// The VTOL lift-motor standby power is drawn only while a lift rotor runs.
+#[test]
+fn vtol_lift_standby_power_only_with_lift_rotors_running() {
+    let (p, m) = project(Sample::Vtol);
+    let base = VehicleParams::from_project(&p, &m);
+    let mut extra = base.clone();
+    extra.battery.p_standby_lift = 100.0;
+    // All motors stopped (lift rotors off), then a vertical climb (lift rotors on).
+    for climb in [false, true] {
+        let mut a = Sim::new(base.clone(), StartPosition::Ground);
+        let mut b = Sim::new(extra.clone(), StartPosition::Ground);
+        if climb {
+            a.input.throttle = 0.8;
+            b.input.throttle = 0.8;
+            for _ in 0..200 {
+                a.step();
+                b.step();
+            }
+        } else {
+            for sim in [&mut a, &mut b] {
+                sim.motor_n.iter_mut().for_each(|n| *n = 0.0);
+                sim.step_passive();
+                sim.update_telemetry();
+            }
+        }
+        let lift_running = b
+            .params
+            .rotors
+            .iter()
+            .zip(&b.motor_n)
+            .any(|(r, n)| r.lift && *n > 1e-4);
+        assert_eq!(lift_running, climb, "climb {climb}");
+        let throttle = if climb { 0.8 } else { 0.0 };
+        let di = b.telemetry.current - a.telemetry.current;
+        let want = if lift_running {
+            100.0 / b.telemetry.voltage.max(0.1)
+        } else {
+            0.0
+        };
+        assert!(
+            (di - want).abs() < 0.1 * want.max(0.05),
+            "throttle {throttle}: di={di} want={want}"
+        );
+    }
+}

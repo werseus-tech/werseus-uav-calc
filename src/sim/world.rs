@@ -970,11 +970,22 @@ impl Sim {
             }
             p_bus += l.p_bus;
         }
+        // VTOL: the lift motors' standby current is drawn while any lift rotor runs.
+        let standby_lift = if p.battery.p_standby_lift != 0.0
+            && p.rotors
+                .iter()
+                .zip(&self.motor_n)
+                .any(|(r, n)| r.lift && *n > 1e-4)
+        {
+            p.battery.p_standby_lift
+        } else {
+            0.0
+        };
         // Battery: hotel load on the bus; the cells deliver the open-circuit voltage times the
         // current (so the heat in the pack resistance is counted, as in the propcurves times).
         let (power, current) = if self.soc() > 0.0 {
             let v_bus = self.bus_voltage();
-            let i = (p_bus + p.battery.p_hotel) / v_bus.max(0.1);
+            let i = (p_bus + p.battery.p_hotel + standby_lift) / v_bus.max(0.1);
             (self.open_circuit_voltage() * i, i)
         } else {
             (0.0, 0.0)

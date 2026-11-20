@@ -351,8 +351,9 @@ impl Replay {
 /// `m:ss.s` time label.
 pub fn fmt_time(s: f64) -> String {
     let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
-    let m = (s / 60.0).floor();
-    format!("{:.0}:{:04.1}", m, s - m * 60.0)
+    // Round to tenths first, so 59.96 s reads "1:00.0" and not "0:60.0".
+    let tenths = (s * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, (tenths / 10) % 60, tenths % 10)
 }
 
 #[cfg(test)]
@@ -490,7 +491,33 @@ Time (s),GPS.Lat,GPS.Lng,Alt (m),GPS.Spd,Roll (deg),Pitch (deg),Yaw (deg),Volt (
     #[test]
     fn time_label() {
         assert_eq!(fmt_time(0.0), "0:00.0");
-        assert_eq!(fmt_time(75.25), "1:15.2");
+        assert_eq!(fmt_time(75.24), "1:15.2");
+        assert_eq!(fmt_time(59.96), "1:00.0");
+        assert_eq!(fmt_time(119.97), "2:00.0");
+        assert_eq!(fmt_time(3599.94), "59:59.9");
         assert_eq!(fmt_time(f64::NAN), "0:00.0");
+        assert_eq!(fmt_time(-3.0), "0:00.0");
+    }
+
+    #[test]
+    fn single_sample_log_has_zero_duration_and_stays_put() {
+        let csv = "Time (s),GPS.Lat,GPS.Lng,Alt (m),GPS.Spd
+3,410000000,290000000,12,0
+";
+        let h = read_headers(std::io::Cursor::new(csv)).unwrap();
+        let log = read_log_str(csv, &guess_mapping(&h)).unwrap();
+        let mut r = Replay::from_log(&log, "one.csv").unwrap();
+        assert_eq!(r.duration(), 0.0);
+        let p0 = r.pose_at(0.0).unwrap();
+        assert!(p0.pos.x.is_finite() && p0.pos.y.is_finite() && p0.pos.z.is_finite());
+        r.advance(1.0);
+        assert_eq!(r.time(), 0.0);
+        r.toggle_play();
+        r.toggle_play();
+        r.scrub(5.0);
+        assert_eq!(r.time(), 0.0);
+        assert!((r.pose_at(r.time()).unwrap().pos - p0.pos).norm() < 1e-12);
+        assert_eq!(r.path().len(), 1);
+        assert_eq!(fmt_time(r.duration()), "0:00.0");
     }
 }
