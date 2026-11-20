@@ -5,6 +5,19 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 
 ## [Unreleased]
 
+### Added
+- **Rüzgârlı görev yarıçapı**: Uçuş süresi ve Multirotor sekmelerinde rüzgâr hızı ve yönü girişi; gidiş-dönüş yarıçapı durgun havada (menzilin yarısı), girilen rüzgârda, rota boyunca rüzgârda (en kötü yön) ve yan rüzgârda gösterilir (rüzgâr üçgeni). Sabit kanatta rüzgârda en iyi yarıçap ve onu veren hava hızı da gösterilir. Rüzgâr 0 iken sonuç eski menzilin yarısıyla aynıdır; eski projeler rüzgârsız açılır.
+- **UIUC pervane doğrulaması**: pervane modeli UIUC Propeller Data Site rüzgâr tüneli verileriyle (APC 10x4.7SF, 10x7E, 9x6E, 11x4.7SF) karşılaştırılır; bulunan sapmalar (statik CT %5–19 düşük, yüksek ilerleme oranında itki eksik) `docs/accuracy.md` içinde açıkça belirtildi.
+- **Kontrol yüzeyi etkinliği**: AVL dışa aktarımı kontrol yüzeylerinden `CONTROL` blokları yazar (kanatçık, irtifa/istikamet dümeni, elevon, ruddervator, flap). Kontrol ayarı sekmesi tam kanatçıkta yatış sarmal açısını (pb/2V), seyirde yatış hızını ve irtifa dümeni kontrol gücünü (Cm_δe) gösterir.
+- Simülatörde motor sargı sıcaklığı: her motorun sargısı yüke göre birinci dereceden gecikmeyle ısınır (zaman sabiti 120 s, varsayım), direnç bakırın 0,00393/K katsayısıyla değişir. Simülatör telemetrisine en sıcak sargı sıcaklığı eklendi.
+- Güç sistemi sekmesinde kullanılabilir şarjın sonundaki (1 − DoD) motor gerilimi satırı.
+
+### Changed
+- **Batarya gerilimi artık hücre kimyasının açık devre gerilimi (OCV) eğrisini izler** (LiPo, LiHV, Li-ion NMC, LiFePO4): `V = OCV(SoC) − I·R0`. Uçuş süreleri, eğri üzerinde sabit güçle boşalma ve paket iç direnci kaybıyla hesaplanır. Bu tek kaynak hesaplar, itki eğrileri, görev enerjisi, güç sistemi, uçuş kaydı pil kapasitesi tahmini ve simülatör tarafından kullanılır (simülatördeki doğrusal 0,88–1,14 × anma modeli kaldırıldı). **Sonuçlar değişir**: örnek projelerde (Li-ion P42A) uçuş süreleri %4–7 artar (ör. quad_250_x askı 20,62 → 21,49 dk, fixed_wing_2kg_1600mm seyir 80,49 → 85,14 dk); ayrıntılar ve kaynaklar `docs/accuracy.md` içinde. Eğriler tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir.
+- Güç sistemi sekmesi artık hesaplarla aynı paket iç direncini kullanır (önceden kimyaya göre ayrı bir kestirim vardı).
+- Excel dışa aktarımında uçuş süresi formülüne batarya teslim katsayısı (`k_bat`) eklendi.
+- Simülatör–hesap uçuş süresi karşılaştırması artık tüm boşalma boyunca ölçülür; fark %0,5'in altında, test payı %10'dan %3'e indirildi.
+
 ## [0.0.3] - 2026-11-20
 
 Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş simülatörü, yarışma desteği, ölçüm verisiyle kalibrasyon ve Linux sürümü.

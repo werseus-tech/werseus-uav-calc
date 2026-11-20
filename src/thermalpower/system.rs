@@ -45,6 +45,9 @@ pub struct PowerSource {
     pub v_pack: f64,
     /// Estimated pack internal resistance, ohm.
     pub r_pack_ohm: f64,
+    /// Open-circuit pack voltage at the end of the usable charge (state of charge `1 - DoD`),
+    /// V; 0 when unknown.
+    pub v_oc_end: f64,
     /// True when the low state is hover (multirotor and VTOL), false for cruise.
     pub low_is_hover: bool,
     /// Total pack current in the low state (hover or cruise), A.
@@ -78,21 +81,6 @@ fn clean(x: f64) -> f64 {
     if x.is_finite() && x > 0.0 { x } else { 0.0 }
 }
 
-/// Internal-resistance constant per chemistry, `r_cell = K / capacity_Ah` in mohm (rough class
-/// averages; only used when the cell record has no measured value).
-fn k_mohm_ah(chemistry: &str) -> f64 {
-    let c = chemistry.to_lowercase();
-    if c.contains("fe") {
-        50.0
-    } else if c.contains("po") || c.contains("hv") {
-        9.0
-    } else if c.contains("ion") {
-        90.0
-    } else {
-        15.0
-    }
-}
-
 /// Reads the operating points from the model. Works for every vehicle type.
 pub fn power_source(p: &Project, m: &Model) -> PowerSource {
     let v_pack = clean(m.weight.pack_voltage);
@@ -110,18 +98,11 @@ pub fn power_source(p: &Project, m: &Model) -> PowerSource {
     } else {
         1
     };
-    let r_cell_mohm = if p.battery_source
-        == crate::calc::custom_battery::BatterySourceKind::CustomCell
-        && p.custom_cell.r_int_mohm.is_finite()
-        && p.custom_cell.r_int_mohm > 0.0
-    {
-        p.custom_cell.r_int_mohm
-    } else if cell_ah > 0.0 {
-        k_mohm_ah(&m.cell.chemistry) / cell_ah
-    } else {
-        0.0
-    };
-    let r_pack_ohm = r_cell_mohm * 1e-3 * n_series as f64 / n_parallel as f64;
+    // Pack resistance and open-circuit voltage curve: the model's battery pack
+    // (`crate::physics::battery`), the same values the calculations, the propulsion curves
+    // and the simulator use.
+    let r_pack_ohm = clean(m.battery.r_ohm);
+    let v_oc_end = clean(m.battery.ocv(1.0 - p.dod.clamp(0.0, 1.0)));
 
     let tw = if m.mr.tw_ratio.is_finite() {
         m.mr.tw_ratio.clamp(1.0, 6.0)
@@ -203,6 +184,7 @@ pub fn power_source(p: &Project, m: &Model) -> PowerSource {
     PowerSource {
         v_pack,
         r_pack_ohm,
+        v_oc_end,
         low_is_hover,
         i_low_total,
         i_full_total,
@@ -442,6 +424,11 @@ pub struct SagReport {
     pub cable_drop_full_v: f64,
     pub v_motor_low: f64,
     pub v_motor_full: f64,
+    /// Open-circuit pack voltage at the end of the usable charge, V.
+    pub v_oc_end: f64,
+    /// Voltage at the motor at the end of the usable charge (same currents), V.
+    pub v_motor_low_end: f64,
+    pub v_motor_full_end: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -654,6 +641,10 @@ pub fn analyze(src: &PowerSource, c: &Config) -> Analysis {
         ));
     }
 
+    let v_oc_end = match clean(src.v_oc_end).min(1e6) {
+        x if x > 0.0 => x,
+        _ => v,
+    };
     let sag_low = i_low_tot * r_pack;
     let sag_full = i_full_tot * r_pack;
     let bat_low = runs[0].low.voltage_drop_v;
@@ -687,6 +678,9 @@ pub fn analyze(src: &PowerSource, c: &Config) -> Analysis {
         cable_drop_full_v: cd_full,
         v_motor_low: (v - sag_low - cd_low).max(0.0),
         v_motor_full: (v - sag_full - cd_full).max(0.0),
+        v_oc_end,
+        v_motor_low_end: (v_oc_end - sag_low - cd_low).max(0.0),
+        v_motor_full_end: (v_oc_end - sag_full - cd_full).max(0.0),
     };
     Analysis {
         esc_lift,
@@ -990,8 +984,21 @@ mod tests {
     }
 
     #[test]
-    fn lihv_uses_lipo_resistance_constant() {
-        assert_eq!(k_mohm_ah("LiHV"), k_mohm_ah("LiPo"));
+    fn sag_uses_the_model_battery_pack() {
+        let lib = crate::calc::Library::embedded();
+        let p = crate::project::load_example("quad_250_x.json").unwrap();
+        let m = crate::calc::evaluate(&p, &lib);
+        let s = power_source(&p, &m);
+        assert_eq!(s.r_pack_ohm, m.battery.r_ohm);
+        assert!((s.v_oc_end - m.battery.ocv(1.0 - p.dod)).abs() < 1e-12);
+        // At the end of the usable charge the open-circuit voltage is below nominal, so the
+        // motor sees less voltage than with a full or nominal pack.
+        assert!(s.v_oc_end < s.v_pack);
+        let a = analyze(&s, &Config::default());
+        assert!(a.sag.v_motor_full_end < a.sag.v_motor_full);
+        assert!(
+            (a.sag.v_motor_full - a.sag.v_motor_full_end - (s.v_pack - s.v_oc_end)).abs() < 1e-9
+        );
     }
 
     #[test]

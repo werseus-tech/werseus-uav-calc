@@ -11,12 +11,15 @@
 //!   with the spin-up lag; at lower density the propeller is lighter, so it spins faster and
 //!   loses less thrust than the density ratio alone.
 //! * Battery power: `(P_shaft + I0 E + i^2 R) / eta_esc` (the motor input over the ESC).
-//! * The winding resistance is taken at a fixed warm temperature ([`WINDING_C`]); no thermal
-//!   state is simulated.
-use crate::propcurves::model::{COPPER_ALPHA, PropUnit, Propeller};
+//! * Winding temperature: each drive carries its winding temperature; the resistance follows
+//!   copper's temperature coefficient and the simulator advances the temperature every step
+//!   towards the steady state of the current loss with a first-order lag
+//!   ([`crate::physics::winding`]). A new drive starts at [`WINDING_C`].
+use crate::physics::{momentum, winding};
+use crate::propcurves::model::{PropUnit, Propeller};
 use std::f64::consts::PI;
 
-/// Winding temperature for the resistance [degC] (the propcurves design-point temperature).
+/// Initial winding temperature of a new drive [degC] (the propcurves design-point temperature).
 pub const WINDING_C: f64 = 60.0;
 
 #[derive(Clone, Debug)]
@@ -24,8 +27,14 @@ pub struct Drive {
     pub prop: Propeller,
     /// Velocity constant [rpm / V].
     pub kv: f64,
-    /// Warm winding resistance [ohm].
+    /// Winding resistance at the current winding temperature [ohm].
     pub r: f64,
+    /// Winding resistance at 20 degC [ohm].
+    pub r20: f64,
+    /// Current winding temperature [degC].
+    pub temp_c: f64,
+    /// Still-air winding-to-ambient thermal resistance [K/W].
+    pub rth_still: f64,
     /// No-load current [A].
     pub i0: f64,
     pub eta_esc: f64,
@@ -44,6 +53,8 @@ pub struct Loads {
     pub p_shaft: f64,
     /// Electrical power drawn from the bus [W].
     pub p_bus: f64,
+    /// Copper plus iron loss of one whole motor (not scaled by the share) [W].
+    pub p_loss_unit: f64,
 }
 
 fn ok(x: f64) -> bool {
@@ -53,11 +64,13 @@ fn ok(x: f64) -> bool {
 impl Drive {
     /// Drive from a propcurves unit (hardware derived from the project design point).
     pub fn from_unit(u: &PropUnit, share: f64) -> Option<Drive> {
-        let hot = (1.0 + COPPER_ALPHA * (WINDING_C - 20.0)).max(0.5);
         let mut d = Drive {
             prop: u.prop.clone(),
             kv: u.motor.kv,
-            r: u.motor.r_ohm * hot,
+            r: winding::hot_resistance(u.motor.r_ohm, WINDING_C),
+            r20: u.motor.r_ohm,
+            temp_c: WINDING_C,
+            rth_still: u.motor.rth_still,
             i0: u.motor.i0_a.max(0.0),
             eta_esc: u.esc.eta.clamp(0.1, 1.0),
             share: if ok(share) { share } else { 1.0 },
@@ -102,6 +115,9 @@ impl Drive {
             prop,
             kv: 60.0 * n / emf,
             r,
+            r20: r / winding::hot_resistance(1.0, WINDING_C),
+            temp_c: WINDING_C,
+            rth_still: crate::propcurves::model::rth_still_air(p_in),
             i0,
             eta_esc: eta_esc.clamp(0.1, 1.0),
             share: 1.0,
@@ -109,6 +125,39 @@ impl Drive {
         };
         drive.n_ref = drive.steady_rps(v, 0.0, 0.0, rho, n);
         drive
+    }
+
+    /// Sets the winding temperature [degC] and the resistance that goes with it.
+    pub fn set_winding_c(&mut self, temp_c: f64) {
+        if temp_c.is_finite() {
+            self.temp_c = temp_c.clamp(-60.0, winding::T_GUARD_C);
+            self.r = winding::hot_resistance(self.r20, self.temp_c);
+        }
+    }
+
+    /// Steady-state winding temperature [degC] at rotation `n` [rev/s], axial / in-plane
+    /// inflow `v_ax` / `v_ip`, density `rho`, airspeed `airspeed` and ambient `t_amb_c`: the
+    /// motor loss over the thermal resistance cooled by the airspeed plus the propeller's
+    /// induced velocity (the same cooling model as the propulsion curves).
+    #[allow(clippy::too_many_arguments)]
+    pub fn steady_winding_c(
+        &self,
+        v_ax: f64,
+        v_ip: f64,
+        n: f64,
+        rho: f64,
+        airspeed: f64,
+        t_amb_c: f64,
+    ) -> f64 {
+        let l = self.loads(v_ax, v_ip, n, rho);
+        let t_unit = l.thrust / self.share.max(1e-9);
+        let v_ind = if t_unit > 0.0 {
+            momentum::induced_velocity_hover(t_unit, rho, self.prop.disk_area())
+        } else {
+            0.0
+        };
+        let rth = winding::thermal_resistance(self.rth_still, airspeed.max(0.0) + v_ind);
+        winding::steady_temp(t_amb_c, l.p_loss_unit, rth)
     }
 
     pub fn valid(&self) -> bool {
@@ -194,12 +243,14 @@ impl Drive {
         let p_shaft = 2.0 * PI * n * torque;
         let i = self.i0 + torque / self.kt();
         let emf = n * 60.0 / self.kv;
-        let p_bus = (p_shaft + self.i0 * emf + i * i * self.r) / self.eta_esc;
+        let p_loss = self.i0 * emf + i * i * self.r;
+        let p_bus = (p_shaft + p_loss) / self.eta_esc;
         Loads {
             thrust: thrust * self.share,
             torque: torque * self.share,
             p_shaft: p_shaft * self.share,
             p_bus: p_bus * self.share,
+            p_loss_unit: p_loss,
         }
     }
 
@@ -227,20 +278,21 @@ mod tests {
             let m = evaluate(&p, &Library::embedded());
             let setup = crate::propcurves::setup::build(&p, &m, &[Default::default(); 2]);
             let unit = if lift { setup.lift } else { setup.forward }.unwrap();
-            let drive = Drive::from_unit(&unit, 1.0).expect("valid drive");
+            let mut drive = Drive::from_unit(&unit, 1.0).expect("valid drive");
             for (thr, v) in [(1.0, 0.0), (0.6, 0.0), (0.7, if lift { 0.0 } else { 18.0 })] {
                 let op = unit.operating_point(thr, v);
-                // Same bus voltage as the solved operating point: rpm and thrust agree up to
-                // the winding temperature (fixed here, iterated there).
+                // Same bus voltage and winding temperature as the solved operating point:
+                // rpm, thrust and power agree.
+                drive.set_winding_c(op.temp_c);
                 let n = drive.steady_rps(thr * op.v_bus, v, 0.0, unit.rho, 0.0);
                 assert!(
-                    (n * 60.0 / op.rpm - 1.0).abs() < 0.03,
+                    (n * 60.0 / op.rpm - 1.0).abs() < 0.005,
                     "{file} {thr} rpm {} vs {}",
                     n * 60.0,
                     op.rpm
                 );
-                // At the same rpm the propeller loads are identical (same coefficients); the
-                // battery power differs only through the winding temperature. (Comparing the
+                // At the same rpm the propeller loads are identical (same coefficients) and so
+                // is the battery power at the same winding temperature. (Comparing the
                 // thrust at the slightly different solved rpm would be ill-conditioned near
                 // the zero-thrust advance ratio in cruise.)
                 let l = drive.loads(v, 0.0, op.rpm / 60.0, unit.rho);
@@ -252,14 +304,24 @@ mod tests {
                 );
                 let p_bus_ref = op.v_bus * op.i_bat_a;
                 assert!(
-                    (l.p_bus / p_bus_ref - 1.0).abs() < 0.04,
+                    (l.p_bus / p_bus_ref - 1.0).abs() < 0.005,
                     "{file} {thr} power {} vs {p_bus_ref}",
                     l.p_bus
                 );
                 let d = drive.duty_for_rps(n, v, 0.0, unit.rho, op.v_bus);
                 assert!((d - thr).abs() < 1e-6, "{file} duty {d} vs {thr}");
+                // The drive's steady winding temperature at this point is the propcurves one
+                // (same loss and cooling model and ambient).
+                let t_amb = crate::propcurves::model::T_AMBIENT_C;
+                let t_ss = drive.steady_winding_c(v, 0.0, op.rpm / 60.0, unit.rho, v, t_amb);
+                assert!(
+                    (t_ss - op.temp_c).abs() < 0.5,
+                    "{file} {thr} winding {t_ss} vs {}",
+                    op.temp_c
+                );
             }
             // Thinner air: less static thrust, more rpm.
+            let drive = Drive::from_unit(&unit, 1.0).expect("valid drive");
             let (t0, n0) = drive.static_full_thrust(unit.rho, unit.pack.v_oc, 0.0);
             let (t1, n1) = drive.static_full_thrust(0.74 * unit.rho, unit.pack.v_oc, 0.0);
             assert!(

@@ -42,8 +42,10 @@
 //!   `I0`. Iron loss is `I0 * E` (back-EMF times no-load current).
 //! * ESC: ideal buck converter with a constant efficiency, so the battery current is
 //!   `throttle * I_motor / eta_esc`.
-//! * Battery: open-circuit voltage (project nominal pack voltage) minus the sag over a constant
-//!   pack resistance. No Peukert effect and no state-of-charge dependence.
+//! * Battery: operating points are solved at the nominal pack voltage (the open-circuit voltage
+//!   of the cell chemistry's OCV curve at its nominal state of charge) minus the sag over a
+//!   constant pack resistance. Flight times integrate the whole discharge over the OCV curve
+//!   ([`crate::physics::battery`], see `modes`). No Peukert effect.
 //! * Thermal: single lumped node (the winding). Steady-state temperature
 //!   `T = T_amb + P_loss * R_th`, with `R_th = R_th0 / (1 + K_FLOW * v_air)`, where `v_air` is
 //!   the airspeed plus the momentum-theory induced velocity of the propeller (the prop wash
@@ -51,7 +53,7 @@
 //!   copper and iron loss is assumed to heat the winding. The result is the temperature that
 //!   a *sustained* run at that throttle would settle at, which is the conservative reading.
 
-use crate::physics::momentum;
+use crate::physics::{momentum, winding};
 use std::f64::consts::PI;
 
 /// Static thrust coefficient (thrust = CT n^2 D^4 rho). Same value as the hover RPM estimate.
@@ -75,10 +77,9 @@ pub const PITCH_STALL_GAIN: f64 = 9.0;
 pub const PITCH_STALL_FLOOR: f64 = 0.5;
 /// Exponent of the blade-count scaling of `CT0` relative to a two-blade propeller.
 pub const BLADE_EXPONENT: f64 = 0.5;
-/// Copper temperature coefficient of resistance [1/K], reference 20 degC.
-pub const COPPER_ALPHA: f64 = 0.003_93;
-/// Cooling gain per m/s of air speed over the motor [s/m].
-pub const K_FLOW: f64 = 0.08;
+/// Copper temperature coefficient of resistance [1/K] and cooling gain per m/s of air over
+/// the motor [s/m] (shared winding model, [`crate::physics::winding`]).
+pub use crate::physics::winding::{COPPER_ALPHA, K_FLOW};
 /// Ambient temperature used for the winding estimate [degC].
 pub const T_AMBIENT_C: f64 = 25.0;
 /// Fraction of the full-throttle motor loss that is copper loss when sizing a default motor.
@@ -365,7 +366,7 @@ impl PropUnit {
         let mut op = self.idle(v);
         // Fixed-point iteration over the coupled pack sag and winding resistance (damped).
         for _ in 0..40 {
-            let r_hot = self.motor.r_ohm * (1.0 + COPPER_ALPHA * (temp - 20.0)).max(0.5);
+            let r_hot = winding::hot_resistance(self.motor.r_ohm, temp);
             let n = self.solve_rps(d * v_bus, r_hot, v);
             let (ct, cp) = self.prop.coefficients(v, n);
             let q = cp * self.rho * n * n * dia.powi(5) / (2.0 * PI);
@@ -380,8 +381,8 @@ impl PropUnit {
             let emf = 60.0 * n / self.motor.kv.max(1.0);
             let p_loss = i_m * i_m * r_hot + self.motor.i0_a * emf;
             let v_ind = momentum::induced_velocity_hover(thrust, self.rho, self.prop.disk_area());
-            let rth = self.motor.rth_still / (1.0 + K_FLOW * (v + v_ind));
-            let temp_new = (T_AMBIENT_C + p_loss * rth).min(400.0);
+            let rth = winding::thermal_resistance(self.motor.rth_still, v + v_ind);
+            let temp_new = winding::steady_temp(T_AMBIENT_C, p_loss, rth);
             let v_bus_new = (self.pack.v_oc - n_m * i_bat * self.pack.r_ohm).max(0.1);
             op = OperatingPoint {
                 throttle: d,

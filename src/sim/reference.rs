@@ -87,7 +87,7 @@ pub fn calc_reference(p: &Project, m: &Model, rho: f64) -> CalcReference {
         let hotel = m.mr_in.p_avionics.max(0.0);
         let p_h = (m.mr.p_total_hover - hotel) * (rho_design / rho).sqrt() + hotel;
         out.hover_power_const_w = pos(p_h);
-        out.hover_time_const_min = pos(m.mr.e_usable_wh / p_h * 60.0);
+        out.hover_time_const_min = pos(crate::calc::multirotor::endurance_h(&m.mr_in, p_h) * 60.0);
         out.static_thrust_n = pos(lift.n_motors as f64 * lift.operating_point(1.0, 0.0).thrust_n);
     }
     out

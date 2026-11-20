@@ -12,6 +12,10 @@
 //! * roll/pitch time constants (`RLL2SRV_TCONST`, `PTCH2SRV_TCONST`, `FW_R_TC`, `FW_P_TC`) grow
 //!   with span (heuristic 0.35 + 0.1·b, clamped 0.4…1.0 s; defaults are 0.5 s / 0.4 s).
 //!
+//! * control authority (from the control surfaces, [`crate::calc::control_authority`]): steady
+//!   roll helix angle `p b / 2V` and roll rate at full aileron, elevator pitch control power —
+//!   shown as a sanity check of the surface sizes, not converted into gains.
+//!
 //! Not covered: roll/pitch/yaw *rate* P/I/D/FF gains. They depend on control-surface size,
 //! hinge-moment and servo data and on aerodynamic damping derivatives that the model does not
 //! contain; keep the firmware defaults and use ArduPilot AUTOTUNE or PX4 fixed-wing autotune.
@@ -32,6 +36,8 @@ pub struct FixedWingHints {
     pub pitch_max_deg: f64,
     pub pitch_min_deg: f64,
     pub tconst: f64,
+    /// Control-surface effectiveness (roll helix angle, roll rate, elevator power).
+    pub authority: crate::calc::control_authority::ControlAuthority,
     pub ardupilot: Vec<Param>,
     pub px4: Vec<Param>,
 }
@@ -101,6 +107,7 @@ pub fn fixed_wing_hints(p: &Project, m: &Model) -> FixedWingHints {
         pitch_max_deg,
         pitch_min_deg,
         tconst,
+        authority: crate::calc::control_authority::control_authority(p, m),
         ardupilot,
         px4,
     }

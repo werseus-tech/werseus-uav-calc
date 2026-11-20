@@ -51,6 +51,8 @@ pub struct MultirotorIn {
     pub m_payload: f64,
     pub m_misc: f64,
     pub pack_wh: f64,
+    /// Battery pack model (OCV curve + resistance); `None` keeps the nominal-energy model.
+    pub pack: Option<crate::physics::battery::PackModel>,
     pub dod: f64,
     pub pack_voltage: f64,
     pub pack_max_cont_a: f64,
@@ -209,6 +211,21 @@ pub fn motor_positions(
     coords
 }
 
+/// Hours the battery holds the constant total electrical power `p_total` [W] down to the
+/// depth of discharge: with a pack model the constant-power discharge over the OCV curve with
+/// the pack resistance ([`crate::physics::battery`]), otherwise `pack_wh * dod / p_total`.
+/// Zero for a non-positive power.
+pub fn endurance_h(inp: &MultirotorIn, p_total: f64) -> f64 {
+    if !(p_total.is_finite() && p_total > 0.0) {
+        return 0.0;
+    }
+    let dod = inp.dod.clamp(0.1, 1.0);
+    match &inp.pack {
+        Some(pk) => pk.constant_power_hours(p_total, dod),
+        None => inp.pack_wh * dod / p_total,
+    }
+}
+
 pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
     let arm_cnt = match inp.arm_count {
         3 | 4 | 6 | 8 => inp.arm_count,
@@ -294,10 +311,13 @@ pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
 
     // Batarya ve havada kalma
     let dod = inp.dod.clamp(0.1, 1.0);
-    let e_usable_wh = inp.pack_wh * dod;
+    let e_usable_wh = match &inp.pack {
+        Some(pk) => pk.usable_ocv_wh(dod),
+        None => inp.pack_wh * dod,
+    };
     let p_avionics = inp.p_avionics.max(0.0);
     let p_total_hover = p_elec_hover_total + p_avionics;
-    let hover_endurance_hours = safe_div(e_usable_wh, p_total_hover);
+    let hover_endurance_hours = endurance_h(inp, p_total_hover);
     let hover_endurance_min = hover_endurance_hours * 60.0;
 
     // İleri uçuş güç-hız modeli (Glauert indüklenmiş hız çözümü + profil gücü + parazit sürtünme)
@@ -332,7 +352,7 @@ pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
     let (_, p_cruise_glauert) = calc_power_v(v_cr);
     let p_total_cruise_85 = 0.85 * p_elec_hover_total + p_avionics;
     let p_total_cruise = p_cruise_glauert;
-    let cruise_endurance_hours = safe_div(e_usable_wh, p_total_cruise);
+    let cruise_endurance_hours = endurance_h(inp, p_total_cruise);
     let cruise_endurance_min = cruise_endurance_hours * 60.0;
     let range_km = v_cr * cruise_endurance_hours * 3.6;
 
@@ -342,7 +362,7 @@ pub fn evaluate_multirotor(inp: &MultirotorIn) -> MultirotorOut {
     let mut step_v = 5.0;
     while step_v <= 35.0 {
         let (_, p_el) = calc_power_v(step_v);
-        let r_km = step_v * safe_div(e_usable_wh, p_el) * 3.6;
+        let r_km = step_v * endurance_h(inp, p_el) * 3.6;
         if r_km > best_range_km {
             best_range_km = r_km;
             v_best_range = step_v;
@@ -512,6 +532,7 @@ mod tests {
             m_battery: 0.320,
             m_payload: 0.300,
             m_misc: 0.070,
+            pack: None,
             pack_wh: 60.48,
             dod: 0.80,
             pack_voltage: 14.4,
@@ -562,6 +583,7 @@ mod tests {
             m_battery: 0.320,
             m_payload: 0.300,
             m_misc: 0.070,
+            pack: None,
             pack_wh: 60.48,
             dod: 0.80,
             pack_voltage: 14.4,
@@ -615,6 +637,7 @@ mod tests {
             m_payload: 0.300,
             m_misc: 0.070,
             // Toplam kütle = 0.120 + 0.120 + 0.030 + 0.040 + 0.320 + 0.300 + 0.070 = 1.000 kg
+            pack: None,
             pack_wh: 60.48,
             dod: 0.80,
             pack_voltage: 14.4,
@@ -724,6 +747,7 @@ mod tests {
             m_battery: 0.0,
             m_payload: 0.0,
             m_misc: 0.0,
+            pack: None,
             pack_wh: 0.0,
             dod: 0.0,
             pack_voltage: 0.0,

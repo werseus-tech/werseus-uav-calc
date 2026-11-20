@@ -323,7 +323,29 @@ fn fixed_wing_section(ui: &mut Ui, rep: &ControlReport) {
                 t("controltuning.fw_tc"),
                 format!("{} s", fmt(h.tconst, 2)),
             );
+            let a = &h.authority;
+            if let Some(pb) = a.pb2v {
+                row(
+                    ui,
+                    t("controltuning.fw_pb2v"),
+                    format!(
+                        "{} · {} °/s",
+                        fmt(pb, 3),
+                        fmt(a.roll_rate_cruise_dps.unwrap_or(f64::NAN), 0)
+                    ),
+                );
+            }
+            if let Some(cm) = a.cm_delta_e {
+                row(
+                    ui,
+                    t("controltuning.fw_cm_de"),
+                    format!("{} 1/rad", fmt(cm, 2)),
+                );
+            }
         });
+    if h.authority.pb2v.is_some() || h.authority.cm_delta_e.is_some() {
+        ui.label(RichText::new(t("controltuning.fw_authority_note")).weak());
+    }
     components::banner(ui, Status::Warn, t("controltuning.fw_not_covered"));
     ui.label(RichText::new(t("controltuning.fw_ap")).strong());
     params_and_export(ui, Firmware::ArduPilot, &h.ardupilot, "ct_fw_ap");

@@ -995,3 +995,86 @@ fn vtol_lift_standby_power_only_with_lift_rotors_running() {
         );
     }
 }
+
+#[test]
+fn motor_windings_heat_up_with_a_first_order_lag_and_start_hot_in_the_air() {
+    use crate::physics::winding::WINDING_TAU_S;
+    // A ground start begins with the windings at the air temperature.
+    let (pf, mf) = project(Sample::FixedWing);
+    let ground = sim_for_project(&pf, &mf, StartPosition::Ground);
+    let t_air = ground.telemetry.temperature - 273.15;
+    assert!((ground.max_winding_c() - t_air).abs() < 0.5, "starts cold");
+
+    // An airborne start begins at the steady temperature of the trimmed flight and stays.
+    let air = sim_for_project(&pf, &mf, StartPosition::Air);
+    let t0 = air.max_winding_c();
+    assert!(t0 > air.telemetry.temperature - 273.15 + 1.0, "{t0}");
+    let mut a = air.clone();
+    for _ in 0..(5.0 / DT) as usize {
+        a.step();
+    }
+    assert!((a.max_winding_c() - t0).abs() < 1.0, "steady in cruise");
+    assert_eq!(a.telemetry.winding_c, a.max_winding_c());
+
+    // Steady hover with the windings forced cold: they warm up towards the hover steady
+    // state with the first-order lag of the thermal time constant.
+    let (p, m) = project(Sample::Quad);
+    let mut sim = sim_for_project(&p, &m, StartPosition::Air);
+    let t_ss = sim.max_winding_c();
+    let t_amb = sim.telemetry.temperature - 273.15;
+    assert!(t_ss > t_amb + 5.0, "hover heats the motors: {t_ss}");
+    let r_hot = sim.params.rotors[0].drive.r;
+    for r in &mut sim.params.rotors {
+        r.drive.set_winding_c(t_amb);
+    }
+    assert!(
+        sim.params.rotors[0].drive.r < r_hot,
+        "resistance follows the temperature"
+    );
+    let mut temps = Vec::new();
+    for _ in 0..60 {
+        for _ in 0..(1.0 / DT) as usize {
+            sim.step();
+        }
+        temps.push(sim.max_winding_c());
+    }
+    assert_eq!(sim.status, FlightStatus::Airborne);
+    assert!(
+        temps.windows(2).all(|w| w[1] >= w[0] - 1e-6),
+        "monotone rise"
+    );
+    let frac = (temps[59] - t_amb) / (t_ss - t_amb);
+    let expect = 1.0 - (-60.0 / WINDING_TAU_S).exp();
+    assert!((frac - expect).abs() < 0.03, "{frac} vs {expect}");
+}
+
+#[test]
+fn battery_follows_the_chemistry_ocv_curve() {
+    let (p, m) = project(Sample::Quad);
+    let mut sim = sim_for_project(&p, &m, StartPosition::Air);
+    let pack = sim.params.battery.pack;
+    assert_eq!(
+        pack,
+        crate::physics::battery::PackModel {
+            r_ohm: sim.params.battery.r_ohm,
+            ..m.battery
+        }
+    );
+    // Full pack: the rested OCV of the chemistry at 100 %, above nominal.
+    assert!((sim.open_circuit_voltage() - pack.ocv(1.0)).abs() < 1e-9);
+    assert!(sim.open_circuit_voltage() > m.weight.pack_voltage);
+    // Nominal state of charge: OCV equals the nominal pack voltage the calculations use.
+    let s_nom = sim.soc_nominal_voltage();
+    sim.set_soc(s_nom);
+    assert!((sim.open_circuit_voltage() - m.weight.pack_voltage).abs() < 1e-6);
+    // The state of charge counts charge: after flying, charge used = capacity x (1 - SoC).
+    sim.set_soc(1.0);
+    for _ in 0..(5.0 / DT) as usize {
+        sim.step();
+    }
+    assert!((sim.charge_used_ah - pack.capacity_ah * (1.0 - sim.soc())).abs() < 1e-9);
+    // Energy drawn from the cells is the OCV integral over the charge used (within the
+    // tiny change of OCV over 5 s).
+    let e_ocv = pack.ocv_energy_wh(sim.soc(), 1.0);
+    assert!((sim.energy_used_wh / e_ocv - 1.0).abs() < 1e-3);
+}

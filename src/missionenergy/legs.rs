@@ -204,8 +204,7 @@ pub fn simulate(v: &Vehicle, env: &Env, legs: &[Leg], extra_reserve: f64) -> Mis
     } else {
         0.0
     };
-    let budget =
-        fin(v.pack_wh) * fin(v.dod).clamp(0.0, 1.0) * derate.energy_factor * (1.0 - reserve);
+    let budget = fin(v.usable_wh) * derate.energy_factor * (1.0 - reserve);
     let batt_temp = env.battery_temp_c();
     let mut out = MissionResult {
         budget_wh: budget,
@@ -545,7 +544,7 @@ mod tests {
         let cold = simulate(&v, &cold, &[], 0.0);
         assert!(cold.budget_wh < warm.budget_wh * 0.8);
         let f = battery_derate(Env::default().battery_temp_c()).energy_factor;
-        assert!((warm.budget_wh - v.pack_wh * v.dod * f).abs() < 1e-9);
+        assert!((warm.budget_wh - v.usable_wh * f).abs() < 1e-9);
     }
 
     #[test]
@@ -653,6 +652,7 @@ mod tests {
     fn degenerate_inputs_do_not_nan() {
         let (_, mut v) = veh(DroneType::FixedWingConventional);
         v.dod = f64::NAN;
+        v.usable_wh = f64::NAN;
         let bad = Leg {
             kind: LegKind::Cruise,
             height_m: f64::NAN,

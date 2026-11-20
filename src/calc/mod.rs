@@ -5,8 +5,10 @@ pub mod aero;
 pub mod aero_presets;
 pub mod atmosphere;
 pub mod constraint;
+pub mod control_authority;
 pub mod custom_battery;
 pub mod geometry;
+pub mod mission_radius;
 pub mod mr_structure;
 pub mod multirotor;
 pub mod performance;
@@ -162,6 +164,8 @@ pub struct StabOut {
 #[derive(Clone, Debug)]
 pub struct Model {
     pub cell: Cell,
+    /// Battery pack model (OCV curve, capacity, internal resistance).
+    pub battery: crate::physics::battery::PackModel,
     pub atmo: Atmo,
     pub atmo_msl: Atmo,
     pub weight: WeightOut,
@@ -440,7 +444,28 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     } else {
         weight.pack_wh
     };
+    // Battery pack model (open-circuit voltage curve of the cell chemistry and the pack
+    // internal resistance): the single source of every battery voltage and discharge time.
+    let battery = {
+        let cap_scale = if cal_active { eff_cap_scale } else { 1.0 };
+        let r_cell = match p.battery_source {
+            custom_battery::BatterySourceKind::CustomCell
+                if p.custom_cell.r_int_mohm.is_finite() && p.custom_cell.r_int_mohm > 0.0 =>
+            {
+                p.custom_cell.r_int_mohm / 1000.0
+            }
+            _ => crate::physics::battery::default_cell_r0_ohm(cell.nominal_v, cell.max_cont_a),
+        };
+        crate::physics::battery::PackModel::new(
+            crate::physics::battery::chemistry_from_text(&cell.chemistry),
+            n_series as f64,
+            cell.nominal_v,
+            weight.pack_capacity_ah * cap_scale,
+            r_cell * n_series as f64 / n_parallel.max(1) as f64,
+        )
+    };
     let perf_in = PerfIn {
+        pack: Some(battery),
         e_pack_wh: perf_pack_wh,
         dod: p.dod,
         eta_esc: p.eta_esc,
@@ -489,11 +514,10 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
             1.0
         };
         if p_off.abs() > 1e-12 || (fw_power_scale - 1.0).abs() > 1e-12 {
-            let e_j = performance::e_usable_j(&perf_in);
             for pt in [&mut perf_cr, &mut perf_end, &mut perf_range] {
                 pt.p_prop_elec = (pt.p_prop_elec + p_off).max(0.0);
                 pt.p_total = ((pt.p_prop_elec + perf_in.p_hotel) * fw_power_scale).max(1e-6);
-                pt.endurance_s = e_j / pt.p_total;
+                pt.endurance_s = performance::endurance_s(&perf_in, pt.p_total);
                 pt.range_m = pt.v * pt.endurance_s;
             }
             prop.p_elec_cr = ((prop.p_elec_cr + p_off) * fw_power_scale).max(0.0);
@@ -640,6 +664,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         m_payload: p.m_payload,
         m_misc: p.mr_m_misc,
         pack_wh: perf_pack_wh,
+        pack: Some(battery),
         dod: p.dod,
         pack_voltage: weight.pack_voltage,
         pack_max_cont_a: (n_parallel as f64) * cell.max_cont_a,
@@ -682,8 +707,8 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         if p_off_tot.abs() > 1e-12 || (eff_power_scale - 1.0).abs() > 1e-12 {
             mr.i_hover = mr.p_elec_hover_total / v_pack;
             mr.i_hover_ok = mr_in.pack_max_cont_a <= 0.0 || mr.i_hover <= mr_in.pack_max_cont_a;
-            mr.hover_endurance_min = (mr.e_usable_wh / mr.p_total_hover) * 60.0;
-            let cr_h = mr.e_usable_wh / mr.p_total_cruise;
+            mr.hover_endurance_min = multirotor::endurance_h(&mr_in, mr.p_total_hover) * 60.0;
+            let cr_h = multirotor::endurance_h(&mr_in, mr.p_total_cruise);
             mr.cruise_endurance_min = cr_h * 60.0;
             mr.range_km = p.mr_v_cruise.max(0.0) * cr_h * 3.6;
         }
@@ -721,6 +746,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
 
     let mut m = Model {
         cell,
+        battery,
         atmo,
         atmo_msl,
         weight,

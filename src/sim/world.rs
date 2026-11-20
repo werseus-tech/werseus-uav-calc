@@ -9,6 +9,7 @@ use super::math::{Inertia, Quat, V3};
 use super::terrain::EnvironmentKind;
 use super::vehicle::{ContactKind, TakeoffMode, VehicleParams};
 use crate::calc::atmosphere::{Atmo, G, density_altitude, isa_dt};
+use crate::physics::winding;
 
 /// Fixed physics step [s] (400 Hz).
 pub const DT: f64 = 1.0 / 400.0;
@@ -20,13 +21,6 @@ const GEAR_DEFLECTION: f64 = 0.01;
 /// Upper bound of the trim solver's propeller speed relative to the static reference speed
 /// (a propeller unloads and spins faster in forward flight).
 const TRIM_N_MAX: f64 = 2.0;
-/// Open-circuit pack voltage over nominal: `0.88 + 0.26 SOC` (linear Li-ion approximation;
-/// full pack 1.14 x nominal, empty 0.88 x nominal, nominal at [`SOC_NOMINAL_VOLTAGE`]).
-const OCV_EMPTY: f64 = 0.88;
-const OCV_SLOPE: f64 = 0.26;
-/// State of charge at which the open-circuit voltage equals the nominal pack voltage (the
-/// voltage the design calculations use).
-pub const SOC_NOMINAL_VOLTAGE: f64 = (1.0 - OCV_EMPTY) / OCV_SLOPE;
 /// ISA temperature offset range offered for hot / cold days [K].
 pub const ISA_DT_RANGE: (f64, f64) = (-30.0, 30.0);
 /// Spawn height above the terrain for an airborne start, and the clearance kept above the
@@ -151,6 +145,8 @@ pub struct Telemetry {
     pub current: f64,
     pub power: f64,
     pub energy_used_wh: f64,
+    /// Hottest motor winding temperature [degC].
+    pub winding_c: f64,
     pub motor_avg: f64,
     pub wind: V3,
     /// Total rotor / propeller thrust [N].
@@ -215,6 +211,8 @@ pub struct Sim {
     /// Optional wheel brake command in [0, 1].
     pub brakes: f64,
     pub energy_used_wh: f64,
+    /// Charge drawn from the pack [Ah]; the state of charge is `1 - charge / capacity`.
+    pub charge_used_ah: f64,
     pub status: FlightStatus,
     pub failsafe: bool,
     pub payload_dropped: bool,
@@ -262,6 +260,7 @@ impl Sim {
             env: EnvironmentKind::default(),
             brakes: 0.0,
             energy_used_wh: 0.0,
+            charge_used_ah: 0.0,
             status: FlightStatus::OnGround,
             failsafe: false,
             payload_dropped: false,
@@ -297,6 +296,7 @@ impl Sim {
         self.autopilot.reset();
         self.wind = Wind::new(wind_cfg, self.cfg.seed);
         self.energy_used_wh = 0.0;
+        self.charge_used_ah = 0.0;
         self.failsafe = false;
         self.payload_dropped = false;
         self.extra_mass = 0.0;
@@ -314,6 +314,11 @@ impl Sim {
         let (sx, sy, sh) = self.env.spawn_position();
         self.spawn = (sx, sy);
         self.takeoff_roll = None;
+        // Motors start cold (at the air temperature of the field).
+        let t_field = isa_dt(self.params.field_elevation, self.isa_dt).t - 273.15;
+        for r in &mut self.params.rotors {
+            r.drive.set_winding_c(t_field);
+        }
         match start {
             StartPosition::Ground => {
                 let lowest = self
@@ -340,6 +345,7 @@ impl Sim {
                 self.mode = saved_mode;
                 self.t = 0.0;
                 self.energy_used_wh = 0.0;
+                self.charge_used_ah = 0.0;
                 if has_wing {
                     // Trim values for manual flying (state is restored afterwards).
                     let (st, surf, motors) = (self.state, self.surfaces, self.motor_n.clone());
@@ -361,12 +367,9 @@ impl Sim {
                 self.status = FlightStatus::Airborne;
                 if has_wing {
                     self.phase = VtolPhase::Cruise;
-                    self.trim_level(self.params.v_cruise);
-                    self.input.throttle = self.trim_throttle;
-                } else {
-                    self.settle_hover();
-                    self.input.throttle = 0.5;
                 }
+                self.settle_air_start();
+                self.input.throttle = if has_wing { self.trim_throttle } else { 0.5 };
             }
         }
         // Force-derived values (load factor, CL, power) for the initial state too, so the
@@ -410,6 +413,62 @@ impl Sim {
             }
         }
         h
+    }
+
+    /// Trim (fixed wing in cruise) or hover settle of an airborne start with the motor
+    /// windings at the steady temperature of that flight condition: the trim depends on the
+    /// winding resistance and the temperature on the trim, so both are iterated twice.
+    fn settle_air_start(&mut self) {
+        for _ in 0..2 {
+            if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
+                self.trim_level(self.params.v_cruise);
+            } else {
+                self.settle_hover();
+            }
+            self.update_windings(f64::INFINITY);
+        }
+        if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
+            self.trim_level(self.params.v_cruise);
+        } else {
+            self.settle_hover();
+        }
+    }
+
+    /// Advances every motor's winding temperature by `dt` seconds towards the steady state of
+    /// its present loss and cooling (first order, [`crate::physics::winding`]); an infinite
+    /// `dt` sets the steady state directly.
+    fn update_windings(&mut self, dt: f64) {
+        let rho = self.rho();
+        let t_amb = self.atmosphere().t - 273.15;
+        let v_air_b = self.air_velocity_body(&self.state);
+        let airspeed = v_air_b.norm();
+        for k in 0..self.params.rotors.len() {
+            let (v_ax, v_ip) = self.rotor_inflow(&self.params.rotors[k], v_air_b);
+            let dr = &self.params.rotors[k].drive;
+            let n = if self.motor_failed[k] {
+                0.0
+            } else {
+                self.motor_n[k] * dr.n_ref
+            };
+            let t_ss = dr.steady_winding_c(v_ax, v_ip, n, rho, airspeed, t_amb);
+            let t = winding::step_temp(dr.temp_c, t_ss, dt, winding::WINDING_TAU_S);
+            self.params.rotors[k].drive.set_winding_c(t);
+        }
+    }
+
+    /// Hottest motor winding [degC] (the air temperature without motors).
+    pub fn max_winding_c(&self) -> f64 {
+        let t = self
+            .params
+            .rotors
+            .iter()
+            .map(|r| r.drive.temp_c)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if t.is_finite() {
+            t
+        } else {
+            self.atmosphere().t - 273.15
+        }
     }
 
     /// Sets the lift rotors to the steady hover speed and throttle (airborne multirotor start).
@@ -476,14 +535,16 @@ impl Sim {
         } else {
             1.0
         };
-        self.energy_used_wh = (1.0 - soc) * self.params.battery.energy_wh;
+        let pack = self.params.battery.pack;
+        self.charge_used_ah = (1.0 - soc) * pack.capacity_ah;
+        self.energy_used_wh = pack.ocv_energy_wh(soc, 1.0);
         if self.status == FlightStatus::Airborne && self.t == 0.0 {
             // An airborne start is re-trimmed for the new pack voltage.
             if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
-                self.trim_level(self.params.v_cruise);
+                self.settle_air_start();
                 self.input.throttle = self.trim_throttle;
             } else if self.params.wing.is_none() {
-                self.settle_hover();
+                self.settle_air_start();
             }
         }
         self.update_telemetry();
@@ -592,9 +653,16 @@ impl Sim {
         self.atmosphere().rho
     }
 
-    /// Open-circuit pack voltage at the current state of charge [V].
+    /// Open-circuit pack voltage at the current state of charge [V] (the OCV curve of the
+    /// cell chemistry, [`crate::physics::battery`]).
     pub fn open_circuit_voltage(&self) -> f64 {
-        self.params.battery.v_nom * (OCV_EMPTY + OCV_SLOPE * self.soc())
+        self.params.battery.pack.ocv(self.soc())
+    }
+
+    /// State of charge at which the open-circuit voltage equals the nominal pack voltage (the
+    /// voltage the design calculations use for the operating point).
+    pub fn soc_nominal_voltage(&self) -> f64 {
+        self.params.battery.pack.nominal_soc()
     }
 
     /// Loaded bus voltage [V]: open-circuit voltage minus the sag over the pack resistance at
@@ -626,7 +694,7 @@ impl Sim {
     }
 
     pub fn soc(&self) -> f64 {
-        (1.0 - self.energy_used_wh / self.params.battery.energy_wh.max(1e-6)).clamp(0.0, 1.0)
+        (1.0 - self.charge_used_ah / self.params.battery.pack.capacity_ah.max(1e-9)).clamp(0.0, 1.0)
     }
 
     /// Loaded battery (bus) voltage [V].
@@ -804,6 +872,7 @@ impl Sim {
             let a = 1.0 - (-dt / r.tau).exp();
             self.motor_n[k] += (n_ss / n_ref - self.motor_n[k]) * a;
         }
+        self.update_windings(dt);
         let airspeed = self.telemetry.airspeed;
         self.wind.update(dt, airspeed);
 
@@ -836,8 +905,9 @@ impl Sim {
             self.update_telemetry();
             return;
         }
-        // Battery: energy drawn from the cells over the step.
+        // Battery: charge and energy drawn from the cells over the step.
         self.energy_used_wh += f1.power.max(0.0) * dt / 3600.0;
+        self.charge_used_ah += f1.current.max(0.0) * dt / 3600.0;
         self.i_batt = f1.current.max(0.0);
         self.record_forces(&s0, &f1);
         self.state = next;
@@ -1164,6 +1234,7 @@ impl Sim {
         };
         let n = self.motor_n.len().max(1) as f64;
         let soc = self.soc();
+        let winding_max = self.max_winding_c();
         let v = self.battery_voltage();
         let atmo = self.atmosphere();
         let gust = self.wind.gust_active();
@@ -1197,6 +1268,7 @@ impl Sim {
         t.beta = beta;
         t.wind = wind;
         t.energy_used_wh = self.energy_used_wh;
+        t.winding_c = winding_max;
         t.motor_avg = self.motor_n.iter().sum::<f64>() / n;
         t.soc = soc;
         t.voltage = v;

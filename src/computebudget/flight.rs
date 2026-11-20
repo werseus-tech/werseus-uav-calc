@@ -216,6 +216,7 @@ mod tests {
 
     fn make_perf_in() -> PerfIn {
         PerfIn {
+            pack: None,
             e_pack_wh: 121.0,
             dod: 0.8,
             eta_esc: 0.95,

@@ -26,6 +26,10 @@ pub struct Vehicle {
     /// Paket enerjisi [Wh] ve proje kullanılabilir derinliği (rezerv dahil edilmiş DoD).
     pub pack_wh: f64,
     pub dod: f64,
+    /// Kullanılabilir enerji [Wh]: paketin DoD boyunca, hücre kimyasının açık devre gerilimi
+    /// eğrisi ve iç direnç kaybıyla referans güçte (çok rotorlu: askı, diğerleri: seyir)
+    /// verdiği enerji (`crate::physics::battery`).
+    pub usable_wh: f64,
     /// Önerilen seyir hızı [m/s].
     pub v_cruise: f64,
     cl_max: f64,
@@ -75,6 +79,10 @@ impl Vehicle {
             payload_kg,
             pack_wh: m.weight.pack_wh,
             dod: p.dod,
+            usable_wh: match kind {
+                Kind::Multirotor => m.mr.hover_endurance_min / 60.0 * m.mr.p_total_hover,
+                _ => m.perf_cr.endurance_h() * m.perf_cr.p_total,
+            },
             v_cruise: if v_cruise.is_finite() && v_cruise > 0.0 {
                 v_cruise
             } else {

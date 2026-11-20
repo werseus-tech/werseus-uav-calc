@@ -7,6 +7,7 @@
 use crate::cad::airfoil::{AirfoilProfile, generate_naca4_points, split_airfoil_surfaces};
 use crate::calc::Model;
 use crate::calc::geometry::TailKind;
+use crate::control_surface::{ControlSurfaceKind, ControlSurfaceSide, ControlSurfaceSpec};
 use crate::i18n::{Lang, t_lang};
 use crate::project::Project;
 use std::fmt::Write as _;
@@ -795,6 +796,94 @@ fn avl_airfoil_directive(profile: &AirfoilProfile) -> String {
     }
 }
 
+/// AVL `CONTROL` declarations of one control surface kind: `(name, sign of the duplicated
+/// (mirrored) half)`. Ailerons deflect antisymmetrically (`SgnDup = -1`), elevators, flaps and
+/// rudders symmetrically; an elevon is both an elevator and an aileron, a ruddervator both an
+/// elevator and a rudder (AVL adds several CONTROL lines on the same section; see the AVL user
+/// guide, M. Drela and H. Youngren, *AVL 3.36 User Primer*, "CONTROL" keyword).
+fn avl_controls(kind: ControlSurfaceKind) -> &'static [(&'static str, f64)] {
+    match kind {
+        ControlSurfaceKind::Aileron => &[("aileron", -1.0)],
+        ControlSurfaceKind::Elevator => &[("elevator", 1.0)],
+        ControlSurfaceKind::Rudder => &[("rudder", 1.0)],
+        ControlSurfaceKind::Flap => &[("flap", 1.0)],
+        ControlSurfaceKind::Elevon => &[("elevator", 1.0), ("aileron", -1.0)],
+        ControlSurfaceKind::Ruddervator => &[("elevator", 1.0), ("rudder", -1.0)],
+    }
+}
+
+/// Control surfaces that sit on a lifting surface, as `(span_start, span_end, chord_frac,
+/// kind)` on the fraction of that surface's half span (YDUPLICATE surfaces) or full height
+/// (the fin). For mirrored surfaces the right-hand spec is used (AVL mirrors it; the default
+/// left and right specs are identical).
+fn avl_surface_controls(
+    specs: &[ControlSurfaceSpec],
+    kinds: &[ControlSurfaceKind],
+    mirrored: bool,
+) -> Vec<(f64, f64, f64, ControlSurfaceKind)> {
+    let mut v: Vec<(f64, f64, f64, ControlSurfaceKind)> = Vec::new();
+    for s in specs
+        .iter()
+        .filter(|s| kinds.contains(&s.kind) && s.validate().is_ok())
+    {
+        let keep = if mirrored {
+            s.side == ControlSurfaceSide::Right
+                || (s.side == ControlSurfaceSide::Left
+                    && !specs
+                        .iter()
+                        .any(|o| o.kind == s.kind && o.side == ControlSurfaceSide::Right))
+                || s.side == ControlSurfaceSide::Center
+        } else {
+            true
+        };
+        if keep {
+            v.push((s.span_start, s.span_end, s.chord_frac, s.kind));
+        }
+    }
+    v
+}
+
+/// Writes the SECTION blocks of a straight-tapered surface from `root` to `tip` (each
+/// `(x_le, y, z, chord)`), with extra sections at the ends of every control surface and the
+/// matching `CONTROL` lines (hinge at `1 - chord_frac` of the local chord, hinge axis along
+/// the hinge line, deflection gain 1 deg per deg).
+fn avl_sections(
+    out: &mut String,
+    root: (f64, f64, f64, f64),
+    tip: (f64, f64, f64, f64),
+    foil: &str,
+    controls: &[(f64, f64, f64, ControlSurfaceKind)],
+) {
+    let mut stations = vec![0.0, 1.0];
+    for &(a, b, ..) in controls {
+        stations.push(a);
+        stations.push(b);
+    }
+    stations.sort_by(|a, b| a.total_cmp(b));
+    stations.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let lerp = |a: f64, b: f64, f: f64| a + (b - a) * f;
+    for f in stations {
+        let (x, y, z, c) = (
+            lerp(root.0, tip.0, f),
+            lerp(root.1, tip.1, f),
+            lerp(root.2, tip.2, f),
+            lerp(root.3, tip.3, f),
+        );
+        let _ = writeln!(out, "SECTION");
+        let _ = writeln!(out, "{x:.6} {y:.6} {z:.6} {c:.6} 0.0");
+        let _ = writeln!(out, "{foil}");
+        for &(a, b, cf, kind) in controls {
+            if f >= a - 1e-9 && f <= b + 1e-9 {
+                for &(name, sgn) in avl_controls(kind) {
+                    let _ = writeln!(out, "CONTROL");
+                    let _ = writeln!(out, "#Cname   Cgain  Xhinge  HingeVec     SgnDup");
+                    let _ = writeln!(out, "{name}  1.0  {:.4}  0.0 0.0 0.0  {sgn:.1}", 1.0 - cf);
+                }
+            }
+        }
+    }
+}
+
 /// Exports the design as an Athena Vortex Lattice (`.avl`) geometry file.
 pub fn export_avl(p: &Project, m: &Model, lang: Lang) -> Result<String, String> {
     if !p.drone_type.has_wing() {
@@ -866,13 +955,16 @@ pub fn export_avl(p: &Project, m: &Model, lang: Lang) -> Result<String, String> 
     let _ = writeln!(out, "0.0");
     let _ = writeln!(out, "ANGLE");
     let _ = writeln!(out, "0.0");
-    let _ = writeln!(out, "SECTION");
     let _ = writeln!(out, "# Xle    Yle    Zle     Chord   Ainc");
-    let _ = writeln!(out, "{x_wing:.6} 0.000000 0.000000 {c_r:.6} 0.0");
-    let _ = writeln!(out, "{wing_foil_dir}");
-    let _ = writeln!(out, "SECTION");
-    let _ = writeln!(out, "{x_tip:.6} {half_b:.6} 0.000000 {c_t:.6} 0.0");
-    let _ = writeln!(out, "{wing_foil_dir}");
+    let surfaces = p.effective_control_surfaces();
+    use ControlSurfaceKind as K;
+    avl_sections(
+        &mut out,
+        (x_wing, 0.0, 0.0, c_r),
+        (x_tip, half_b, 0.0, c_t),
+        &wing_foil_dir,
+        &avl_surface_controls(&surfaces, &[K::Aileron, K::Flap, K::Elevon], true),
+    );
 
     let c_tail = if p.c_tail.is_finite() && p.c_tail > 0.01 {
         p.c_tail
@@ -891,12 +983,13 @@ pub fn export_avl(p: &Project, m: &Model, lang: Lang) -> Result<String, String> 
                 let _ = writeln!(out, "8 1.0 12 1.0");
                 let _ = writeln!(out, "YDUPLICATE");
                 let _ = writeln!(out, "0.0");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_h:.6} 0.000000 0.000000 {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{h_foil}");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_h:.6} {half_bh:.6} 0.000000 {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{h_foil}");
+                avl_sections(
+                    &mut out,
+                    (x_h, 0.0, 0.0, c_tail),
+                    (x_h, half_bh, 0.0, c_tail),
+                    &h_foil,
+                    &avl_surface_controls(&surfaces, &[K::Elevator], true),
+                );
             }
             if p.s_v.is_finite() && p.s_v > 0.0 {
                 let b_v = p.s_v / c_tail;
@@ -906,12 +999,13 @@ pub fn export_avl(p: &Project, m: &Model, lang: Lang) -> Result<String, String> 
                 let _ = writeln!(out, "SURFACE");
                 let _ = writeln!(out, "Vertical Fin");
                 let _ = writeln!(out, "8 1.0 10 1.0");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_v:.6} 0.000000 0.000000 {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{v_foil}");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_v:.6} 0.000000 {b_v:.6} {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{v_foil}");
+                avl_sections(
+                    &mut out,
+                    (x_v, 0.0, 0.0, c_tail),
+                    (x_v, 0.0, b_v, c_tail),
+                    &v_foil,
+                    &avl_surface_controls(&surfaces, &[K::Rudder], false),
+                );
             }
         }
         TailKind::VTail => {
@@ -928,12 +1022,13 @@ pub fn export_avl(p: &Project, m: &Model, lang: Lang) -> Result<String, String> 
                 let _ = writeln!(out, "8 1.0 12 1.0");
                 let _ = writeln!(out, "YDUPLICATE");
                 let _ = writeln!(out, "0.0");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_v:.6} 0.000000 0.000000 {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{v_foil}");
-                let _ = writeln!(out, "SECTION");
-                let _ = writeln!(out, "{x_v:.6} {y_tip:.6} {z_tip:.6} {c_tail:.6} 0.0");
-                let _ = writeln!(out, "{v_foil}");
+                avl_sections(
+                    &mut out,
+                    (x_v, 0.0, 0.0, c_tail),
+                    (x_v, y_tip, z_tip, c_tail),
+                    &v_foil,
+                    &avl_surface_controls(&surfaces, &[K::Ruddervator], true),
+                );
             }
         }
         TailKind::FlyingWing => {}
@@ -1075,6 +1170,141 @@ CLARK Y LEDNICER
         let mm = evaluate(&mr, &lib);
         assert!(export_avl(&mr, &mm, Lang::En).is_err());
         assert!(export_xflr5_plane_xml(&mr, &mm, Lang::Tr).is_err());
+    }
+
+    /// `(surface name, [(y, z, chord, [(control, xhinge, sgn)])])` from an AVL file.
+    #[allow(clippy::type_complexity)]
+    fn avl_sections_of(avl: &str) -> Vec<(String, Vec<(f64, f64, f64, Vec<(String, f64, f64)>)>)> {
+        let lines: Vec<&str> = avl.lines().filter(|l| !l.starts_with('#')).collect();
+        let mut out: Vec<(String, Vec<(f64, f64, f64, Vec<(String, f64, f64)>)>)> = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            match lines[i].trim() {
+                "SURFACE" => {
+                    out.push((lines[i + 1].trim().to_string(), Vec::new()));
+                    i += 2;
+                }
+                "SECTION" => {
+                    let v: Vec<f64> = lines[i + 1]
+                        .split_whitespace()
+                        .map(|x| x.parse().unwrap())
+                        .collect();
+                    out.last_mut()
+                        .unwrap()
+                        .1
+                        .push((v[1], v[2], v[3], Vec::new()));
+                    i += 2;
+                }
+                "CONTROL" => {
+                    let f: Vec<&str> = lines[i + 1].split_whitespace().collect();
+                    assert_eq!(f.len(), 7, "CONTROL line: {}", lines[i + 1]);
+                    let sec = out
+                        .last_mut()
+                        .unwrap()
+                        .1
+                        .last_mut()
+                        .expect("CONTROL after SECTION");
+                    sec.3.push((
+                        f[0].to_string(),
+                        f[2].parse().unwrap(),
+                        f[6].parse().unwrap(),
+                    ));
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn avl_export_writes_control_blocks_from_the_control_surfaces() {
+        let lib = Library::embedded();
+        let p = crate::project::load_example("fixed_wing_2kg_1600mm.json").unwrap();
+        let m = evaluate(&p, &lib);
+        let avl = export_avl(&p, &m, Lang::En).unwrap();
+        let surf = avl_sections_of(&avl);
+        let wing = &surf.iter().find(|s| s.0 == "Main Wing").unwrap().1;
+        let cs = p.effective_control_surfaces();
+        let ail = cs
+            .iter()
+            .find(|s| s.kind == ControlSurfaceKind::Aileron && s.side == ControlSurfaceSide::Right)
+            .unwrap();
+        // Root, aileron start, aileron end, tip.
+        let half_b = 0.5 * p.b;
+        let ys: Vec<f64> = wing.iter().map(|s| s.0).collect();
+        let expect = [0.0, ail.span_start * half_b, ail.span_end * half_b, half_b];
+        assert_eq!(ys.len(), 4, "{ys:?}");
+        for (a, b) in ys.iter().zip(expect) {
+            assert!((a - b).abs() < 1e-5, "{ys:?}");
+        }
+        // The chord stays on the straight taper.
+        let c_mid = m.wing.c_r + (m.wing.c_t - m.wing.c_r) * ail.span_start;
+        assert!((wing[1].2 - c_mid).abs() < 1e-5);
+        // Aileron only on the two sections that bound it, antisymmetric, hinge at 1 - cf.
+        for (k, sec) in wing.iter().enumerate() {
+            let has = sec.3.iter().any(|c| c.0 == "aileron");
+            assert_eq!(has, k == 1 || k == 2, "section {k}");
+            for c in &sec.3 {
+                assert_eq!(c.2, -1.0);
+                assert!((c.1 - (1.0 - ail.chord_frac)).abs() < 1e-4);
+            }
+        }
+        let tail = &surf
+            .iter()
+            .find(|s| s.0 == "Horizontal Stabilizer")
+            .unwrap()
+            .1;
+        assert!(
+            tail.iter()
+                .any(|s| s.3.iter().any(|c| c.0 == "elevator" && c.2 == 1.0))
+        );
+        let fin = &surf.iter().find(|s| s.0 == "Vertical Fin").unwrap().1;
+        assert!(fin.iter().any(|s| s.3.iter().any(|c| c.0 == "rudder")));
+
+        // Flying wing: elevons are both elevator (symmetric) and aileron (antisymmetric).
+        let fw = crate::project::load_example("flying_wing_1200mm.json").unwrap();
+        let avl = export_avl(&fw, &evaluate(&fw, &lib), Lang::En).unwrap();
+        let wing = &avl_sections_of(&avl)[0].1;
+        let names: Vec<&(String, f64, f64)> = wing.iter().flat_map(|s| s.3.iter()).collect();
+        assert!(names.iter().any(|c| c.0 == "elevator" && c.2 == 1.0));
+        assert!(names.iter().any(|c| c.0 == "aileron" && c.2 == -1.0));
+
+        // V-tail: ruddervators are elevator and (antisymmetric) rudder.
+        let mut vt = Project::default();
+        vt.set_drone_type(DroneType::FixedWingVTail);
+        vt.tail_kind = TailKind::VTail;
+        let avl = export_avl(&vt, &evaluate(&vt, &lib), Lang::En).unwrap();
+        let v = &avl_sections_of(&avl)
+            .into_iter()
+            .find(|s| s.0 == "V-Tail")
+            .unwrap()
+            .1;
+        let c: Vec<&(String, f64, f64)> = v.iter().flat_map(|s| s.3.iter()).collect();
+        assert!(c.iter().any(|c| c.0 == "elevator" && c.2 == 1.0));
+        assert!(c.iter().any(|c| c.0 == "rudder" && c.2 == -1.0));
+
+        // A user-defined flap shows up as a symmetric "flap" control.
+        let mut pf = p.clone();
+        pf.control_surfaces = p.effective_control_surfaces();
+        for side in [ControlSurfaceSide::Left, ControlSurfaceSide::Right] {
+            pf.control_surfaces.push(ControlSurfaceSpec {
+                kind: ControlSurfaceKind::Flap,
+                side,
+                chord_frac: 0.3,
+                span_start: 0.1,
+                span_end: 0.45,
+                hinge_bevel_deg: 45.0,
+                max_deflection_deg: 30.0,
+            });
+        }
+        let avl = export_avl(&pf, &evaluate(&pf, &lib), Lang::En).unwrap();
+        let wing = &avl_sections_of(&avl)[0].1;
+        assert_eq!(wing.len(), 6);
+        assert!(
+            wing.iter()
+                .any(|s| s.3.iter().any(|c| c.0 == "flap" && c.2 == 1.0))
+        );
     }
 
     #[test]
@@ -1237,14 +1467,11 @@ CLARK Y LEDNICER
         assert!((refs[2] - p.b).abs() < 1e-5, "Bref");
         assert_eq!(nums(data[4]).len(), 3, "Xref Yref Zref");
         assert_eq!(data[6], "SURFACE");
-        // Tip section of the main wing sits at half span.
-        let tip = avl
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#') && l.split_whitespace().count() == 5)
-            .nth(1)
-            .map(nums)
-            .unwrap();
-        assert!((tip[1] - 0.5 * p.b).abs() < 1e-5);
-        assert!((tip[3] - m.wing.c_t).abs() < 1e-5);
+        // Tip section of the main wing (its last section; control-surface ends add sections
+        // in between) sits at half span.
+        let wing = &avl_sections_of(&avl)[0].1;
+        let tip = wing.last().unwrap();
+        assert!((tip.0 - 0.5 * p.b).abs() < 1e-5);
+        assert!((tip.2 - m.wing.c_t).abs() < 1e-5);
     }
 }
