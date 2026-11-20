@@ -110,6 +110,35 @@ radius equals half the range at 0 m/s and the closed forms for head-, tail- and 
 Climb, descent, turns and an extra reserve are not included. For fixed wings the best radius
 over all airspeeds is also shown (flying faster into the wind pays).
 
+## Propeller model against UIUC wind-tunnel data
+
+`tests/uiuc_propeller_validation.rs` compares the propeller model (two blades, nominal
+diameter and pitch, the default figure of merit 0.65 — **not** tuned) with the UIUC Propeller
+Data Site, Volume 1 (J. B. Brandt, M. S. Selig et al., University of Illinois at
+Urbana-Champaign; static runs near 5000 rpm and advance-ratio runs near 6000 rpm):
+
+| Propeller | Static CT (UIUC / model) | Static CP (UIUC / model) | Peak η (UIUC / model) | Zero-thrust J (UIUC / model) |
+| --- | --- | --- | --- | --- |
+| APC 10x4.7SF | 0.124 / 0.100 | 0.050 / 0.039 | 0.650 / 0.604 | 0.658 / 0.470 |
+| APC 10x7E | 0.107 / 0.100 | 0.053 / 0.039 | 0.704 / 0.706 | 0.832 / 0.700 |
+| APC 9x6E | 0.115 / 0.100 | 0.051 / 0.039 | 0.683 / 0.701 | 0.803 / 0.667 |
+| APC 11x4.7SF | 0.119 / 0.100 | 0.046 / 0.039 | 0.647 / 0.578 | ≈0.64 / 0.427 (extrapolated beyond the last measured J = 0.436) |
+
+What this shows:
+
+- **Static thrust coefficient** is 5–19 % low (fixed `CT0 = 0.10`); static power 16–27 % low.
+  Use the thrust-stand tab for a measured `Ct`.
+- **Peak efficiency** is within 0.07 of the measurements.
+- **Efficiency in the working range** (advance ratio up to 85 % of pitch / diameter) is within
+  0.05 where measured points exist.
+- **Known gap — high advance ratios.** The model puts zero thrust at the nominal pitch /
+  diameter, but these APC propellers keep producing thrust up to 1.2–1.5 times that advance
+  ratio (most for the slow-flyer series). Near and above `J = pitch / D` the model therefore
+  strongly under-predicts thrust and efficiency (e.g. 10x4.7SF at J = 0.46: model η 0.28,
+  measured 0.65). Cruise points of a well-matched propeller lie below that range, but a fast
+  cruise on a low-pitch propeller will look worse in the model than in reality. The model was
+  deliberately not tuned to this data; the test pins the found deviations.
+
 ## What is verified by automated tests
 
 | Check | Where | Meaning |
@@ -130,9 +159,9 @@ manufacturer or flight-test data is used in these cases.
 These are known limits of the models, not measured error bars. No comparison against flight
 or bench measurements has been run for them.
 
-- **Static thrust coefficient.** Hover RPM uses a fixed `Ct = 0.10`. Real propellers differ,
-  so RPM estimates can be off by a noticeable margin unless a measured `Ct` (thrust stand
-  tab) is used.
+- **Static thrust coefficient.** Hover RPM uses a fixed `Ct = 0.10`. The UIUC comparison
+  above shows APC propellers at 0.107–0.124, so RPM estimates are a few percent high unless a
+  measured `Ct` (thrust stand tab) is used.
 - **Figure of merit and efficiencies.** Electric power depends directly on the figure of
   merit and motor / ESC efficiencies entered by the user.
 - **Aerodynamics.** Zero-lift drag comes from a conceptual skin-friction build-up with a
