@@ -824,3 +824,49 @@ fn changing_environment_restarts_and_clears_a_crash() {
     run(&mut sim, 2.0);
     assert!(!sim.is_crashed());
 }
+
+#[test]
+fn extreme_atmosphere_and_wind_settings_stay_finite() {
+    // Out-of-range requests are clamped; the flight must stay numerically sane (a crash or a
+    // failure to climb in very thin air is allowed, a panic or NaN is not).
+    for s in ALL {
+        for (fe, dt) in [
+            (0.0, -40.0),
+            (0.0, 40.0),
+            (5000.0, 40.0),
+            (5000.0, -40.0),
+            (-100.0, f64::NAN),
+        ] {
+            for wind in [
+                WindConfig::default(),
+                WindConfig {
+                    speed: 15.0,
+                    from_deg: 90.0,
+                    turbulence: 1.0,
+                },
+            ] {
+                for start in [StartPosition::Air, StartPosition::Ground] {
+                    let mut sim = sim(s, start);
+                    sim.set_wind(wind);
+                    sim.set_atmosphere(fe, dt);
+                    assert!(sim.isa_dt.abs() <= 30.0 && sim.params.field_elevation <= 4500.0);
+                    sim.input.throttle = 1.0;
+                    run(&mut sim, 3.0);
+                    let t = sim.telemetry;
+                    let what = format!("{s:?} {start:?} {fe} m {dt} K wind {}", wind.speed);
+                    assert_sane(&sim, &what);
+                    assert!(
+                        t.rho.is_finite()
+                            && t.rho > 0.5
+                            && t.pressure.is_finite()
+                            && t.temperature.is_finite()
+                            && t.density_altitude.is_finite()
+                            && t.power.is_finite()
+                            && t.thrust.is_finite(),
+                        "{what}: {t:?}"
+                    );
+                }
+            }
+        }
+    }
+}
