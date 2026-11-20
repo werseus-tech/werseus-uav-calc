@@ -3,13 +3,40 @@
 //!
 //! Everything here is a **model estimate**, not bench-test data. The assumptions are:
 //!
-//! * Propeller: non-dimensional coefficients. Static thrust coefficient `CT0` is the same
-//!   value (0.10) the multirotor hover-RPM estimate already uses; the static power coefficient
-//!   follows from the project's figure of merit through momentum theory, so that
-//!   `P_shaft(T) = T^1.5 / (sqrt(2 rho A) * FM)` holds at zero airspeed exactly as in the
+//! * Propeller: non-dimensional coefficients from momentum theory plus blade profile drag.
+//!   Static thrust coefficient `CT0` is the same value (0.10) the multirotor hover-RPM estimate
+//!   already uses; the static power coefficient follows from the project's figure of merit, so
+//!   that `P_shaft(T) = T^1.5 / (sqrt(2 rho A) * FM)` holds at zero airspeed exactly as in the
 //!   existing hover and static-thrust calculations. With advance ratio `J = V / (n D)` and
-//!   `x = J / J0` (`J0 = pitch / D`, the zero-thrust advance ratio of an ideal screw):
-//!   `CT = CT0 (1 - x^2)` and `CP = CP0 (1 - CP_SLOPE * x)`, both with `x` clamped to `[0, 1]`.
+//!   `x = J / J0` (`J0 = pitch / D`, the zero-thrust advance ratio of an ideal screw, `x`
+//!   clamped to `[0, 1]`):
+//!   - blade lift gives `CT_L = CT0 (1 - x^2)`;
+//!   - induced power (actuator disk, non-ideal factor [`INDUCED_KAPPA`]) is
+//!     `CP_i = CT_L (J + kappa J_i)` with `J_i = -J/2 + sqrt(J^2/4 + 2 CT_L / pi)`;
+//!   - profile power is `CP_p = (CP_d0 + CP_dl (1 - x)^2) S`, a constant drag part plus a part
+//!     that shrinks with the blade angle of attack (`~ 1 - x`), times the section dynamic
+//!     pressure factor `S = (1 + (J / (0.75 pi))^2)^1.5` at 75 % radius. The two parts share
+//!     the static profile power `CP0 - kappa CP_i0` ([`PROFILE_MIN_SHARE`]);
+//!   - the profile drag tilts with the helix angle and costs thrust. At 75 % radius the
+//!     section drag `D_b` acts along the local flow, so its axial share is `D_b sin(phi)` with
+//!     `tan(phi) = J / (0.75 pi)`, which in coefficient form is
+//!     `CT = CT_L - CP_p J / ((0.75 pi)^2 + J^2)`.
+//!   - a coarse pitch costs static efficiency: above a pitch / diameter of
+//!     [`PITCH_STALL_J0`] the inner blade sections run at a high angle of attack (partly
+//!     stalled) when the propeller turns without forward speed. The figure of merit is
+//!     therefore reduced to `FM / (1 + PITCH_STALL_GAIN (J0 - PITCH_STALL_J0)^2)` (at most
+//!     halved, [`PITCH_STALL_FLOOR`]), which raises
+//!     the static power coefficient and, through the larger profile share, the forward-flight
+//!     profile power too. With the default gain a 10x10 propeller keeps about 55 % of the
+//!     figure of merit of a 10x7, in line with published static test data of thin electric
+//!     propellers.
+//!
+//!   The efficiency `CT J / CP` therefore starts at zero, peaks below the zero-thrust advance
+//!   ratio and falls back to zero at `x = 1`; a higher pitch moves the peak to a higher speed
+//!   and, above [`PITCH_STALL_J0`], costs static efficiency. A smooth
+//!   ceiling (`cp *= (1 + (eta / ETA_PROP_MAX)^8)^(1/8)`) keeps the efficiency of even very
+//!   high pitch or very high figure-of-merit inputs below [`ETA_PROP_MAX`], the best measured
+//!   values for small propellers.
 //! * Motor: DC motor with torque constant `Kt = 60 / (2 pi KV)`, winding resistance `R` (rising
 //!   with winding temperature, copper coefficient 0.00393 / K) and a constant no-load current
 //!   `I0`. Iron loss is `I0 * E` (back-EMF times no-load current).
@@ -24,12 +51,28 @@
 //!   copper and iron loss is assumed to heat the winding. The result is the temperature that
 //!   a *sustained* run at that throttle would settle at, which is the conservative reading.
 
+use crate::physics::momentum;
 use std::f64::consts::PI;
 
 /// Static thrust coefficient (thrust = CT n^2 D^4 rho). Same value as the hover RPM estimate.
 pub const CT0: f64 = crate::physics::constants::CT_DEFAULT;
-/// Slope of the power coefficient with the normalised advance ratio.
-pub const CP_SLOPE: f64 = 0.35;
+/// Non-ideal induced power factor (tip loss, non-uniform inflow), capped at `1 / FM`.
+pub const INDUCED_KAPPA: f64 = 1.15;
+/// Share of the static profile power that is angle-of-attack independent (blade `Cd0`).
+pub const PROFILE_MIN_SHARE: f64 = 0.5;
+/// Ceiling of the propeller efficiency; measured small propellers peak at about 0.80-0.85.
+pub const ETA_PROP_MAX: f64 = 0.85;
+/// Sharpness of the smooth efficiency ceiling.
+const ETA_CAP_POWER: i32 = 8;
+/// Representative blade station (75 % radius) expressed as `0.75 pi`, so that the section
+/// helix angle is `atan(J / (0.75 pi))`.
+const STATION: f64 = 0.75 * PI;
+/// Pitch / diameter above which the static figure of merit falls off (see the module notes).
+pub const PITCH_STALL_J0: f64 = 0.7;
+/// Strength of the static figure-of-merit fall-off above [`PITCH_STALL_J0`].
+pub const PITCH_STALL_GAIN: f64 = 9.0;
+/// Lowest factor the pitch fall-off may apply to the figure of merit.
+pub const PITCH_STALL_FLOOR: f64 = 0.5;
 /// Exponent of the blade-count scaling of `CT0` relative to a two-blade propeller.
 pub const BLADE_EXPONENT: f64 = 0.5;
 /// Copper temperature coefficient of resistance [1/K], reference 20 degC.
@@ -53,21 +96,36 @@ pub struct Propeller {
     pub ct0: f64,
     /// Static power coefficient (from the figure of merit).
     pub cp0: f64,
+    /// Non-ideal induced power factor.
+    pub kappa: f64,
+    /// Angle-of-attack independent profile power coefficient.
+    pub cp_d0: f64,
+    /// Lift-dependent profile power coefficient at zero advance.
+    pub cp_dl: f64,
 }
 
 impl Propeller {
-    /// `fm` is the (effective) figure of merit used for the static power coefficient.
+    /// `fm` is the (effective) figure of merit of a propeller with a moderate pitch; a pitch /
+    /// diameter above [`PITCH_STALL_J0`] lowers it (see [`pitch_fm_factor`]).
     pub fn new(diameter_m: f64, pitch_m: f64, blades: u32, fm: f64) -> Self {
         let b = blades.max(1) as f64;
         let ct0 = CT0 * (b / 2.0).powf(BLADE_EXPONENT);
-        let fm = fm.clamp(0.1, 1.0);
-        let cp0 = ct0.powf(1.5) * (2.0 / PI).sqrt() / fm;
+        let diameter_m = diameter_m.max(1e-3);
+        let pitch_m = pitch_m.max(1e-3);
+        let fm = (fm * pitch_fm_factor(pitch_m / diameter_m)).clamp(0.1, 1.0);
+        let cp_i0 = ct0.powf(1.5) * (2.0 / PI).sqrt();
+        let cp0 = cp_i0 / fm;
+        let kappa = INDUCED_KAPPA.min(1.0 / fm);
+        let profile = (cp0 - kappa * cp_i0).max(0.0);
         Self {
-            diameter_m: diameter_m.max(1e-3),
-            pitch_m: pitch_m.max(1e-3),
+            diameter_m,
+            pitch_m,
             blades: blades.max(1),
             ct0,
             cp0,
+            kappa,
+            cp_d0: PROFILE_MIN_SHARE * profile,
+            cp_dl: (1.0 - PROFILE_MIN_SHARE) * profile,
         }
     }
 
@@ -77,27 +135,70 @@ impl Propeller {
     }
 
     fn x(&self, v: f64, n: f64) -> f64 {
-        if n <= 1e-9 {
+        if !(n.is_finite() && n > 1e-9 && v.is_finite()) {
             return 1.0;
         }
         (v / (n * self.diameter_m) / self.j0()).clamp(0.0, 1.0)
     }
 
+    /// Thrust and power coefficients `(CT, CP)` at airspeed `v` [m/s] and rotation speed `n`
+    /// [rev/s] (see the module notes).
+    pub fn coefficients(&self, v: f64, n: f64) -> (f64, f64) {
+        let x = self.x(v, n);
+        let j = x * self.j0();
+        let ct_lift = self.ct0 * (1.0 - x * x);
+        // Momentum theory in advance-ratio form: the static induced advance ratio is
+        // `sqrt(2 CT_L / pi)`, the axial one follows the usual actuator-disk relation.
+        let j_i = momentum::induced_velocity_axial_from_vh((2.0 * ct_lift / PI).sqrt(), j);
+        let cp_induced = ct_lift * (j + self.kappa * j_i);
+        let section = (1.0 + (j / STATION).powi(2)).powf(1.5);
+        let cp_profile = (self.cp_d0 + self.cp_dl * (1.0 - x).powi(2)) * section;
+        let ct = (ct_lift - cp_profile * j / (STATION * STATION + j * j)).max(0.0);
+        let cp = cp_induced + cp_profile;
+        if cp <= 0.0 {
+            return (ct, cp);
+        }
+        let eta = ct * j / cp;
+        let ceiling =
+            (1.0 + (eta / ETA_PROP_MAX).powi(ETA_CAP_POWER)).powf(1.0 / ETA_CAP_POWER as f64);
+        (ct, cp * ceiling)
+    }
+
     /// Thrust coefficient at airspeed `v` [m/s] and rotation speed `n` [rev/s].
     pub fn ct(&self, v: f64, n: f64) -> f64 {
-        let x = self.x(v, n);
-        self.ct0 * (1.0 - x * x)
+        self.coefficients(v, n).0
     }
 
     /// Power coefficient at airspeed `v` [m/s] and rotation speed `n` [rev/s].
     pub fn cp(&self, v: f64, n: f64) -> f64 {
-        self.cp0 * (1.0 - CP_SLOPE * self.x(v, n))
+        self.coefficients(v, n).1
+    }
+
+    /// Propeller efficiency `CT J / CP` at airspeed `v` [m/s] and rotation speed `n` [rev/s].
+    pub fn efficiency(&self, v: f64, n: f64) -> f64 {
+        if !(n.is_finite() && n > 1e-9 && v.is_finite()) {
+            return 0.0;
+        }
+        let (ct, cp) = self.coefficients(v, n);
+        let j = v.max(0.0) / (n * self.diameter_m);
+        if cp > 0.0 { ct * j / cp } else { 0.0 }
     }
 
     /// Disk area [m^2].
     pub fn disk_area(&self) -> f64 {
-        PI / 4.0 * self.diameter_m * self.diameter_m
+        momentum::disk_area(0.5 * self.diameter_m)
     }
+}
+
+/// Factor on the figure of merit for a pitch / diameter `j0`: 1 up to [`PITCH_STALL_J0`],
+/// then `1 / (1 + PITCH_STALL_GAIN (j0 - PITCH_STALL_J0)^2)`, never below
+/// [`PITCH_STALL_FLOOR`].
+pub fn pitch_fm_factor(j0: f64) -> f64 {
+    if !j0.is_finite() {
+        return 1.0;
+    }
+    let over = (j0 - PITCH_STALL_J0).max(0.0);
+    (1.0 / (1.0 + PITCH_STALL_GAIN * over * over)).max(PITCH_STALL_FLOOR)
 }
 
 /// Brushless motor.
@@ -242,22 +343,19 @@ impl PropUnit {
         for _ in 0..40 {
             let r_hot = self.motor.r_ohm * (1.0 + COPPER_ALPHA * (temp - 20.0)).max(0.5);
             let n = self.solve_rps(d * v_bus, r_hot, v);
-            let q = self.prop.cp(v, n) * self.rho * n * n * dia.powi(5) / (2.0 * PI);
+            let (ct, cp) = self.prop.coefficients(v, n);
+            let q = cp * self.rho * n * n * dia.powi(5) / (2.0 * PI);
             // A stalled motor cannot draw more than the voltage over the winding allows.
             let i_m = if n <= 0.0 {
                 (d * v_bus / r_hot).min(self.motor.i0_a)
             } else {
                 self.motor.i0_a + q / kt
             };
-            let thrust = self.prop.ct(v, n) * self.rho * n * n * dia.powi(4);
+            let thrust = ct * self.rho * n * n * dia.powi(4);
             let i_bat = d * i_m / eta;
             let emf = 60.0 * n / self.motor.kv.max(1.0);
             let p_loss = i_m * i_m * r_hot + self.motor.i0_a * emf;
-            let v_ind = crate::physics::momentum::induced_velocity_hover(
-                thrust,
-                self.rho,
-                self.prop.disk_area(),
-            );
+            let v_ind = momentum::induced_velocity_hover(thrust, self.rho, self.prop.disk_area());
             let rth = self.motor.rth_still / (1.0 + K_FLOW * (v + v_ind));
             let temp_new = (T_AMBIENT_C + p_loss * rth).min(400.0);
             let v_bus_new = (self.pack.v_oc - n_m * i_bat * self.pack.r_ohm).max(0.1);

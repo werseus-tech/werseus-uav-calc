@@ -511,6 +511,7 @@ pub fn battery_results(ui: &mut Ui, p: &mut Project, m: &Model) {
             )),
         ],
     );
+    super::endurance::prop_model_compare(ui, p, m);
 }
 
 // ---------------------------------------------------------------------------------------------

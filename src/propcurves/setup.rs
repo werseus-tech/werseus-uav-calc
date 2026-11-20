@@ -15,7 +15,6 @@ use super::model::{
 use crate::calc::Model;
 use crate::calc::custom_battery::BatterySourceKind;
 use crate::project::{DroneType, Project};
-use std::f64::consts::PI;
 
 /// Pitch to diameter ratio assumed for multirotor propellers (the project stores no pitch).
 pub const MR_PITCH_RATIO: f64 = 0.5;
@@ -27,6 +26,13 @@ pub const CELL_SAG_AT_MAX: f64 = 0.10;
 /// Tip Mach number above which a multirotor rotor is flagged. The project's own limit
 /// (`m_tip_max`) is a fixed-wing propeller input; small multirotor rotors routinely run faster.
 pub const MR_TIP_MACH_LIMIT: f64 = 0.70;
+/// Lowest full-throttle static pitch speed of a forward-flight propeller, as a multiple of the
+/// cruise speed. A motor sized only from the static thrust would spin a large propeller so
+/// slowly that it could not produce thrust at cruise speed (the pitch speed `n * pitch` falls
+/// as `1 / D` at a fixed pitch ratio); a builder picks the KV so that the pitch speed clearly
+/// exceeds the cruise speed instead. At 1.3 the default 10x6 / 2 kg / 18 m/s example is exactly
+/// at its static design point, so this only takes over for propellers larger than that.
+pub const FW_MIN_PITCH_SPEED_RATIO: f64 = 1.3;
 /// Winding temperature assumed for the first pass of the default-motor derivation [degC].
 const DESIGN_WINDING_C: f64 = 60.0;
 /// Multirotor full-throttle static thrust per motor when the project gives none, as a multiple
@@ -101,6 +107,11 @@ struct UnitSpec {
     rpm_limit: f64,
     /// Default current rating when the project gives one (installed electric power / voltage).
     i_rating: Option<f64>,
+    /// Without `i_rating`: the motor and ESC are rated for the full-throttle current times
+    /// this margin (the project's motor margin), never less than the full-throttle current.
+    rating_margin: f64,
+    /// Cruise speed the full-throttle pitch speed must exceed (forward-flight propellers).
+    v_cruise: Option<f64>,
 }
 
 /// Pack model from the evaluated project: nominal voltage, capacity and the cell/pack current
@@ -128,16 +139,22 @@ fn pack_from(p: &Project, m: &Model) -> Pack {
 
 /// Derive a default motor that reproduces the static design point.
 ///
-/// At full throttle the propeller needs `P_shaft` at `n_max` (from `T_max = CT n^2 D^4 rho`).
+/// At full throttle the propeller needs `P_shaft` at `n_max` (from `T_max = CT n^2 D^4 rho`,
+/// raised for a forward-flight propeller to at least [`FW_MIN_PITCH_SPEED_RATIO`] times the
+/// cruise speed divided by the pitch, so the static thrust may then exceed `T_max`).
 /// The motor input power is `P_shaft / eta_mot`; the loss is split into copper
 /// ([`COPPER_LOSS_SHARE`]) and iron/no-load shares, which fixes `R` and `I0`; the back-EMF at
-/// that point then fixes `KV`. Two passes account for the pack sag. The resistance is a hot
-/// value at the winding temperature of the design point; `hot_factor` converts it to 20 degC.
+/// that point then fixes `KV`. A damped fixed-point iteration accounts for the pack sag (the
+/// same relaxation as [`PropUnit::operating_point`], so both agree under heavy sag). The
+/// resistance is a hot value at the winding temperature of the design point; `hot_factor`
+/// converts it to 20 degC. The current rating is the project's installed power over the pack
+/// voltage when given, otherwise the full-throttle current times the motor margin: a builder
+/// never buys a motor or ESC rated exactly at the full-throttle current.
 fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     let n_m = spec.n_motors.max(1) as f64;
     let eta_mot = spec.eta_mot.clamp(0.3, 0.99);
     let eta_esc = spec.eta_esc.clamp(0.3, 1.0);
-    let n_max = crate::physics::rotor::rpm_from_thrust(
+    let n_static = crate::physics::rotor::rpm_from_thrust(
         spec.t_max_n.max(1e-6),
         spec.rho,
         spec.d_prop,
@@ -145,22 +162,41 @@ fn derive_motor(spec: &UnitSpec, prop: &Propeller, hot_factor: f64) -> Motor {
     )
     .unwrap_or(0.0)
         / 60.0;
+    let n_cruise = match spec.v_cruise {
+        Some(v) if v.is_finite() && v > 0.0 => FW_MIN_PITCH_SPEED_RATIO * v / prop.pitch_m,
+        _ => 0.0,
+    };
+    let n_max = n_static.max(n_cruise);
     let p_shaft = prop.cp0 * spec.rho * n_max.powi(3) * spec.d_prop.powi(5);
     let p_in = p_shaft / eta_mot;
     let loss = p_in - p_shaft;
     let mut v_m = spec.pack.v_oc;
     let mut i_m = p_in / v_m;
-    for _ in 0..4 {
+    for _ in 0..60 {
         let i_bat = i_m / eta_esc;
-        v_m = (spec.pack.v_oc - n_m * i_bat * spec.pack.r_ohm).max(0.3 * spec.pack.v_oc);
+        let v_new = (spec.pack.v_oc - n_m * i_bat * spec.pack.r_ohm).max(0.3 * spec.pack.v_oc);
+        let done = (v_new - v_m).abs() < 1e-9;
+        v_m = 0.5 * (v_m + v_new);
         i_m = p_in / v_m;
+        if done {
+            break;
+        }
     }
     // `r` is the hot design resistance; the stored 20 degC value is lower by `hot_factor`.
     let r = COPPER_LOSS_SHARE * loss / (i_m * i_m);
     let emf = (v_m - i_m * r).max(0.1);
     let i0 = (1.0 - COPPER_LOSS_SHARE) * loss / emf;
     let kv = 60.0 * n_max / emf;
-    let i_rating = spec.i_rating.unwrap_or(i_m).max(i_m);
+    let margin = if spec.rating_margin.is_finite() {
+        spec.rating_margin.max(1.0)
+    } else {
+        1.0
+    };
+    let i_rating = spec
+        .i_rating
+        .filter(|i| i.is_finite())
+        .unwrap_or(i_m * margin)
+        .max(i_m);
     Motor {
         kv,
         r_ohm: r / hot_factor.max(1.0),
@@ -218,10 +254,24 @@ fn build_unit(spec: UnitSpec, ov: &Overrides) -> PropUnit {
     unit
 }
 
-/// Rotation speed at a tip Mach limit: the existing static-thrust expression
-/// `rpm = 60 M_tip a / (pi D)`.
+/// Rotation speed at a tip Mach limit (shared `rpm = 60 M_tip a / (pi D)` relation).
 fn tip_rpm(m: &Model, mach: f64, d: f64) -> f64 {
-    60.0 * mach * m.atmo.a / (PI * d.max(1e-3))
+    crate::physics::rotor::rpm_at_tip_speed(mach * m.atmo.a, d.max(1e-3))
+}
+
+/// Static thrust [N] of the forward-flight propeller when it spins at the lowest full-throttle
+/// speed allowed by [`FW_MIN_PITCH_SPEED_RATIO`] (`n = ratio * V_cr / pitch`). The derived motor
+/// never delivers less than this, whatever the project's static T/W says; `None` for invalid
+/// inputs.
+pub fn fw_cruise_sized_static_thrust(p: &Project, m: &Model) -> Option<f64> {
+    let ok = |x: f64| x.is_finite() && x > 0.0;
+    if !(ok(p.d_prop) && ok(p.prop_pitch) && ok(p.v_cr) && ok(m.atmo.rho)) {
+        return None;
+    }
+    let prop = Propeller::new(p.d_prop, p.prop_pitch, FW_BLADES, p.fm);
+    let n = FW_MIN_PITCH_SPEED_RATIO * p.v_cr / prop.pitch_m;
+    let t = prop.ct(0.0, n) * m.atmo.rho.max(0.1) * n * n * prop.diameter_m.powi(4);
+    ok(t).then_some(t)
 }
 
 /// Build the model for the project's vehicle type. `ov` holds one override set per group
@@ -262,6 +312,8 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, MR_TIP_MACH_LIMIT, d),
                 i_rating: None,
+                rating_margin: p.motor_margin,
+                v_cruise: None,
             },
             &ov[0],
         ));
@@ -282,6 +334,8 @@ pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
                 pack: pack.clone(),
                 rpm_limit: tip_rpm(m, p.m_tip_max, d),
                 i_rating: Some(p.p_max_elec / pack.v_oc),
+                rating_margin: p.motor_margin,
+                v_cruise: Some(p.v_cr),
             },
             &ov[1],
         ));

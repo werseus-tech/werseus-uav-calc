@@ -82,6 +82,8 @@ pub enum Screen {
     Swarm,
     /// Uzman modundaki iz ve beka (RCS / IR / GNSS sapması) sekmesi; merkezde yuvada çizilir.
     Signature,
+    /// Design optimizer tab (drawn in the centre slot).
+    Optimizer,
 }
 
 /// Merkezde görünümün altında yer alan, taşınmamış (başka paketin) içerik yuvası.
@@ -111,6 +113,7 @@ pub enum CenterSlot {
     ThrustStand,
     Swarm,
     Signature,
+    Optimizer,
 }
 
 pub fn screen_for_step(step: StepId, dt: DroneType) -> Screen {
@@ -184,6 +187,7 @@ pub fn screen_for_tab(tab: Tab, dt: DroneType) -> Screen {
         Tab::ThrustStand => Screen::ThrustStand,
         Tab::Swarm => Screen::Swarm,
         Tab::Signature => Screen::Signature,
+        Tab::Optimizer => Screen::Optimizer,
     }
 }
 
@@ -228,6 +232,7 @@ pub fn center_slot(screen: Screen, expert: bool) -> Option<CenterSlot> {
         Screen::ThrustStand => Some(CenterSlot::ThrustStand),
         Screen::Swarm => Some(CenterSlot::Swarm),
         Screen::Signature => Some(CenterSlot::Signature),
+        Screen::Optimizer => Some(CenterSlot::Optimizer),
         _ => None,
     }
 }
@@ -247,6 +252,7 @@ pub fn has_inputs(screen: Screen) -> bool {
             | Screen::FlightSim
             | Screen::Schematic
             | Screen::Signature
+            | Screen::Optimizer
             | Screen::Swarm
             | Screen::ThrustStand
             | Screen::Topology
@@ -288,6 +294,7 @@ pub fn warning_areas(screen: Screen) -> &'static [&'static str] {
         | Screen::Schematic
         | Screen::WindTunnel
         | Screen::Signature
+        | Screen::Optimizer
         | Screen::Swarm
         | Screen::ThrustStand
         | Screen::Topology
@@ -354,6 +361,7 @@ pub fn has_formulas(screen: Screen) -> bool {
             | Screen::Acoustics
             | Screen::MrStructure
             | Screen::Signature
+            | Screen::Optimizer
             | Screen::Swarm
             | Screen::ThrustStand
             | Screen::Topology
@@ -413,6 +421,7 @@ pub fn formulas(
         | Screen::FlightSim
         | Screen::Schematic
         | Screen::Signature
+        | Screen::Optimizer
         | Screen::Swarm
         | Screen::ThrustStand
         | Screen::Topology
@@ -462,6 +471,7 @@ pub fn intro(ui: &mut Ui, screen: Screen) {
         | Screen::Schematic
         | Screen::WindTunnel
         | Screen::Signature
+        | Screen::Optimizer
         | Screen::Swarm
         | Screen::ThrustStand
         | Screen::Topology
@@ -550,6 +560,7 @@ pub fn inputs(ui: &mut Ui, screen: Screen, p: &mut Project, m: &Model, lib: &Lib
         | Screen::Schematic
         | Screen::WindTunnel
         | Screen::Signature
+        | Screen::Optimizer
         | Screen::Swarm
         | Screen::ThrustStand
         | Screen::Topology
@@ -656,6 +667,7 @@ pub fn results(
         | Screen::Schematic
         | Screen::WindTunnel
         | Screen::Signature
+        | Screen::Optimizer
         | Screen::Swarm
         | Screen::ThrustStand
         | Screen::Topology

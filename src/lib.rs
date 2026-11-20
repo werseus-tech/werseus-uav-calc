@@ -17,6 +17,7 @@ pub mod i18n;
 pub mod library;
 pub mod massprops;
 pub mod missionenergy;
+pub mod optimize;
 pub mod physics;
 pub mod project;
 pub mod propcurves;

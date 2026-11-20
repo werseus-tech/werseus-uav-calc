@@ -23,6 +23,7 @@ pub mod mission;
 pub mod missionenergy;
 pub mod mr_structure;
 pub mod multirotor;
+pub mod optimizer;
 pub mod outputs;
 pub mod panel_kit;
 pub mod propcurves;
@@ -108,6 +109,7 @@ pub enum Tab {
     ThrustStand,
     Swarm,
     Signature,
+    Optimizer,
 }
 
 impl Tab {
@@ -148,6 +150,7 @@ impl Tab {
             Tab::ThrustStand => t("tab_thruststand"),
             Tab::Swarm => t("tab_swarm"),
             Tab::Signature => t("tab_signature"),
+            Tab::Optimizer => t("tab_optimizer"),
         }
     }
 
@@ -159,6 +162,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Multirotor,
                 Tab::Weight,
@@ -199,6 +203,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Geometry,
                 Tab::Multirotor,
@@ -245,6 +250,7 @@ impl Tab {
                 Tab::Summary,
                 Tab::Mission,
                 Tab::Regulation,
+                Tab::Optimizer,
                 // 2. Configuration / geometry and sizing
                 Tab::Geometry,
                 Tab::Weight,
@@ -333,6 +339,7 @@ pub struct App {
     pub rel_state: reliability::ReliabilityUi,
     pub dw_state: downwash::DwState,
     pub sig_state: signature::SigState,
+    pub opt_state: optimizer::OptState,
 
     // Topluluk Veritabanı Alanları
     pub db_updating: bool,
@@ -440,6 +447,7 @@ impl App {
             rel_state: reliability::ReliabilityUi::default(),
             dw_state: downwash::DwState::default(),
             sig_state: signature::SigState::default(),
+            opt_state: optimizer::OptState::default(),
             db_updating: false,
             db_cancel_flag: None,
             db_update_rx: None,
@@ -522,6 +530,7 @@ impl App {
             rel_state: reliability::ReliabilityUi::default(),
             dw_state: downwash::DwState::default(),
             sig_state: signature::SigState::default(),
+            opt_state: optimizer::OptState::default(),
             db_updating: false,
             db_cancel_flag: None,
             db_update_rx: None,
@@ -1251,7 +1260,7 @@ mod side_windows_tests;
 mod tests {
     /// Every `Tab` variant, in declaration order. The exhaustive match below makes adding a
     /// variant without updating this list a compile error.
-    const ALL_TABS: [super::Tab; 35] = {
+    const ALL_TABS: [super::Tab; 36] = {
         use super::Tab::*;
         [
             Summary,
@@ -1289,6 +1298,7 @@ mod tests {
             ThrustStand,
             Swarm,
             Signature,
+            Optimizer,
         ]
     };
 
@@ -1301,7 +1311,7 @@ mod tests {
             | FlightSim | PropCurves | StructFea | ComputeBudget | Acoustics | ThermalPower
             | Regulation | Library | ControlTuning | Bom | Reliability | MissionEnergy | RfEmi
             | FlightLog | SensorFov | Downwash | Wiring | Topology | ThrustStand | Swarm
-            | Signature => {}
+            | Signature | Optimizer => {}
         }
     }
 

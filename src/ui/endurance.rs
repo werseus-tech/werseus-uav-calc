@@ -6,7 +6,7 @@ use super::step_ui::{self, TableRow, card, cards};
 use super::{theme, widgets::*};
 use crate::calc::Model;
 use crate::calc::performance::{self, PerfPoint};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::project::Project;
 use egui::Ui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points, VLine};
@@ -65,7 +65,7 @@ pub fn inputs(ui: &mut Ui, p: &mut Project, _m: &Model) {
 }
 
 /// Sağ panel: batarya kapasitesi ve hız noktaları performans tablosu.
-pub fn results(ui: &mut Ui, _p: &mut Project, m: &Model) {
+pub fn results(ui: &mut Ui, p: &mut Project, m: &Model) {
     section_header(ui, t("end.section_batt_capacity"));
     cards(
         ui,
@@ -116,6 +116,7 @@ pub fn results(ui: &mut Ui, _p: &mut Project, m: &Model) {
         })
         .collect();
     cards(ui, &summary);
+    prop_model_compare(ui, p, m);
     let rows: Vec<TableRow> = pts
         .iter()
         .map(|(nm, pt)| TableRow {
@@ -159,6 +160,62 @@ pub fn results(ui: &mut Ui, _p: &mut Project, m: &Model) {
         &rows,
         Some(t("end.table_note")),
     );
+}
+
+/// The main flight time (fixed-wing cruise, multirotor hover) from the constant-efficiency
+/// estimate and from the motor-propeller model side by side, with the reasons for the
+/// difference. Shared by the Endurance tab and the Multirotor tab.
+pub fn prop_model_compare(ui: &mut Ui, p: &Project, m: &Model) {
+    use super::step_ui::CardExt;
+    use crate::propcurves::{ModeKind, endurance_compare};
+    let Some(c) = endurance_compare(p, m) else {
+        return;
+    };
+    let mode = if c.kind == ModeKind::Hover {
+        t("end.cmp.hover")
+    } else {
+        t("end.cmp.cruise")
+    };
+    section_header(ui, t("end.cmp.section"));
+    let n = |x: Option<f64>, dec: usize| x.map_or_else(|| "—".to_string(), |v| fmt(v, dec));
+    cards(
+        ui,
+        &[
+            card(
+                t("end.cmp.constant"),
+                fmt(c.constant_eff_min, 0),
+                t("ui.unit.min"),
+                t("end.cmp.constant.desc"),
+            )
+            .d(mode),
+            card(
+                t("end.cmp.prop_model"),
+                n(c.prop_model_min, 0),
+                t("ui.unit.min"),
+                t("end.cmp.prop_model.desc"),
+            )
+            .d(mode),
+        ],
+    );
+    let sag_pct = c.sag_factor.map(|s| (s - 1.0) * 100.0);
+    let note = match (c.prop_model_min, c.kind) {
+        (None, _) => t("end.cmp.unreachable").to_string(),
+        (Some(_), ModeKind::Hover) => tf(
+            "end.cmp.note_mr",
+            &[n(c.eta_motor, 2), fmt(c.eta_motor_input, 2), n(sag_pct, 1)],
+        ),
+        (Some(_), _) => tf(
+            "end.cmp.note_fw",
+            &[
+                n(c.eta_prop, 2),
+                n(c.eta_prop_input, 2),
+                n(c.eta_motor, 2),
+                fmt(c.eta_motor_input, 2),
+                n(sag_pct, 1),
+            ],
+        ),
+    };
+    step_ui::note(ui, &note);
 }
 
 /// Merkez görünüm grafiği: gereken güç ve havada kalma/menzil – hız eğrileri.

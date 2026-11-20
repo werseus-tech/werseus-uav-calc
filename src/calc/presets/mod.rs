@@ -464,7 +464,8 @@ pub fn kmh(ms: f64) -> f64 {
 
 /// En yakın tam inç [m] (pervane çapı/hatvesi için).
 pub fn round_to_inch(d_m: f64) -> f64 {
-    (d_m / 0.0254).round().max(1.0) * 0.0254
+    use crate::physics::constants::INCH;
+    (d_m / INCH).round().max(1.0) * INCH
 }
 
 #[cfg(test)]
