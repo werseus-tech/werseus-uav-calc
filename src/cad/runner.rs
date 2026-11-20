@@ -743,9 +743,13 @@ mod win_job {
 
     impl WinJobObject {
         /// Kapatildiginda atanan tum surec agacini sonlandiran bir Job Object olusturur.
+        /// Bilinçli karar: normal cikista veya dususte `WinJobObject` drop edildiginde
+        /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kalan alt/torun surecleri de otomatik temizler.
         pub(super) fn new_kill_on_close() -> Option<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if handle.is_null() {
+                let err = std::io::Error::last_os_error();
+                eprintln!("WinJobObject CreateJobObjectW failed: {err}");
                 return None;
             }
             let job = Self { handle };
@@ -760,6 +764,8 @@ mod win_job {
                 )
             };
             if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                eprintln!("WinJobObject SetInformationJobObject failed: {err}");
                 return None;
             }
             Some(job)
@@ -794,16 +800,17 @@ mod win_job {
 /// Sureci (ve Windows'ta alt sureclerini) sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
 #[cfg(windows)]
 fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJobObject>) {
-    if job.is_some_and(win_job::WinJobObject::terminate) {
-        let _ = child.wait();
-        return;
-    }
+    let terminated_by_job = job.is_some_and(win_job::WinJobObject::terminate);
+    // Best-effort taskkill even when TerminateJobObject succeeded so any grandchild spawned
+    // in the narrow window between Child::spawn() and AssignProcessToJobObject() is reaped.
     let _ = new_command("taskkill")
         .args(["/PID", &child.id().to_string(), "/T", "/F"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    let _ = child.kill();
+    if !terminated_by_job {
+        let _ = child.kill();
+    }
     let _ = child.wait();
 }
 

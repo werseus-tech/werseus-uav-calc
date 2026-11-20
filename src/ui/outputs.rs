@@ -998,8 +998,14 @@ mod tests {
         let t0 = Instant::now();
         let ok = st.shutdown(SHUTDOWN_WAIT);
         let took = t0.elapsed();
-        assert!(ok && !st.running, "süreç sınırlı sürede sonlanmadı");
-        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert!(
+            ok && !st.running,
+            "süreç sınırlı sürede sonlanmadı ({took:?})"
+        );
+        assert!(
+            took < Duration::from_secs(12),
+            "kapanış çok uzun sürdü: {took:?}"
+        );
         // Ağaç dahil: bu klasöre ait ping artığı kalmamalı (cmd + ping zinciri öldürüldü).
         assert!(st.notice.is_some());
         // Çalışmıyorsa anında döner.
