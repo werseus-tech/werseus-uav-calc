@@ -7,6 +7,7 @@ pub mod calc;
 pub mod calibration;
 pub mod competition;
 pub mod computebudget;
+pub mod control_surface;
 pub mod controltuning;
 pub mod db;
 pub mod downwash;
