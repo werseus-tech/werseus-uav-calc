@@ -137,6 +137,18 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
     ("Hover Throttle Estimate", "Askı Gaz Tahmini"),
     ("Hover Endurance Time", "Askıda Kalma Süresi"),
     (
+        "Battery Delivery Factor (cruise)",
+        "Batarya Teslim Katsayısı (seyir)",
+    ),
+    (
+        "Battery Delivery Factor (hover)",
+        "Batarya Teslim Katsayısı (askı)",
+    ),
+    (
+        "k_bat = (∫ OCV(SoC) dQ − I²R loss) / E_usable; chemistry OCV curve and pack resistance",
+        "k_bat = (∫ OCV(SoC) dQ − I²R kaybı) / E_kul; kimya OCV eğrisi ve paket direnci",
+    ),
+    (
         "Center of Gravity (from Nose)",
         "Ağırlık Merkezi (Burundan)",
     ),
@@ -322,8 +334,8 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
         "P_toplam = P_itki,el + P_otel (aviyonik)",
     ),
     (
-        "t = (E_usable [Wh] / P_total [W]) · 60 min",
-        "t_uçuş = (E_usable [Wh] / P_total [W]) · 60 dk",
+        "t = (E_usable [Wh] · k_bat / P_total [W]) · 60 min",
+        "t_uçuş = (E_usable [Wh] · k_bat / P_total [W]) · 60 dk",
     ),
     (
         "R = V_cr · t (still-air level-flight range)",
@@ -364,8 +376,8 @@ pub(crate) const PAIRS: &[(&str, &str)] = &[
         "Gaz ≈ √(T_hover / T_max) = √(1 / (T/W))",
     ),
     (
-        "t = (E_usable [Wh] / P_hover [W]) · 60 min",
-        "t_askı = (E_usable [Wh] / P_hover [W]) · 60 dk",
+        "t = (E_usable [Wh] · k_bat / P_hover [W]) · 60 min",
+        "t_askı = (E_usable [Wh] · k_bat / P_hover [W]) · 60 dk",
     ),
     (
         "Balance of component masses and moment arms",

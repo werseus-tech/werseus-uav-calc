@@ -152,6 +152,9 @@ pub struct Battery {
     pub p_standby_lift: f64,
     /// Internal resistance of the whole pack [ohm] (voltage sag under load).
     pub r_ohm: f64,
+    /// Pack model: open-circuit voltage curve of the cell chemistry and the capacity
+    /// ([`crate::physics::battery`]); its resistance equals `r_ohm`.
+    pub pack: crate::physics::battery::PackModel,
 }
 
 #[derive(Clone, Debug)]
@@ -587,19 +590,29 @@ impl VehicleParams {
             wing,
             rotors,
             contacts,
-            battery: Battery {
-                v_nom: fp(m.weight.pack_voltage, 14.8),
-                energy_wh: fp(m.weight.pack_wh, 50.0) * cal_cap_scale,
-                dod: fp(p.dod, 0.8).min(1.0),
-                p_hotel: (finite_or(p.p_hotel, 5.0) + cal_standby_w).max(0.0),
-                p_standby_lift: finite_or(cal_standby_lift_w, 0.0),
-                r_ohm: setup
+            battery: {
+                let r_ohm = setup
                     .lift
                     .as_ref()
                     .or(setup.forward.as_ref())
                     .map(|u| u.pack.r_ohm)
                     .filter(|r| r.is_finite() && *r >= 0.0)
-                    .unwrap_or(0.0),
+                    .unwrap_or(0.0);
+                let v_nom = fp(m.weight.pack_voltage, 14.8);
+                let energy_wh = fp(m.weight.pack_wh, 50.0) * cal_cap_scale;
+                let mut pack = crate::physics::battery::PackModel { r_ohm, ..m.battery };
+                if !(pack.capacity_ah.is_finite() && pack.capacity_ah > 0.0) {
+                    pack.capacity_ah = energy_wh / v_nom;
+                }
+                Battery {
+                    v_nom,
+                    energy_wh,
+                    dod: fp(p.dod, 0.8).min(1.0),
+                    p_hotel: (finite_or(p.p_hotel, 5.0) + cal_standby_w).max(0.0),
+                    p_standby_lift: finite_or(cal_standby_lift_w, 0.0),
+                    r_ohm,
+                    pack,
+                }
             },
             drag_area,
             payload_mass: finite_or(p.m_payload, 0.0).clamp(0.0, 0.8 * mass),

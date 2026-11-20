@@ -3,9 +3,12 @@
 //!
 //! Each test flies the simulator (headless, fixed 400 Hz step) through a standard manoeuvre
 //! and compares the measured value with the design calculation at the same air density
-//! ([`super::reference::calc_reference`]). The calculations assume the pack's nominal voltage,
-//! so the simulated pack is set to the state of charge where its open-circuit voltage is
-//! nominal ([`SOC_NOMINAL_VOLTAGE`]).
+//! ([`super::reference::calc_reference`]). The calculated operating points (throttle, power)
+//! assume the pack's nominal voltage, so the simulated pack is set to the state of charge where
+//! its open-circuit voltage is nominal ([`Sim::soc_nominal_voltage`]). Flight times are
+//! measured over the whole discharge instead: the simulator flies the same condition at
+//! several states of charge on its OCV curve and the time is integrated from the battery
+//! current it draws ([`sim_endurance_min`]).
 //!
 //! Measurement methods:
 //! * Climb and glide use the energy method: with the altitude held (stabilised mode, pitch
@@ -17,7 +20,6 @@
 //!   until the wing stalls; the stall speed is the lowest airspeed reached before the sink
 //!   rate builds up.
 use super::reference::{CalcReference, calc_reference};
-use super::world::SOC_NOMINAL_VOLTAGE;
 use super::*;
 use crate::calc::atmosphere::G;
 use crate::calc::{Library, Model};
@@ -64,8 +66,47 @@ fn check(what: &str, sim: f64, calc: f64, tol: f64) {
 fn fw_air(p: &Project, m: &Model, field_elevation: f64) -> Sim {
     let mut sim = sim_for_project(p, m, StartPosition::Air);
     sim.set_atmosphere(field_elevation, 0.0);
-    sim.set_soc(SOC_NOMINAL_VOLTAGE);
+    sim.set_soc(sim.soc_nominal_voltage());
     sim
+}
+
+/// Flight-time tolerance: the simulator integrates the discharge over its own OCV curve and
+/// sag at [`SOC_SAMPLES`] states of charge, the calculation over the same battery model in
+/// closed form, so they agree closely (found within 0.5 %; the old nominal-voltage
+/// comparison needed 10 %).
+const TIME_TOL: f64 = 0.03;
+
+/// States of charge sampled over the discharge by [`sim_endurance_min`].
+const SOC_SAMPLES: usize = 4;
+
+/// Flight time [min] from a full pack down to the depth of discharge, measured in the
+/// simulator: a fresh copy of `start` is set to `SOC_SAMPLES` states of charge (midpoints of
+/// equal charge slices), `measure` flies the condition and returns the mean battery current,
+/// and `t = sum(Q dSoC / I)`. The open-circuit voltage curve, the sag and the operating point
+/// at each state of charge are the simulator's own.
+fn sim_endurance_min(start: &Sim, measure: impl Fn(&mut Sim) -> f64) -> f64 {
+    let b = &start.params.battery;
+    let dq = b.pack.capacity_ah * b.dod / SOC_SAMPLES as f64;
+    let mut t_h = 0.0;
+    for k in 0..SOC_SAMPLES {
+        let soc = 1.0 - (k as f64 + 0.5) / SOC_SAMPLES as f64 * b.dod;
+        let mut sim = start.clone();
+        sim.set_soc(soc);
+        t_h += dq / measure(&mut sim);
+    }
+    t_h * 60.0
+}
+
+/// Mean battery current [A] over `secs` after `settle` seconds with the current inputs.
+fn mean_current(sim: &mut Sim, settle: f64, secs: f64) -> f64 {
+    run(sim, settle);
+    let n = (secs / DT) as usize;
+    let mut i = 0.0;
+    for _ in 0..n {
+        sim.step();
+        i += sim.telemetry.current;
+    }
+    i / n as f64
 }
 
 fn reference(p: &Project, m: &Model, sim: &Sim) -> CalcReference {
@@ -115,13 +156,12 @@ fn fixed_wing_cruise_power_and_endurance_match_calc() {
         r.cruise_power_const_w.unwrap(),
         0.20,
     );
-    let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
-    let t_sim = usable / power * 60.0;
+    let t_sim = sim_endurance_min(&fw_air(&p, &m, p.h), |s| mean_current(s, 4.0, 3.0));
     check(
         "FW cruise endurance [min]",
         t_sim,
         r.cruise_time_min.unwrap(),
-        0.10,
+        TIME_TOL,
     );
 }
 
@@ -231,7 +271,7 @@ fn fixed_wing_takeoff_roll_matches_calc() {
         TakeoffMode::Runway,
         EnvironmentKind::Runway,
     );
-    sim.set_soc(SOC_NOMINAL_VOLTAGE);
+    sim.set_soc(sim.soc_nominal_voltage());
     let r = reference(&p, &m, &sim);
     let fw = r.fw.unwrap();
     sim.mode = ControlMode::Stabilized;
@@ -267,11 +307,17 @@ fn fixed_wing_takeoff_roll_matches_calc() {
     );
 }
 
-/// Steady hover of an airborne multirotor start on a nominal-voltage pack.
-fn hover(p: &Project, m: &Model, field_elevation: f64) -> (Sim, f64, f64) {
+/// Airborne multirotor start at `field_elevation` (full pack, not yet flown).
+fn hover_start(p: &Project, m: &Model, field_elevation: f64) -> Sim {
     let mut sim = sim_for_project(p, m, StartPosition::Air);
     sim.set_atmosphere(field_elevation, 0.0);
-    sim.set_soc(SOC_NOMINAL_VOLTAGE);
+    sim
+}
+
+/// Steady hover of an airborne multirotor start on a nominal-voltage pack.
+fn hover(p: &Project, m: &Model, field_elevation: f64) -> (Sim, f64, f64) {
+    let mut sim = hover_start(p, m, field_elevation);
+    sim.set_soc(sim.soc_nominal_voltage());
     run(&mut sim, 5.0);
     let n = (5.0 / DT) as usize;
     let (mut pw, mut duty) = (0.0, 0.0);
@@ -306,12 +352,12 @@ fn multirotor_hover_throttle_power_and_endurance_match_calc() {
         r.hover_power_const_w.unwrap(),
         0.10,
     );
-    let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
+    let start = hover_start(&p, &m, p.h);
     check(
         "MR hover endurance [min]",
-        usable / power * 60.0,
+        sim_endurance_min(&start, |s| mean_current(s, 4.0, 3.0)),
         r.hover_time_min.unwrap(),
-        0.10,
+        TIME_TOL,
     );
 }
 
@@ -319,7 +365,7 @@ fn multirotor_hover_throttle_power_and_endurance_match_calc() {
 fn multirotor_forward_flight_power_matches_calc() {
     let (p, m) = quad();
     let mut sim = sim_for_project(&p, &m, StartPosition::Air);
-    sim.set_soc(SOC_NOMINAL_VOLTAGE);
+    sim.set_soc(sim.soc_nominal_voltage());
     sim.mode = ControlMode::Stabilized;
     sim.input.throttle = 0.5;
     let v_target = p.mr_v_cruise;
@@ -364,7 +410,7 @@ fn altitude_lowers_thrust_climb_and_flight_time_like_the_calc() {
             EnvironmentKind::Runway,
         );
         ground.set_atmosphere(fe, 0.0);
-        ground.set_soc(SOC_NOMINAL_VOLTAGE);
+        ground.set_soc(ground.soc_nominal_voltage());
         ground.brakes = 1.0;
         ground.input.throttle = 1.0;
         run(&mut ground, 1.5);
@@ -394,16 +440,12 @@ fn altitude_lowers_thrust_climb_and_flight_time_like_the_calc() {
             0.15,
         );
         // Flight time at the cruise speed.
-        let mut sim = fw_air(&p, &m, fe);
-        run(&mut sim, 8.0);
-        let power = sim.telemetry.power;
-        let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
-        let t = usable / power * 60.0;
+        let t = sim_endurance_min(&fw_air(&p, &m, fe), |s| mean_current(s, 4.0, 3.0));
         check(
             &format!("FW cruise flight time at {fe:.0} m [min]"),
             t,
             r.cruise_time_min.unwrap(),
-            0.10,
+            TIME_TOL,
         );
         rows.push((ground.rho(), thrust, rc, t));
     }
@@ -422,15 +464,14 @@ fn altitude_lowers_thrust_climb_and_flight_time_like_the_calc() {
     let (pq, mq) = quad();
     let mut times = Vec::new();
     for fe in [0.0, 3000.0] {
-        let (sim, power, _) = hover(&pq, &mq, fe);
-        let r = reference(&pq, &mq, &sim);
-        let usable = sim.params.battery.energy_wh * sim.params.battery.dod;
-        let t = usable / power * 60.0;
+        let start = hover_start(&pq, &mq, fe);
+        let r = reference(&pq, &mq, &start);
+        let t = sim_endurance_min(&start, |s| mean_current(s, 4.0, 3.0));
         check(
             &format!("MR hover time at {fe:.0} m [min]"),
             t,
             r.hover_time_min.unwrap(),
-            0.10,
+            TIME_TOL,
         );
         times.push(t);
     }
@@ -466,7 +507,7 @@ fn hot_day_lowers_density_and_raises_hover_power() {
     let (std_sim, p_std, d_std) = hover(&p, &m, p.h);
     let mut hot = sim_for_project(&p, &m, StartPosition::Air);
     hot.set_atmosphere(p.h, 25.0);
-    hot.set_soc(SOC_NOMINAL_VOLTAGE);
+    hot.set_soc(hot.soc_nominal_voltage());
     run(&mut hot, 10.0);
     assert_eq!(hot.status, FlightStatus::Airborne);
     assert!(

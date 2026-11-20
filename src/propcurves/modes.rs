@@ -19,9 +19,11 @@
 //!   Multirotor: the speed where the tilted thrust vector balances weight and parasite drag at
 //!   full throttle, limited to 90 % of the propeller's zero-thrust (pitch) speed; attitude
 //!   limits are ignored; the rotor inflow at the tilted attitude is included.
-//! * Hotel load (avionics and payload power) is added to every mode. Energy is the usable pack
-//!   energy (capacity x depth of discharge); the time is computed from the power drawn from the cells (open-circuit voltage times
-//!   battery current), so the pack resistance loss is included.
+//! * Hotel load (avionics and payload power) is added to every mode. The time is a
+//!   constant-power discharge of the pack from full down to the depth of discharge, over the
+//!   open-circuit voltage curve of the cell chemistry with the pack resistance
+//!   ([`crate::physics::battery`]), so the pack resistance loss is included. The operating
+//!   point (throttle, current) itself is solved at the nominal pack voltage.
 
 use super::model::PropUnit;
 use super::setup::Setup;
@@ -105,18 +107,26 @@ pub struct FlightSummary {
     pub v_max_ms: Option<f64>,
 }
 
-fn minutes(e_wh: f64, p_w: f64) -> Option<f64> {
-    (e_wh.is_finite() && p_w.is_finite() && p_w > 1e-9).then(|| e_wh / p_w * 60.0)
+/// Minutes the pack (resistance of `unit`) holds the constant load power `p_w` [W] down to
+/// the depth of discharge `dod`.
+fn minutes(m: &Model, unit: &PropUnit, dod: f64, p_w: f64) -> Option<f64> {
+    let pack = crate::physics::battery::PackModel {
+        r_ohm: unit.pack.r_ohm,
+        ..m.battery
+    };
+    let t = pack.constant_power_hours(p_w, dod.clamp(0.0, 1.0)) * 60.0;
+    (t.is_finite() && t > 0.0).then_some(t)
 }
 
 /// Fill in a mode from a solved throttle on `unit` at airspeed `v`.
 fn solved(
     kind: ModeKind,
+    m: &Model,
+    dod: f64,
     unit: &PropUnit,
     throttle: f64,
     v: f64,
     hotel_w: f64,
-    e_wh: f64,
 ) -> ModeResult {
     let op = unit.operating_point(throttle, v);
     let n = unit.n_motors as f64;
@@ -126,12 +136,9 @@ fn solved(
     r.airspeed_ms = Some(v);
     r.current_a = Some(n * op.i_bat_a);
     r.power_w = Some(power);
-    // The usable energy is open-circuit (charge x nominal voltage), so the time follows from
-    // the power drawn from the cells: open-circuit voltage times the total battery current,
-    // which includes the heat lost in the pack resistance. The hotel load is a constant power
-    // on the loaded bus, so it draws `hotel_w / v_bus` of current.
-    let i_total = n * op.i_bat_a + hotel_w / op.v_bus.max(0.1);
-    r.time_min = minutes(e_wh, unit.pack.v_oc * i_total);
+    // Motors and hotel load draw a constant power from the bus; the pack delivers it over its
+    // OCV curve minus the sag, so the resistive loss in the pack is included.
+    r.time_min = minutes(m, unit, dod, power);
     r
 }
 
@@ -220,14 +227,7 @@ pub(super) fn multirotor_v_max(lift: &PropUnit, weight_n: f64, f_area: f64) -> O
 pub fn lift_hover(p: &Project, m: &Model, lift: &PropUnit) -> ModeResult {
     match lift.throttle_for_thrust(m.mr.t_hover_motor, 0.0) {
         Some(d) => {
-            let mut r = solved(
-                ModeKind::Hover,
-                lift,
-                d,
-                0.0,
-                p.p_hotel.max(0.0),
-                m.mr.e_usable_wh,
-            );
+            let mut r = solved(ModeKind::Hover, m, p.dod, lift, d, 0.0, p.p_hotel.max(0.0));
             r.reference_time_min = Some(m.mr.hover_endurance_min);
             r
         }
@@ -252,8 +252,15 @@ pub fn forward_cruise_with(
     let t_req = perf.w / performance::at_speed(p.v_cr, perf).ld;
     match fwd.throttle_for_thrust(t_req, p.v_cr) {
         Some(d) => {
-            let e_fw = m.weight.pack_wh * p.dod;
-            let mut r = solved(ModeKind::Cruise, fwd, d, p.v_cr, p.p_hotel.max(0.0), e_fw);
+            let mut r = solved(
+                ModeKind::Cruise,
+                m,
+                p.dod,
+                fwd,
+                d,
+                p.v_cr,
+                p.p_hotel.max(0.0),
+            );
             r.reference_time_min = Some(performance::at_speed(p.v_cr, perf).endurance_min());
             r
         }
@@ -264,7 +271,6 @@ pub fn forward_cruise_with(
 /// Compute the three flight modes and the maximum speed for the project's vehicle.
 pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
     let hotel = p.p_hotel.max(0.0);
-    let e_fw = m.weight.pack_wh * p.dod;
     let mut hover = ModeResult::blank(ModeKind::Hover, ModeStatus::NotApplicable);
     let mut aggr = ModeResult::blank(ModeKind::Aggressive, ModeStatus::Unreachable);
     let mut cruise = ModeResult::blank(ModeKind::Cruise, ModeStatus::Unreachable);
@@ -273,13 +279,12 @@ pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
     // Lift group: hover, and for a pure multirotor also aggressive, cruise and maximum speed.
     if let (true, Some(lift)) = (p.drone_type.is_multirotor(), setup.lift.as_ref()) {
         let n = lift.n_motors as f64;
-        let e_mr = m.mr.e_usable_wh;
         hover = lift_hover(p, m, lift);
         let d_hover = hover.throttle;
         if p.drone_type == DroneType::Multirotor {
             if let Some(dh) = d_hover {
                 let d_a = (AGGRESSIVE_HOVER_FACTOR * dh).clamp(AGGRESSIVE_THROTTLE_MR_MIN, 1.0);
-                aggr = solved(ModeKind::Aggressive, lift, d_a, 0.0, hotel, e_mr);
+                aggr = solved(ModeKind::Aggressive, m, p.dod, lift, d_a, 0.0, hotel);
             }
             // Cruise: existing forward-flight power, throttle by inverting the model.
             let p_motors = m.mr.p_total_cruise - hotel;
@@ -316,7 +321,7 @@ pub fn flight_summary(p: &Project, m: &Model, setup: &Setup) -> FlightSummary {
         let d_cruise = cruise.throttle.unwrap_or(1.0);
         let d_a = (AGGRESSIVE_CRUISE_FACTOR * d_cruise).clamp(AGGRESSIVE_THROTTLE_FW_MIN, 1.0);
         if let Some(v) = level_speed(fwd, d_a, &drag, v_start) {
-            aggr = solved(ModeKind::Aggressive, fwd, d_a, v, hotel, e_fw);
+            aggr = solved(ModeKind::Aggressive, m, p.dod, fwd, d_a, v, hotel);
         }
         v_max = level_speed(fwd, 1.0, &drag, v_start);
     }

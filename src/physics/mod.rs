@@ -2,9 +2,10 @@
 //! Shared physics constants and engineering formulas.
 //!
 //! All shared physical constants, standard atmosphere re-exports, rotor RPM/Kv relations,
-//! actuator-disk momentum theory, and copper AWG wire properties live in this module so every
+//! actuator-disk momentum theory, the battery open-circuit voltage model, and copper AWG wire properties live in this module so every
 //! analysis tab agrees on a single source of truth.
 
+pub mod battery;
 pub mod constants;
 pub mod momentum;
 pub mod rotor;

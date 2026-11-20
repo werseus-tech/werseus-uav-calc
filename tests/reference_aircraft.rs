@@ -12,6 +12,25 @@ use werseus_uav_calc::calc::{Library, evaluate};
 use werseus_uav_calc::physics::constants::{CT_DEFAULT, G0, RHO0};
 use werseus_uav_calc::project::{DroneType, Project, load_example};
 
+/// Constant-power discharge time [h] of the `R0` battery model (`V = OCV(SoC) - I R0`),
+/// integrated independently of the app's implementation (fine midpoint rule, own table
+/// interpolation): `t = Q * integral(dSoC / I)` with `I` the smaller root of
+/// `R0 I^2 - OCV I + P = 0` (G. L. Plett, *Battery Management Systems, Vol. I*, ch. 2).
+fn r0_discharge_hours(table: &[f64; 21], n_s: f64, cap_ah: f64, r: f64, p: f64, dod: f64) -> f64 {
+    let n = 4000;
+    let ds = dod / n as f64;
+    let mut t = 0.0;
+    for k in 0..n {
+        let soc = 1.0 - (k as f64 + 0.5) * ds;
+        let x = soc / 0.05;
+        let i0 = (x.floor() as usize).min(19);
+        let ocv = n_s * (table[i0] + (table[i0 + 1] - table[i0]) * (x - i0 as f64));
+        let i = (ocv - (ocv * ocv - 4.0 * r * p).sqrt()) / (2.0 * r);
+        t += cap_ah * ds / i;
+    }
+    t
+}
+
 fn assert_rel_near(actual: f64, expected: f64, rel_tol: f64, label: &str) {
     let rel = ((actual - expected) / expected).abs();
     assert!(
@@ -76,7 +95,24 @@ fn reference_450_quadcopter_hover_momentum_theory() {
     let expected_p_shaft_total = expected_p_ideal_total / 0.65;
     let expected_p_elec_total = expected_p_shaft_total / (0.85 * 0.95);
     let expected_p_total_hover = expected_p_elec_total + 8.0;
-    let expected_endurance_min = (74.0 * 0.80 / expected_p_total_hover) * 60.0;
+    // Battery: 4S LiPo on the LiPo OCV curve, R0 from a 10 % cell sag at the 100 A limit.
+    let r_pack = 4.0 * 0.10 * 3.7 / 100.0;
+    let expected_endurance_min = r0_discharge_hours(
+        &werseus_uav_calc::physics::battery::OCV_LIPO,
+        4.0,
+        5.0,
+        r_pack,
+        expected_p_total_hover,
+        0.80,
+    ) * 60.0;
+    // Sanity bound against the classic nominal-energy formula `E_nom DoD / P`: the rested
+    // LiPo curve over the top 80 % lies above 3.7 V, the sag takes a little back.
+    let classic_min = (74.0 * 0.80 / expected_p_total_hover) * 60.0;
+    let ratio = expected_endurance_min / classic_min;
+    assert!(
+        (1.0..1.08).contains(&ratio),
+        "OCV / nominal endurance {ratio}"
+    );
     let expected_rpm_hover =
         (expected_t_motor / (CT_DEFAULT * RHO0 * 0.254_f64.powi(4))).sqrt() * 60.0;
 
@@ -202,10 +238,29 @@ fn reference_fixed_wing_trainer_aerodynamics_and_range() {
     assert_rel_near(m.perf_cr.ld, ld_cr_expected, 1e-3, "FW cruise L/D");
 
     // Electric Breguet range with hotel load:
-    // R = (E_usable / W) * eta_pt * (L/D) / (1 + P_hotel / P_prop_elec)
-    let e_usable_j = m.weight.pack_wh * p.dod * 3600.0;
+    // R = (E_usable / W) * eta_pt * (L/D) / (1 + P_hotel / P_prop_elec),
+    // with E_usable the energy the battery delivers at the cruise power: Li-ion NMC OCV
+    // curve over the depth of discharge minus the R0 loss (10 % cell sag at the cell limit).
     let eta_pt = p.eta_esc * p.eta_mot * p.eta_p_cr;
     let p_prop_elec = (m.weight.w * p.v_cr / ld_cr_expected) / eta_pt;
+    let p_total = p_prop_elec + p.p_hotel;
+    let (n_s, n_p) = (p.n_series as f64, p.n_parallel as f64);
+    let r_pack = 0.10 * m.cell.nominal_v / m.cell.max_cont_a * n_s / n_p;
+    let t_h = r0_discharge_hours(
+        &werseus_uav_calc::physics::battery::OCV_NMC,
+        n_s,
+        n_p * m.cell.capacity_ah,
+        r_pack,
+        p_total,
+        p.dod,
+    );
+    let e_usable_j = p_total * t_h * 3600.0;
+    let classic_j = m.weight.pack_wh * p.dod * 3600.0;
+    assert!(
+        (1.0..1.09).contains(&(e_usable_j / classic_j)),
+        "OCV / nominal energy {}",
+        e_usable_j / classic_j
+    );
     let range_m_expected =
         (e_usable_j / m.weight.w) * eta_pt * ld_cr_expected / (1.0 + p.p_hotel / p_prop_elec);
     assert_rel_near(

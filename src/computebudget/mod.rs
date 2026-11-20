@@ -20,9 +20,12 @@ pub fn baseline_from_model(dt: DroneType, m: &Model) -> Option<Baseline> {
         DroneType::Multirotor => {
             let r = &m.mr;
             let p_hotel_w = (r.p_total_hover - r.p_elec_hover_total).max(0.0);
-            (ok(r.e_usable_wh) && ok(r.p_elec_hover_total) && ok(r.m_mtow)).then_some(
+            // Energy the pack delivers at the hover power (OCV curve minus the pack
+            // resistance loss), so the baseline time equals the Multirotor tab's hover time.
+            let e_hover_wh = r.hover_endurance_min / 60.0 * r.p_total_hover;
+            (ok(e_hover_wh) && ok(r.p_elec_hover_total) && ok(r.m_mtow)).then_some(
                 Baseline::Rotor {
-                    e_usable_wh: r.e_usable_wh,
+                    e_usable_wh: e_hover_wh,
                     p_prop_w: r.p_elec_hover_total,
                     p_hotel_w,
                     mass_kg: r.m_mtow,

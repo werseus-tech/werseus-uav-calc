@@ -995,3 +995,34 @@ fn vtol_lift_standby_power_only_with_lift_rotors_running() {
         );
     }
 }
+
+#[test]
+fn battery_follows_the_chemistry_ocv_curve() {
+    let (p, m) = project(Sample::Quad);
+    let mut sim = sim_for_project(&p, &m, StartPosition::Air);
+    let pack = sim.params.battery.pack;
+    assert_eq!(
+        pack,
+        crate::physics::battery::PackModel {
+            r_ohm: sim.params.battery.r_ohm,
+            ..m.battery
+        }
+    );
+    // Full pack: the rested OCV of the chemistry at 100 %, above nominal.
+    assert!((sim.open_circuit_voltage() - pack.ocv(1.0)).abs() < 1e-9);
+    assert!(sim.open_circuit_voltage() > m.weight.pack_voltage);
+    // Nominal state of charge: OCV equals the nominal pack voltage the calculations use.
+    let s_nom = sim.soc_nominal_voltage();
+    sim.set_soc(s_nom);
+    assert!((sim.open_circuit_voltage() - m.weight.pack_voltage).abs() < 1e-6);
+    // The state of charge counts charge: after flying, charge used = capacity x (1 - SoC).
+    sim.set_soc(1.0);
+    for _ in 0..(5.0 / DT) as usize {
+        sim.step();
+    }
+    assert!((sim.charge_used_ah - pack.capacity_ah * (1.0 - sim.soc())).abs() < 1e-9);
+    // Energy drawn from the cells is the OCV integral over the charge used (within the
+    // tiny change of OCV over 5 s).
+    let e_ocv = pack.ocv_energy_wh(sim.soc(), 1.0);
+    assert!((sim.energy_used_wh / e_ocv - 1.0).abs() < 1e-3);
+}

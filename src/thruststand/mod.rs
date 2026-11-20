@@ -50,7 +50,9 @@ impl DesignRef {
                 n_motors: m.mr.n_motors,
                 p_elec_total_w: m.mr.p_elec_hover_total,
                 p_other_w: (m.mr.p_total_hover - m.mr.p_elec_hover_total).max(0.0),
-                e_usable_wh: m.mr.e_usable_wh,
+                // Energy delivered at the design hover power (OCV curve minus the pack
+                // resistance loss), so the what-if time at ratio 1 is the hover time.
+                e_usable_wh: m.mr.hover_endurance_min / 60.0 * m.mr.p_total_hover,
                 hover_endurance_min: m.mr.hover_endurance_min,
                 is_hover: true,
             },

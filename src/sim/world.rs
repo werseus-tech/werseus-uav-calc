@@ -20,13 +20,6 @@ const GEAR_DEFLECTION: f64 = 0.01;
 /// Upper bound of the trim solver's propeller speed relative to the static reference speed
 /// (a propeller unloads and spins faster in forward flight).
 const TRIM_N_MAX: f64 = 2.0;
-/// Open-circuit pack voltage over nominal: `0.88 + 0.26 SOC` (linear Li-ion approximation;
-/// full pack 1.14 x nominal, empty 0.88 x nominal, nominal at [`SOC_NOMINAL_VOLTAGE`]).
-const OCV_EMPTY: f64 = 0.88;
-const OCV_SLOPE: f64 = 0.26;
-/// State of charge at which the open-circuit voltage equals the nominal pack voltage (the
-/// voltage the design calculations use).
-pub const SOC_NOMINAL_VOLTAGE: f64 = (1.0 - OCV_EMPTY) / OCV_SLOPE;
 /// ISA temperature offset range offered for hot / cold days [K].
 pub const ISA_DT_RANGE: (f64, f64) = (-30.0, 30.0);
 /// Spawn height above the terrain for an airborne start, and the clearance kept above the
@@ -215,6 +208,8 @@ pub struct Sim {
     /// Optional wheel brake command in [0, 1].
     pub brakes: f64,
     pub energy_used_wh: f64,
+    /// Charge drawn from the pack [Ah]; the state of charge is `1 - charge / capacity`.
+    pub charge_used_ah: f64,
     pub status: FlightStatus,
     pub failsafe: bool,
     pub payload_dropped: bool,
@@ -262,6 +257,7 @@ impl Sim {
             env: EnvironmentKind::default(),
             brakes: 0.0,
             energy_used_wh: 0.0,
+            charge_used_ah: 0.0,
             status: FlightStatus::OnGround,
             failsafe: false,
             payload_dropped: false,
@@ -297,6 +293,7 @@ impl Sim {
         self.autopilot.reset();
         self.wind = Wind::new(wind_cfg, self.cfg.seed);
         self.energy_used_wh = 0.0;
+        self.charge_used_ah = 0.0;
         self.failsafe = false;
         self.payload_dropped = false;
         self.extra_mass = 0.0;
@@ -340,6 +337,7 @@ impl Sim {
                 self.mode = saved_mode;
                 self.t = 0.0;
                 self.energy_used_wh = 0.0;
+                self.charge_used_ah = 0.0;
                 if has_wing {
                     // Trim values for manual flying (state is restored afterwards).
                     let (st, surf, motors) = (self.state, self.surfaces, self.motor_n.clone());
@@ -476,7 +474,9 @@ impl Sim {
         } else {
             1.0
         };
-        self.energy_used_wh = (1.0 - soc) * self.params.battery.energy_wh;
+        let pack = self.params.battery.pack;
+        self.charge_used_ah = (1.0 - soc) * pack.capacity_ah;
+        self.energy_used_wh = pack.ocv_energy_wh(soc, 1.0);
         if self.status == FlightStatus::Airborne && self.t == 0.0 {
             // An airborne start is re-trimmed for the new pack voltage.
             if self.params.wing.is_some() && self.phase == VtolPhase::Cruise {
@@ -592,9 +592,16 @@ impl Sim {
         self.atmosphere().rho
     }
 
-    /// Open-circuit pack voltage at the current state of charge [V].
+    /// Open-circuit pack voltage at the current state of charge [V] (the OCV curve of the
+    /// cell chemistry, [`crate::physics::battery`]).
     pub fn open_circuit_voltage(&self) -> f64 {
-        self.params.battery.v_nom * (OCV_EMPTY + OCV_SLOPE * self.soc())
+        self.params.battery.pack.ocv(self.soc())
+    }
+
+    /// State of charge at which the open-circuit voltage equals the nominal pack voltage (the
+    /// voltage the design calculations use for the operating point).
+    pub fn soc_nominal_voltage(&self) -> f64 {
+        self.params.battery.pack.nominal_soc()
     }
 
     /// Loaded bus voltage [V]: open-circuit voltage minus the sag over the pack resistance at
@@ -626,7 +633,7 @@ impl Sim {
     }
 
     pub fn soc(&self) -> f64 {
-        (1.0 - self.energy_used_wh / self.params.battery.energy_wh.max(1e-6)).clamp(0.0, 1.0)
+        (1.0 - self.charge_used_ah / self.params.battery.pack.capacity_ah.max(1e-9)).clamp(0.0, 1.0)
     }
 
     /// Loaded battery (bus) voltage [V].
@@ -836,8 +843,9 @@ impl Sim {
             self.update_telemetry();
             return;
         }
-        // Battery: energy drawn from the cells over the step.
+        // Battery: charge and energy drawn from the cells over the step.
         self.energy_used_wh += f1.power.max(0.0) * dt / 3600.0;
+        self.charge_used_ah += f1.current.max(0.0) * dt / 3600.0;
         self.i_batt = f1.current.max(0.0);
         self.record_forces(&s0, &f1);
         self.state = next;

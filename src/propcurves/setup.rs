@@ -13,16 +13,14 @@ use super::model::{
     rth_still_air,
 };
 use crate::calc::Model;
-use crate::calc::custom_battery::BatterySourceKind;
 use crate::project::{DroneType, Project};
 
 /// Pitch to diameter ratio assumed for multirotor propellers (the project stores no pitch).
 pub const MR_PITCH_RATIO: f64 = 0.5;
 /// Blade count assumed for the forward-flight propeller (the project stores none).
 pub const FW_BLADES: u32 = 2;
-/// Pack sag at the cell's continuous current limit, as a fraction of nominal cell voltage,
-/// used when no cell internal resistance is known.
-pub const CELL_SAG_AT_MAX: f64 = 0.10;
+/// Pack sag at the cell's continuous current limit (see [`crate::physics::battery`]).
+pub use crate::physics::battery::CELL_SAG_AT_MAX;
 /// Tip Mach number above which a multirotor rotor is flagged. The project's own limit
 /// (`m_tip_max`) is a fixed-wing propeller input; small multirotor rotors routinely run faster.
 pub const MR_TIP_MACH_LIMIT: f64 = 0.70;
@@ -128,25 +126,15 @@ struct UnitSpec {
 }
 
 /// Pack model from the evaluated project: nominal voltage, capacity and the cell/pack current
-/// limit are the existing values; the internal resistance comes from the custom cell when one
-/// is entered, otherwise from a nominal sag of [`CELL_SAG_AT_MAX`] at the cell current limit.
-fn pack_from(p: &Project, m: &Model) -> Pack {
-    let v_oc = m.weight.pack_voltage.max(1.0);
-    let max_cont = m.prop_in.pack_max_cont_a.max(1.0);
-    let cell = &m.cell;
-    let n_s = (v_oc / cell.nominal_v.max(0.1)).round().max(1.0);
-    let n_p = (max_cont / cell.max_cont_a.max(0.1)).round().max(1.0);
-    let r_cell = match p.battery_source {
-        BatterySourceKind::CustomCell if p.custom_cell.r_int_mohm > 0.0 => {
-            p.custom_cell.r_int_mohm / 1000.0
-        }
-        _ => CELL_SAG_AT_MAX * cell.nominal_v / cell.max_cont_a.max(0.1),
-    };
+/// limit are the existing values; the internal resistance is the model's pack resistance
+/// ([`crate::calc::Model::battery`]: the custom cell's value when one is entered, otherwise a
+/// nominal sag of [`CELL_SAG_AT_MAX`] at the cell current limit).
+fn pack_from(m: &Model) -> Pack {
     Pack {
-        v_oc,
-        r_ohm: n_s * r_cell / n_p,
+        v_oc: m.weight.pack_voltage.max(1.0),
+        r_ohm: m.battery.r_ohm,
         capacity_ah: m.weight.pack_capacity_ah,
-        max_cont_a: max_cont,
+        max_cont_a: m.prop_in.pack_max_cont_a.max(1.0),
     }
 }
 
@@ -290,7 +278,7 @@ pub fn fw_cruise_sized_static_thrust(p: &Project, m: &Model) -> Option<f64> {
 /// Build the model for the project's vehicle type. `ov` holds one override set per group
 /// (`[lift, forward]`).
 pub fn build(p: &Project, m: &Model, ov: &[Overrides; 2]) -> Setup {
-    let pack = pack_from(p, m);
+    let pack = pack_from(m);
     let rho = m.atmo.rho.max(0.1);
     let cal_active = p.calibration.is_active();
     let cal_factors = p.calibration.factors.sanitized();

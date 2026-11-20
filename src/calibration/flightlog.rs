@@ -301,11 +301,14 @@ pub fn fit_flight_log_from_analysis(
         None
     };
 
-    // Battery usable capacity estimation from OCV drop and integrated Wh
+    // Battery usable capacity estimation from the OCV drop and the integrated Wh: the rested
+    // pack voltages at the start and end of the log are mapped to states of charge on the
+    // open-circuit voltage curve of the cell chemistry (`crate::physics::battery`); the share
+    // of the usable OCV energy between them is the fraction of the usable energy that was used.
     let design_usable_wh = if p.drone_type == crate::project::DroneType::Multirotor {
         m.mr.e_usable_wh
     } else {
-        m.weight.pack_wh * p.dod
+        performance::e_usable_j(&m.perf_in) / 3600.0
     };
     let mut used_wh = analysis.overall.used_wh;
     let mut estimated_usable_wh = None;
@@ -315,17 +318,19 @@ pub fn fit_flight_log_from_analysis(
     if let Some(b) = batt.filter(|b| b.has_power) {
         used_wh = b.used_wh;
         if b.used_wh > 0.0 && design_usable_wh > 0.0 {
-            let n_s = (m.weight.pack_voltage / m.cell.nominal_v.max(0.1))
-                .round()
-                .max(1.0);
-            let is_liion =
-                m.cell.chemistry.to_lowercase().contains("ion") || m.cell.nominal_v < 3.65;
-            let v_empty_cell = if is_liion { 3.3 } else { 3.5 };
-            let v_span = n_s * (4.2 - v_empty_cell);
+            let pack = m.battery;
+            let dod = p.dod.clamp(0.05, 1.0);
+            let soc_start = pack.soc_at_ocv(b.v_oc_start);
+            let soc_end = pack.soc_at_ocv(b.v_oc_end);
+            let e_window = pack.usable_ocv_wh(dod);
+            let e_used_ocv = pack.ocv_energy_wh(soc_end, soc_start);
             let dv = b.v_oc_start - b.v_oc_end;
             ocv_drop_v = Some(dv);
-            if dv >= 0.10 * v_span && b.used_wh >= 0.05 * design_usable_wh {
-                let frac = (dv / v_span).clamp(0.05, 1.5);
+            if soc_start - soc_end >= 0.10 * dod
+                && e_window > 0.0
+                && b.used_wh >= 0.05 * design_usable_wh
+            {
+                let frac = (e_used_ocv / e_window).clamp(0.05, 1.5);
                 let est = b.used_wh / frac;
                 estimated_usable_wh = Some(est);
                 battery_capacity_scale = Some(limit(est / design_usable_wh, RANGE_BATTERY));
@@ -423,10 +428,24 @@ mod tests {
         let p_hover = m.mr.p_total_hover * true_power_scale;
         let p_cruise = m.mr.p_total_cruise * true_power_scale;
 
-        // 4S Li-ion pack: v_span = 4 * (4.2 - 3.3) = 3.6 V
-        let n_s = (m.weight.pack_voltage / m.cell.nominal_v).round().max(1.0);
-        let v_span = n_s * (4.2 - 3.3);
-        let e_true = m.mr.e_usable_wh * true_cap_scale;
+        // The real pack has `true_cap_scale` of the design capacity; its rested voltage
+        // follows the OCV curve of the cell chemistry at the state of charge reached.
+        let pack_true = crate::physics::battery::PackModel {
+            capacity_ah: m.battery.capacity_ah * true_cap_scale,
+            ..m.battery
+        };
+        let v_rest = |e_used: f64| {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if pack_true.ocv_energy_wh(mid, 1.0) > e_used {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            pack_true.ocv(0.5 * (lo + hi))
+        };
 
         // 120 s hover + 180 s cruise at p.mr_v_cruise (~20% battery discharge)
         let mut log = synth(300.0, |t| {
@@ -440,7 +459,7 @@ mod tests {
             } else {
                 (p_hover * 120.0 + p_cruise * (t - 120.0)) / 3600.0
             };
-            let v = 4.2 * n_s - v_span * (e_used / e_true);
+            let v = v_rest(e_used);
             (v, pw / v, gs, 25.0)
         });
         // Add airspeed matching cruise speed for cruise detection

@@ -15,20 +15,85 @@ Constants and formulas used by more than one analysis tab live in `src/physics/`
 - `momentum`: actuator-disk (momentum theory) induced velocity and ideal power, in hover,
   axial flight and forward flight.
 - `wire`: copper AWG geometry, resistance at temperature, ampacity and mass per metre.
+- `battery`: open-circuit voltage (OCV) versus state of charge for LiPo, LiHV, Li-ion NMC
+  (18650 / 21700) and LiFePO4, terminal voltage `V = OCV(SoC) − I·R0` and the constant-power
+  discharge time. Every battery voltage and flight time (Endurance and Multirotor tabs,
+  propulsion curves, mission energy, power-system sag, flight-log capacity estimate and the
+  simulator) comes from it. See "Battery model" below.
 
 `tests/no_duplicate_physics.rs` scans `src/` and fails if a gravity or sea-level density
 literal, the AWG diameter formula, the copper resistivity literal or the thrust-to-RPM formula
 reappears outside `src/physics/`. Its allowlist is limited to Excel formula text and a few
 UI unit conversions and display strings.
 
+## Battery model (unreleased, after 0.0.3)
+
+**What changed.** Until 0.0.3 the calculations used the nominal pack energy
+(`nominal voltage × capacity × DoD`) at one fixed voltage, and the simulator used a straight
+line from 0.88 to 1.14 × nominal (a full pack came out about 14 % above nominal). Now the pack
+follows the rested OCV curve of its cell chemistry, and flight times integrate a constant-power
+discharge over that curve with the pack resistance (`R0` model, G. L. Plett, *Battery
+Management Systems, Vol. I*, Artech House 2015, ch. 2):
+
+- usable energy = `capacity × ∫ OCV(SoC) dSoC` over the top `DoD` of the charge;
+- at each state of charge the current is the smaller root of `R0 I² − OCV I + P = 0`, and the
+  time is `capacity × ∫ dSoC / I`.
+
+**Curves and sources.** The curves (21 points, SoC 0…1 in 5 % steps, in
+`src/physics/battery.rs`) are **representative textbook-level rested curves, not a
+measurement of one cell**; they are good to roughly ±30–50 mV in the middle and worse near
+empty:
+
+| Chemistry | Window | Shape and source |
+| --- | --- | --- |
+| LiPo (LiCoO2) | 3.27–4.20 V | Widely published hobby "LiPo resting voltage per state of charge" chart; mid-range shape agrees with the fitted Li-ion polymer OCV of M. Chen, G. A. Rincón-Mora, *IEEE Trans. Energy Conversion* 21(2), 504–511, 2006 |
+| LiHV | 3.27–4.35 V | **No published table used**: the LiPo curve stretched to the 4.35 V charge limit (assumption) |
+| Li-ion NMC (18650 / 21700) | 3.00–4.18 V | Monotone curve without plateau as reported for NMC/graphite in R. Zhang et al., *Chinese J. Mech. Eng.* 31, 65 (2018) and in low-rate manufacturer discharge curves; measured data: CALCE battery group, University of Maryland |
+| LiFePO4 | 2.50–3.45 V | Flat 3.25–3.33 V plateau between 20 % and 85 % with steep ends (Zhang et al. 2018; LFP manufacturer curves) |
+
+The chemistry is read from the cell or pack record's chemistry text (unknown or empty text →
+LiPo, the default of new custom cells and packs). The pack resistance is the custom cell's
+value when entered, otherwise a 10 % sag of the nominal cell voltage at the cell's continuous
+current limit. The power-system tab now uses the same resistance (it used a separate
+per-chemistry `K / capacity` estimate before).
+
+**Effect on results.** All six bundled examples use Molicel P42A Li-ion cells (3.6 V
+nominal). The rested NMC curve over the top 80 % of the charge averages about 3.85 V, so the
+usable energy rises by about 7 %; the pack resistance takes 1–2 % back. Flight times rise by
+4–7 %:
+
+| Example | Endurance tab, cruise [min] | Multirotor tab, hover [min] | Propulsion curves, main mode [min] |
+| --- | --- | --- | --- |
+| fixed_wing_2kg_1600mm | 80.49 → 85.14 (+5.8 %) | — | cruise 69.95 → 74.33 (+6.3 %) |
+| flying_wing_1200mm | 81.40 → 86.10 (+5.8 %) | — | cruise 70.62 → 75.05 (+6.3 %) |
+| hexa_550_x | — | 26.91 → 28.18 (+4.7 %) | hover 24.39 → 25.95 (+6.4 %) |
+| quad_250_x | — | 20.62 → 21.49 (+4.2 %) | hover 19.56 → 20.83 (+6.5 %) |
+| quad_275_x | — | 23.70 → 24.77 (+4.5 %) | hover 22.28 → 23.71 (+6.4 %) |
+| vtol_quadplane | 75.81 → 80.16 (+5.7 %) | 27.10 → 28.38 (+4.7 %) | cruise 66.51 → 70.68 (+6.3 %) |
+
+**Known limits.** No RC (diffusion) branches, hysteresis, temperature or ageing effects on OCV
+and R0, and no Peukert capacity loss. Real cells under load lose some extra voltage to
+polarisation that this model does not include, so the delivered energy is an optimistic
+estimate by a few percent at high C-rates. The operating points themselves (throttle, current,
+static thrust) are still solved at the nominal pack voltage; the end-of-discharge voltage is
+shown separately in the power-system tab. Tools that scale a flight time from one power to
+another (compute budget, thrust stand what-if, mission energy) use the energy the pack
+delivers at the design hover / cruise power.
+
+**Simulator vs calculation.** The simulator's state of charge now counts charge, its
+open-circuit voltage is the same curve, and `src/sim/calc_check.rs` measures the flight time
+by flying the same condition at four states of charge over the discharge and integrating
+`Q dSoC / I` from the simulated current. The sim and calculation flight times now agree within
+0.5 % on the examples (tolerance tightened from 10 % to 3 %).
+
 ## What is verified by automated tests
 
 | Check | Where | Meaning |
 | --- | --- | --- |
 | ISA density and temperature at 500 m against published ISA table values (1.16727 kg/m³, 284.90 K), 0.1 % | `tests/reference_aircraft.rs` | Atmosphere model matches ISO 2533 |
-| Quadcopter hover: weight, thrust per motor, induced velocity, ideal / electric power, endurance and hover RPM against closed-form momentum theory, 0.1 % | `tests/reference_aircraft.rs` | The pipeline implements the textbook equations (Leishman, *Principles of Helicopter Aerodynamics*, 2nd ed., Ch. 2) |
+| Quadcopter hover: weight, thrust per motor, induced velocity, ideal / electric power, endurance and hover RPM against closed-form momentum theory (endurance: constant-power discharge of the `R0` battery model on the LiPo OCV curve, integrated independently in the test), 0.1 % | `tests/reference_aircraft.rs` | The pipeline implements the textbook equations (Leishman, *Principles of Helicopter Aerodynamics*, 2nd ed., Ch. 2) |
 | Coaxial power ratio for a user-set interference factor, 0.1 % | `tests/reference_aircraft.rs` | The formula is applied correctly; the factor itself is an input |
-| Fixed-wing stall speed, induced-drag factor, cruise L/D, electric range with hotel load, static ideal power against closed-form relations, 0.1 % | `tests/reference_aircraft.rs` | Internal consistency with Anderson / Raymer / Traub-style relations |
+| Fixed-wing stall speed, induced-drag factor, cruise L/D, electric range with hotel load (battery energy from the `R0` model on the NMC OCV curve), static ideal power against closed-form relations, 0.1 % | `tests/reference_aircraft.rs` | Internal consistency with Anderson / Raymer / Traub-style relations |
 | VTOL hover and cruise consistency, 0.1 % | `tests/reference_aircraft.rs` | The two modes share consistent weight and power relations |
 | Every tab uses the same RPM, induced-velocity and AWG results | `src/physics/mod.rs` and the unit tests in each module | A change to a shared formula reaches all tabs |
 

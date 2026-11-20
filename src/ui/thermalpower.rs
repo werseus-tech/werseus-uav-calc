@@ -753,7 +753,7 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut TpState) {
             ui.strong(t("thermalpower.state.low"));
             ui.strong(t("thermalpower.state.full"));
             ui.end_row();
-            let rows: [(&str, String, String); 4] = [
+            let rows: [(&str, String, String); 5] = [
                 (
                     t("thermalpower.sag.pack"),
                     format!("{} V", fmt(g.sag_low_v, 2)),
@@ -768,6 +768,11 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut TpState) {
                     t("thermalpower.sag.v_motor"),
                     format!("{} V", fmt(g.v_motor_low, 2)),
                     format!("{} V", fmt(g.v_motor_full, 2)),
+                ),
+                (
+                    t("thermalpower.sag.v_motor_end"),
+                    format!("{} V", fmt(g.v_motor_low_end, 2)),
+                    format!("{} V", fmt(g.v_motor_full_end, 2)),
                 ),
                 (
                     t("thermalpower.sag.pct"),

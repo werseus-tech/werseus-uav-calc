@@ -42,8 +42,10 @@
 //!   `I0`. Iron loss is `I0 * E` (back-EMF times no-load current).
 //! * ESC: ideal buck converter with a constant efficiency, so the battery current is
 //!   `throttle * I_motor / eta_esc`.
-//! * Battery: open-circuit voltage (project nominal pack voltage) minus the sag over a constant
-//!   pack resistance. No Peukert effect and no state-of-charge dependence.
+//! * Battery: operating points are solved at the nominal pack voltage (the open-circuit voltage
+//!   of the cell chemistry's OCV curve at its nominal state of charge) minus the sag over a
+//!   constant pack resistance. Flight times integrate the whole discharge over the OCV curve
+//!   ([`crate::physics::battery`], see `modes`). No Peukert effect.
 //! * Thermal: single lumped node (the winding). Steady-state temperature
 //!   `T = T_amb + P_loss * R_th`, with `R_th = R_th0 / (1 + K_FLOW * v_air)`, where `v_air` is
 //!   the airspeed plus the momentum-theory induced velocity of the propeller (the prop wash

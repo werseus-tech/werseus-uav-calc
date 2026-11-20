@@ -490,6 +490,14 @@ impl<'a> SheetContext<'a> {
     }
 }
 
+/// Energy the battery model delivers at `p_w` over the nominal usable energy `e_nom_wh`
+/// (open-circuit voltage curve of the cell chemistry and pack resistance loss,
+/// `crate::physics::battery`), from the model's flight time `t_min` at that power.
+fn delivery_factor(t_min: f64, p_w: f64, e_nom_wh: f64) -> f64 {
+    let k = t_min / 60.0 * p_w / e_nom_wh;
+    if k.is_finite() { k } else { 0.0 }
+}
+
 /// Projeyi ve hesaplanan model sonuçlarını tek bir `.xlsx` çalışma kitabına döker.
 pub fn generate_xlsx_workbook(
     project: &Project,
@@ -1436,15 +1444,29 @@ fn populate_calcs_sheet(
             "W",
             "P_toplam = P_itki,el + P_otel (aviyonik)",
         )?;
+        let e_nom = (p.n_series as f64)
+            * m.cell.nominal_v
+            * (p.n_parallel as f64)
+            * m.cell.capacity_ah
+            * p.dod;
+        ctx.write_value(
+            "k_bat_cr",
+            "Battery Delivery Factor (cruise)",
+            "k_bat",
+            delivery_factor(m.perf_cr.endurance_min(), m.perf_cr.p_total, e_nom),
+            &st.calc_dec3,
+            "-",
+            "k_bat = (∫ OCV(SoC) dQ − I²R kaybı) / E_kul; kimya OCV eğrisi ve paket direnci",
+        )?;
         ctx.write_formula(
             "t_cr_min",
             "Cruise Flight Endurance",
             "t_cruise",
-            "={e_use_wh}/{p_total_cr}*60",
+            "={e_use_wh}*{k_bat_cr}/{p_total_cr}*60",
             m.perf_cr.endurance_min(),
             &st.calc_dec1,
             "min",
-            "t_uçuş = (E_usable [Wh] / P_total [W]) · 60 dk",
+            "t_uçuş = (E_usable [Wh] · k_bat / P_total [W]) · 60 dk",
         )?;
         ctx.write_formula(
             "r_cr_km",
@@ -1610,15 +1632,29 @@ fn populate_calcs_sheet(
             )?;
         }
 
+        let e_nom = (p.n_series as f64)
+            * m.cell.nominal_v
+            * (p.n_parallel as f64)
+            * m.cell.capacity_ah
+            * p.dod;
+        ctx.write_value(
+            "k_bat_hov",
+            "Battery Delivery Factor (hover)",
+            "k_bat",
+            delivery_factor(m.mr.hover_endurance_min, m.mr.p_total_hover, e_nom),
+            &st.calc_dec3,
+            "-",
+            "k_bat = (∫ OCV(SoC) dQ − I²R kaybı) / E_kul; kimya OCV eğrisi ve paket direnci",
+        )?;
         ctx.write_formula(
             "mr_endurance",
             "Hover Endurance Time",
             "t_hover",
-            "={e_use_wh}/{mr_p_tot_hov}*60",
+            "={e_use_wh}*{k_bat_hov}/{mr_p_tot_hov}*60",
             m.mr.hover_endurance_min,
             &st.calc_dec1,
             "min",
-            "t_askı = (E_usable [Wh] / P_hover [W]) · 60 dk",
+            "t_askı = (E_usable [Wh] · k_bat / P_hover [W]) · 60 dk",
         )?;
     }
 
