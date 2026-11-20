@@ -10,7 +10,7 @@
 
 ### 1. Geliştirme Ortamı ve Derleme
 
-Proje **Rust 1.99+** ve Windows ortamında **x86_64-pc-windows-msvc** araç zinciri kullanılarak geliştirilmektedir.
+Proje güncel kararlı (**stable**) Rust ile geliştirilmektedir (bağımlılıkların istediği en düşük sürüm Rust 1.95; geliştirme ve CI güncel stable ile yapılır). Windows'ta **x86_64-pc-windows-msvc** araç zinciri kullanılır; Linux'ta (Ubuntu 22.04 veya yenisi) derleme adımları ve gerekli sistem paketleri README'deki "Kaynak Koddan Derleme" bölümündedir.
 
 - **Kurulum**:
   1. [rustup](https://rustup.rs) ile Rust'ı kurun.
@@ -74,7 +74,7 @@ Thank you for your interest in contributing to "WerSeuS – UAV Calc"!
 
 ### 1. Build & Toolchain
 
-The project is built with **Rust 1.99+** using the **x86_64-pc-windows-msvc** toolchain.
+The project is built with current stable Rust (the dependencies need at least Rust 1.95; development and CI use the current stable). On Windows the **x86_64-pc-windows-msvc** toolchain is used; for Linux (Ubuntu 22.04 or newer) see the build steps and system packages under "Build Instructions" in the README.
 
 - **Setup**:
   1. Install Rust with [rustup](https://rustup.rs).
