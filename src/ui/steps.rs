@@ -193,22 +193,14 @@ pub fn screen_for_tab(tab: Tab, dt: DroneType) -> Screen {
 
 /// Etkin ekran.
 pub fn current_screen(p: &Project, tab: Tab) -> Screen {
-    if p.expert_mode {
-        screen_for_tab(tab, p.drone_type)
-    } else if tab == Tab::FlightSim {
-        // Simple mode: the simulator entry below the numbered steps (see `nav::leave_sim`).
-        Screen::FlightSim
-    } else {
-        screen_for_step(super::shell::nav::current_step(p), p.drone_type)
-    }
+    screen_for_tab(tab, p.drone_type)
 }
 
-/// Merkezde görünümün altında çizilecek yuva (Çıktılar adımı, uzman Özet sekmesindeki çıktılar,
-/// rüzgâr tüneli). Diğer ekranlarda merkez tamamen görünüme aittir.
-pub fn center_slot(screen: Screen, expert: bool) -> Option<CenterSlot> {
+/// Merkezde görünümün altında çizilecek yuva (Çıktılar adımı, Özet/Çıktılar sekmesi,
+/// analiz/uzman sekmeleri). Diğer ekranlarda merkez tamamen görünüme aittir.
+pub fn center_slot(screen: Screen) -> Option<CenterSlot> {
     match screen {
-        Screen::Outputs => Some(CenterSlot::Outputs),
-        Screen::Summary if expert => Some(CenterSlot::Outputs),
+        Screen::Outputs | Screen::Summary => Some(CenterSlot::Outputs),
         Screen::WindTunnel => Some(CenterSlot::WindTunnel),
         Screen::FlowTunnel => Some(CenterSlot::FlowTunnel),
         Screen::FlightSim => Some(CenterSlot::FlightSim),
@@ -505,7 +497,10 @@ fn simple_aware(step: StepId) -> bool {
 
 fn simple_active(p: &Project, simple_step: Option<StepId>) -> Option<StepId> {
     match simple_step {
-        Some(s) if p.aero_simple.simple_mode && !matches!(s, StepId::Summary | StepId::Outputs) => {
+        Some(s)
+            if p.ui_level == crate::project::UiLevel::Simple
+                && !matches!(s, StepId::Summary | StepId::Outputs) =>
+        {
             Some(s)
         }
         _ => None,
@@ -733,7 +728,10 @@ mod tests {
             for step in super::super::wizard::steps_for(dt) {
                 let s = screen_for_step(step, dt);
                 assert_eq!(has_inputs(s), step != StepId::Outputs, "{dt:?} {step:?}");
-                assert_eq!(center_slot(s, false).is_some(), step == StepId::Outputs);
+                assert_eq!(
+                    center_slot(s).is_some(),
+                    matches!(step, StepId::Outputs | StepId::Summary)
+                );
             }
         }
         assert_eq!(
@@ -749,10 +747,6 @@ mod tests {
             screen_for_tab(Tab::Structure, DroneType::Multirotor),
             Screen::MrStructure
         );
-        assert_eq!(
-            center_slot(Screen::Summary, true),
-            Some(CenterSlot::Outputs)
-        );
-        assert_eq!(center_slot(Screen::Summary, false), None);
+        assert_eq!(center_slot(Screen::Summary), Some(CenterSlot::Outputs));
     }
 }

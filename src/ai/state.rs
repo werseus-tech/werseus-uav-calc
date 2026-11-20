@@ -370,20 +370,16 @@ mod teacher_tests {
     use crate::ai::credential::SessionCredentialStore;
     use crate::ai::provider::MockAiProvider;
     use crate::calc::{Library, evaluate};
-    use crate::teach::{ResultMetric, StudentLevel, build_socratic_teacher_prompts};
+    use crate::project::UiLevel;
+    use crate::teach::{ResultMetric, build_socratic_teacher_prompts};
 
     #[test]
     fn socratic_request_with_fake_client_drops_changes_and_keeps_project() {
         let p = Project::default();
         let before = serde_json::to_string(&p).unwrap();
         let m = evaluate(&p, &Library::embedded());
-        let (sys, user) = build_socratic_teacher_prompts(
-            ResultMetric::VStall,
-            &p,
-            &m,
-            StudentLevel::Beginner,
-            Lang::Tr,
-        );
+        let (sys, user) =
+            build_socratic_teacher_prompts(ResultMetric::VStall, &p, &m, UiLevel::Simple, Lang::Tr);
         // Sahte model değer değiştirmeye çalışsa bile öğretmen yolu bunu atmalı.
         let canned = r#"{"explanation": "Sence S artarsa ne olur?", "changes": [{"field": "b", "value": 9.9, "reason": "x"}]}"#;
         let mock = MockAiProvider::new(Some(canned.into()));

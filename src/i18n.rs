@@ -161,6 +161,9 @@ pub struct AppSettings {
     /// Python interpreter with build123d for the fast CAD backend (empty: auto-detect).
     #[serde(default)]
     pub python_cmd_path: Option<String>,
+    /// Sol gezinmedeki tasarım fazlarının açık/kapalı durumu.
+    #[serde(default)]
+    pub nav_phases_open: std::collections::BTreeMap<String, bool>,
 }
 
 fn default_ui_scale() -> f32 {
@@ -184,6 +187,7 @@ impl Default for AppSettings {
             view_ortho: false,
             cad_limits: crate::cad::CadLimits::default(),
             python_cmd_path: None,
+            nav_phases_open: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -472,6 +476,7 @@ mod tests {
             include_str!("ui/step_ui.rs"),
             include_str!("ui/steps.rs"),
             include_str!("ui/summary.rs"),
+            include_str!("ui/tabs.rs"),
             include_str!("ui/weight.rs"),
             include_str!("ui/widgets.rs"),
             include_str!("ui/wizard.rs"),

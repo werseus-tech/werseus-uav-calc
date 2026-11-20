@@ -6,9 +6,8 @@ use crate::calc::Model;
 use crate::i18n::{Lang, current_lang, load_settings, save_settings, t, tf};
 use crate::project::{DroneType, Project};
 use crate::teach::{
-    ResultMetric, StaticExplanation, StudentLevel, TeacherSettings, all_lessons,
-    build_socratic_teacher_prompts, explain_metric, generate_classroom_report, lesson_for_id,
-    lesson_for_step,
+    ResultMetric, StaticExplanation, TeacherSettings, all_lessons, build_socratic_teacher_prompts,
+    explain_metric, generate_classroom_report, lesson_for_id, lesson_for_step,
 };
 use crate::ui::components::{self, Status, section_header};
 use crate::ui::panel_kit::tinted_frame;
@@ -49,7 +48,7 @@ impl TeacherUiState {
 
     /// Bir sonuç metriği için 'Neden bu sonuç çıktı?' penceresini açar.
     pub fn open_why(&mut self, metric: ResultMetric, p: &Project, m: &Model, lang: Lang) {
-        let expl = explain_metric(metric, p, m, self.teacher_settings.level, lang);
+        let expl = explain_metric(metric, p, m, p.ui_level, lang);
         self.why_dialog = Some((metric, expl));
     }
 
@@ -127,20 +126,10 @@ impl TeacherUiState {
 
     fn render_teacher_window_content(&mut self, ui: &mut Ui, p: &Project, m: &Model, lang: Lang) {
         let tk = theme::tokens(ui);
-        // Üst Araç Çubuğu: Seviye seçimi, Öğrenci Adı ve Sınıf Raporu düğmesi
+        // Üst Araç Çubuğu: Aktif seviye bilgisi, Öğrenci Adı ve Sınıf Raporu düğmesi
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("teach.level_label")).strong());
-            let prev_level = self.teacher_settings.level;
-            egui::ComboBox::from_id_salt("teacher_student_level_combo")
-                .selected_text(self.teacher_settings.level.label(lang))
-                .show_ui(ui, |ui| {
-                    for lvl in StudentLevel::ALL {
-                        ui.selectable_value(&mut self.teacher_settings.level, lvl, lvl.label(lang));
-                    }
-                });
-            if self.teacher_settings.level != prev_level {
-                self.persist_settings();
-            }
+            components::badge(ui, Status::Info, p.ui_level.label_lang(lang));
 
             ui.separator();
 
@@ -170,7 +159,7 @@ impl TeacherUiState {
 
         ui.add_space(space::XS / 2.0);
         ui.label(
-            RichText::new(self.teacher_settings.level.description(lang))
+            RichText::new(p.ui_level.teach_description(lang))
                 .small()
                 .color(tk.text_weak),
         );
@@ -484,13 +473,8 @@ impl TeacherUiState {
                         .button(RichText::new(btn_text).color(tk.accent).strong())
                         .clicked()
                     {
-                        let (sys, user) = build_socratic_teacher_prompts(
-                            metric,
-                            p,
-                            m,
-                            self.teacher_settings.level,
-                            lang,
-                        );
+                        let (sys, user) =
+                            build_socratic_teacher_prompts(metric, p, m, p.ui_level, lang);
                         // AI paneline soru yönlendir
                         ai_state.is_panel_open = true;
                         ai_state.start_socratic_teacher_request(

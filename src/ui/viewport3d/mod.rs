@@ -13,9 +13,11 @@ pub mod gl;
 
 use crate::calc::Model;
 use crate::geom3d::{self, AircraftSpec, PartKind, Scene, Vec3, ViewOptions};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
-use crate::ui::components::format::{fmt_length_m, fmt_mass_kg, fmt_percent};
+use crate::ui::components::format::fmt_length_m;
+#[cfg(test)]
+use crate::ui::components::format::fmt_mass_kg;
 use crate::ui::components::{segmented, toggle_chip, tool_button};
 use crate::ui::theme::{self, Tokens, font, radius, space};
 use camera::{OrbitCamera, Preset, Projection};
@@ -279,17 +281,16 @@ pub fn explode_offsets(scene_radius: f32) -> Vec<(PartKind, [f32; 3])> {
     ]
 }
 
-/// Köşe özeti: açıklık · kütle · statik marj (multirotorda: motorlar arası · kütle · askı gazı).
+/// Köşe özeti: yalnız geometri boyutu (MTOW, askı gazı ve statik marj özet şeridindedir).
 pub fn summary_text(p: &Project, m: &Model, scene: &Scene) -> String {
     if p.drone_type == DroneType::Multirotor {
         let size = fmt_length_m(p.mr_frame_size);
         format!(
-            "{} {} · {} · {} {}",
+            "{} {} · {}× {}",
             size,
             t("ui.view.frame"),
-            fmt_mass_kg(m.mr.m_mtow),
-            t("ui.view.hover"),
-            fmt_percent(m.mr.hover_throttle, 0)
+            p.mr_arm_count,
+            p.mr_layout.label()
         )
     } else {
         let span = if p.b.is_finite() && p.b > 0.0 {
@@ -297,12 +298,16 @@ pub fn summary_text(p: &Project, m: &Model, scene: &Scene) -> String {
         } else {
             (scene.bounds_max.y - scene.bounds_min.y) as f64
         };
+        let ar = if m.wing.ar.is_finite() && m.wing.ar > 0.0 {
+            format!("{:.1}", m.wing.ar)
+        } else {
+            "—".into()
+        };
         format!(
-            "{} {} · {} · SM {}",
+            "{} {} · {}",
             fmt_length_m(span),
             t("ui.view.span"),
-            fmt_mass_kg(m.weight.m_mtow),
-            fmt_percent(m.stab.sm, 1)
+            tf("ui.view.ar_fmt", &[ar])
         )
     }
 }
@@ -862,14 +867,16 @@ mod tests {
     }
 
     #[test]
-    fn summary_mentions_span_and_mass() {
+    fn summary_mentions_geometry_without_duplicate_kpis() {
         let (p, m) = eval(DroneType::FixedWingConventional);
         let s = summary_text(&p, &m, &Scene::default());
         assert!(s.contains(&fmt_length_m(p.b)));
-        assert!(s.contains(&fmt_mass_kg(m.weight.m_mtow)));
+        assert!(!s.contains(&fmt_mass_kg(m.weight.m_mtow)));
+        assert!(!s.contains("SM "));
         let (p, m) = eval(DroneType::Multirotor);
         let s = summary_text(&p, &m, &Scene::default());
-        assert!(s.contains(&fmt_mass_kg(m.mr.m_mtow)));
+        assert!(s.contains(&fmt_length_m(p.mr_frame_size)));
+        assert!(!s.contains(&fmt_mass_kg(m.mr.m_mtow)));
     }
 
     #[test]

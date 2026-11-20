@@ -5,9 +5,9 @@
 //! Hata geçmişi: sağ paneldeki kartların içeriği kart genişliğini aşıyordu; yalnız dikey
 //! kaydırılan `ScrollArea` yatayda içeriğe göre genişleyip paneli her karede büyüttü ve panel
 //! sağ kenardan taştı (içerik soldan kırpıldı, başlık görünmedi).
-use crate::project::{DroneType, WizardStepState};
-use crate::ui::App;
-use crate::ui::wizard::{self, StepId};
+use crate::project::{DroneType, UiLevel, WizardStepState};
+use crate::ui::wizard;
+use crate::ui::{App, Tab};
 use egui::{Rect, pos2, vec2};
 
 const TOL: f32 = 1.0;
@@ -170,59 +170,62 @@ fn check_frame(app: &mut App, ctx: &egui::Context, size: egui::Vec2, tag: &str) 
     );
 }
 
-/// Her tür × her sihirbaz adımı × {basit, gelişmiş} × {1280, 1600, 1920} px: panik yok, sol ve
-/// sağ panelde hiçbir şekil/widget panelden taşmıyor, panel kaymıyor, Çıktılar dışındaki her
-/// adımda sol paneldeki girdi kutusunda en az bir gerçek (etkileşimli) girdi var.
+/// Her tür × rehberli sekme × {Basit, Gelişmiş} × {1280, 1600, 1920} px: panik yok, sol ve
+/// sağ panelde hiçbir şekil/widget panelden taşmıyor, panel kaymıyor ve girdi olan sekmelerde
+/// sol panelde en az bir gerçek (etkileşimli) girdi var.
 #[test]
 fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
     for dt in DroneType::ALL {
-        let steps = wizard::steps_for(dt);
-        for simple in [false, true] {
+        for level in [UiLevel::Simple, UiLevel::Advanced] {
             for width in [1280.0_f32, 1600.0, 1920.0] {
                 let ctx = egui::Context::default();
                 let mut app = app_for(dt, &ctx);
                 // Çok uyarılı durum (adım kilidini bozmadan): uyarı satırları ve rozetler de
                 // ölçülür.
                 app.project.p_max_elec = 30.0;
-                app.project.aero_simple.simple_mode = simple;
-                for (idx, step) in steps.iter().enumerate() {
-                    app.project.wizard_step = idx;
-                    let tag = format!("{dt:?} basit={simple} w={width} adım={step:?}");
+                app.project.set_ui_level(level);
+                // Core design tabs (those with step inputs); the analysis tabs are measured in
+                // `nav_and_tabs_fit_panels_at_every_level`.
+                let core: Vec<Tab> = super::nav::guided_tabs(&app.project)
+                    .into_iter()
+                    .filter(|t| {
+                        super::super::steps::has_inputs(super::super::steps::screen_for_tab(*t, dt))
+                    })
+                    .collect();
+                assert!(core.len() >= 4, "{dt:?} {level:?}");
+                for tab in core {
+                    app.tab = tab;
+                    let tag = format!("{dt:?} {level:?} w={width} tab={tab:?}");
                     let size = vec2(width, 900.0);
                     check_frame(&mut app, &ctx, size, &tag);
-                    let inputs = app.shell.panel_rects.left_inputs;
-                    if *step == StepId::Outputs {
-                        assert!(
-                            inputs.is_none(),
-                            "{tag}: Çıktılar adımında girdi kutusu yok"
-                        );
-                        continue;
-                    }
-                    let inputs = inputs.unwrap_or_else(|| panic!("{tag}: girdi kutusu yok"));
+                    let inputs = app
+                        .shell
+                        .panel_rects
+                        .left_inputs
+                        .unwrap_or_else(|| panic!("{tag}: girdi kutusu yok"));
                     let m = run(&mut app, &ctx, size, 1);
                     assert!(
                         has_real_input(inputs, &m),
                         "{tag}: sol panelde etkileşimli girdi yok"
                     );
-                    assert_eq!(app.project.wizard_step, idx, "{tag}: adım korunmalı");
+                    assert_eq!(app.tab, tab, "{tag}: sekme korunmalı");
                 }
             }
         }
     }
 }
 
-/// Uzman modu: her sekme (rüzgâr tüneli ve Özet'teki çıktılar merkez yuvada) panelden taşmaz.
+/// Her seviyede (Basit, Gelişmiş, Uzman): gezinme ve görünür tüm sekmeler panik ve taşma olmadan çizilir.
 #[test]
-fn expert_tabs_fit_panels() {
+fn nav_and_tabs_fit_panels_at_every_level() {
     for dt in DroneType::ALL {
-        for simple in [false, true] {
+        for level in UiLevel::ALL {
             let ctx = egui::Context::default();
             let mut app = app_for(dt, &ctx);
-            app.project.expert_mode = true;
-            app.project.aero_simple.simple_mode = simple;
-            for tab in crate::ui::Tab::tabs_for(dt) {
+            app.project.set_ui_level(level);
+            for tab in Tab::tabs_for_level(dt, level) {
                 app.tab = tab;
-                let tag = format!("{dt:?} uzman basit={simple} {tab:?}");
+                let tag = format!("{dt:?} {level:?} {tab:?}");
                 check_frame(&mut app, &ctx, vec2(1600.0, 900.0), &tag);
             }
         }
@@ -236,21 +239,21 @@ fn right_panel_width_limits_are_sane() {
     assert_eq!((RIGHT_MIN, RIGHT_DEFAULT, RIGHT_MAX), (300.0, 360.0, 520.0));
 }
 
-/// Uzun adım adı ("Çıktılar: CAD Parçaları, Montaj ve Malzeme Listesi") dar listede "…" ile
-/// kısalır; tam ad ipucundadır (kısaltma `galley.elided` ile ölçülür).
+/// Uzun sekme adı ("Multirotor (Çerçeve & Motor)") dar listede "…" ile kısalır; tam ad ipucundadır.
 #[test]
 fn long_step_titles_are_elided_in_the_list() {
     let ctx = egui::Context::default();
     let mut app = app_for(DroneType::Multirotor, &ctx);
-    app.project.wizard_step = wizard::steps_for(DroneType::Multirotor).len() - 1;
-    let m = run(&mut app, &ctx, vec2(1280.0, 900.0), 3);
+    app.tab = Tab::Multirotor;
+    // Narrow enough that left panel shrinks toward LEFT_MIN (240 px).
+    let m = run(&mut app, &ctx, vec2(900.0, 900.0), 3);
     let mut found = false;
     for cs in &m.shapes {
         if let egui::epaint::Shape::Text(t) = &cs.shape {
-            if t.galley.elided && t.galley.text().starts_with("Çıktılar") {
+            if t.galley.elided && t.galley.text().starts_with("Multirotor") {
                 found = true;
             }
         }
     }
-    assert!(found, "uzun adım adı '…' ile kısalmalı");
+    assert!(found, "uzun sekme adı '…' ile kısalmalı");
 }

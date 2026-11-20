@@ -738,7 +738,7 @@ mod tests {
             assert!(crate::ui::Tab::tabs_for(dt).contains(&crate::ui::Tab::StructFea));
             let ctx = egui::Context::default();
             let mut app = crate::ui::App::new_headless(&ctx, dt);
-            app.project.expert_mode = true;
+            app.project.set_ui_level(crate::project::UiLevel::Expert);
             app.tab = crate::ui::Tab::StructFea;
             assert_eq!(
                 crate::ui::steps::current_screen(&app.project, app.tab),
