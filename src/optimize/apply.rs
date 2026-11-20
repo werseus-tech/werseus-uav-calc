@@ -81,6 +81,7 @@ pub fn apply(p: &mut Project, after: &Project) {
             p.tw_static = after.tw_static;
             p.d_prop = after.d_prop;
             p.prop_pitch = after.prop_pitch;
+            p.prop_blades = after.prop_blades;
             p.p_max_elec = after.p_max_elec;
             p.m_propulsion = after.m_propulsion;
             // Battery rows may have been slid to re-balance the aircraft.
@@ -95,6 +96,8 @@ pub fn apply(p: &mut Project, after: &Project) {
         }
         Some(Family::Multirotor) => {
             p.mr_d_prop = after.mr_d_prop;
+            p.mr_prop_pitch = after.mr_prop_pitch;
+            p.mr_prop_blades = after.mr_prop_blades;
             p.mr_frame_size = after.mr_frame_size;
             p.mr_h_lx = after.mr_h_lx;
             p.mr_h_wy = after.mr_h_wy;
@@ -169,6 +172,11 @@ pub fn preview(
                 num(a.prop_pitch / INCH, 1),
             );
             row(
+                "opt.field.blades",
+                c.effective_prop_blades().to_string(),
+                a.effective_prop_blades().to_string(),
+            );
+            row(
                 "opt.field.p_max",
                 num(c.p_max_elec, 0),
                 num(a.p_max_elec, 0),
@@ -191,6 +199,16 @@ pub fn preview(
                 "opt.field.prop_d",
                 num(c.mr_d_prop / INCH, 1),
                 num(a.mr_d_prop / INCH, 1),
+            );
+            row(
+                "opt.field.pitch",
+                num(c.effective_mr_pitch() / INCH, 1),
+                num(a.effective_mr_pitch() / INCH, 1),
+            );
+            row(
+                "opt.field.blades",
+                c.mr_prop_blades.max(1).to_string(),
+                a.mr_prop_blades.max(1).to_string(),
             );
             row(
                 "opt.field.frame",

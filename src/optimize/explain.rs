@@ -205,10 +205,14 @@ pub fn design_lines(fam: Family, o: &Outcome) -> Vec<Line> {
             txt(f(o.pack_mass_kg * 1000.0, 0)),
         ],
     });
-    let prop = if fam == Family::FixedWing {
-        format!("{:.0}x{:.1}", d.prop_d_m / INCH, d.pitch_m / INCH)
+    let prop = if !d.prop_label.is_empty() {
+        d.prop_label.clone()
     } else {
-        format!("{:.0}", d.prop_d_m / INCH)
+        super::prop_catalog::format_prop_label(
+            d.prop_d_m / INCH,
+            d.pitch_m / INCH,
+            d.prop_blades.max(2),
+        )
     };
     v.push(Line {
         key: if fam == Family::FixedWing {

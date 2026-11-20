@@ -59,6 +59,7 @@ pub mod eval;
 pub mod explain;
 pub mod pareto;
 pub mod prices;
+pub mod prop_catalog;
 pub mod search;
 pub mod space;
 
@@ -67,6 +68,7 @@ pub use eval::{Check, Limit, Outcome};
 pub use explain::{Line, explain};
 pub use pareto::{Picks, Role};
 pub use prices::{CostBreakdown, PriceTable};
+pub use prop_catalog::{CatalogProp, PropCategory, UserProp, format_prop_label, standard_catalog};
 pub use search::{Job, SweepError, SweepResult, run};
 pub use space::{Design, Family, IntRange, Range, Requirements, SearchSpace};
 

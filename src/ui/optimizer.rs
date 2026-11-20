@@ -15,6 +15,7 @@ use crate::i18n::{t, tf};
 use crate::optimize::eval::{self, Outcome};
 use crate::optimize::explain::{self, Arg, Line};
 use crate::optimize::pareto::{self, Role};
+use crate::optimize::prop_catalog::{PropCategory, UserProp};
 use crate::optimize::search::{self, Job, SweepError, SweepResult, library_snapshot};
 use crate::optimize::space::{
     ASPECT_BOUNDS, Family, INCH, IntRange, MAX_GRID, PITCH_RATIO_BOUNDS, PROP_BOUNDS_IN, Range,
@@ -56,6 +57,25 @@ struct Pending {
     predicted: Outcome,
 }
 
+#[derive(Clone, Debug)]
+struct UserPropDraft {
+    diameter_in: f64,
+    pitch_in: f64,
+    blades: u32,
+    category: PropCategory,
+}
+
+impl Default for UserPropDraft {
+    fn default() -> Self {
+        Self {
+            diameter_in: 10.0,
+            pitch_in: 6.0,
+            blades: 2,
+            category: PropCategory::Both,
+        }
+    }
+}
+
 /// Tab state (not saved in the project file).
 #[derive(Default)]
 pub struct OptState {
@@ -64,6 +84,7 @@ pub struct OptState {
     req: Option<Requirements>,
     space: Option<SearchSpace>,
     prices: PriceTable,
+    draft_prop: UserPropDraft,
     running: Option<Running>,
     result: Option<SweepResult>,
     error: Option<SweepError>,
@@ -151,31 +172,25 @@ fn error_text(e: SweepError) -> String {
 fn design_text(fam: Family, o: &Outcome, frame: bool) -> String {
     let d = &o.design;
     let batt = format!("{}S{}P", d.series, d.parallel);
+    let prop = if !d.prop_label.is_empty() {
+        d.prop_label.clone()
+    } else {
+        crate::optimize::format_prop_label(
+            d.prop_d_m / INCH,
+            d.pitch_m / INCH,
+            d.prop_blades.max(2),
+        )
+    };
     match fam {
         Family::FixedWing => tf(
             "opt.design_fw",
-            &[
-                n(d.span_m, 2),
-                n(d.aspect, 1),
-                batt,
-                n(d.prop_d_m / INCH, 0),
-                n(d.pitch_m / INCH, 1),
-                n(o.motor_kv, 0),
-            ],
+            &[n(d.span_m, 2), n(d.aspect, 1), batt, prop, n(o.motor_kv, 0)],
         ),
         Family::Multirotor if frame => tf(
             "opt.design_mr_frame",
-            &[
-                batt,
-                n(d.prop_d_m / INCH, 0),
-                n(o.motor_kv, 0),
-                n(o.frame_size_m * 1000.0, 0),
-            ],
+            &[batt, prop, n(o.motor_kv, 0), n(o.frame_size_m * 1000.0, 0)],
         ),
-        Family::Multirotor => tf(
-            "opt.design_mr",
-            &[batt, n(d.prop_d_m / INCH, 0), n(o.motor_kv, 0)],
-        ),
+        Family::Multirotor => tf("opt.design_mr", &[batt, prop, n(o.motor_kv, 0)]),
     }
 }
 
@@ -201,9 +216,24 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
             r.cancel.store(true, Ordering::Relaxed);
         }
         let prices = st.prices.clone();
+        let draft_prop = match fam {
+            Family::FixedWing => UserPropDraft {
+                diameter_in: 10.0,
+                pitch_in: 6.0,
+                blades: 2,
+                category: PropCategory::FixedWing,
+            },
+            Family::Multirotor => UserPropDraft {
+                diameter_in: 5.0,
+                pitch_in: 4.3,
+                blades: 3,
+                category: PropCategory::Multirotor,
+            },
+        };
         *st = OptState {
             dt: Some(p.drone_type),
             prices,
+            draft_prop,
             ..Default::default()
         };
     }
@@ -212,6 +242,9 @@ pub fn show(ui: &mut Ui, p: &mut Project, _m: &Model, lib: &Library, st: &mut Op
     }
     if st.space.is_none() {
         st.space = Some(SearchSpace::default_for(p, lib));
+    }
+    if let Some(sp) = st.space.as_mut() {
+        sp.sync_user_props(&p.opt_user_props);
     }
     poll(ui, st);
     let full = !p.aero_simple.simple_mode;
@@ -358,6 +391,29 @@ fn range_row(
     ui.end_row();
 }
 
+fn filter_row(
+    ui: &mut Ui,
+    label: &str,
+    r: &mut Range,
+    bounds: (f64, f64),
+    dec: usize,
+    summary: &str,
+) {
+    ui.label(label);
+    r.clamp_to(bounds);
+    let sp = 10f64.powi(-(dec as i32));
+    for v in [&mut r.lo, &mut r.hi] {
+        ui.add(
+            DragValue::new(v)
+                .speed(sp)
+                .fixed_decimals(dec)
+                .range(bounds.0..=bounds.1),
+        );
+    }
+    ui.label(summary);
+    ui.end_row();
+}
+
 fn int_row(ui: &mut Ui, label: &str, r: &mut IntRange, max: u32) {
     ui.label(label);
     ui.add(DragValue::new(&mut r.lo).range(1..=max).speed(0.05));
@@ -366,7 +422,7 @@ fn int_row(ui: &mut Ui, label: &str, r: &mut IntRange, max: u32) {
     ui.end_row();
 }
 
-fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptState) {
+fn space_ui(ui: &mut Ui, fam: Family, p: &mut Project, lib: &Library, st: &mut OptState) {
     let allow_resize = st.req.as_ref().is_some_and(|r| r.allow_frame_resize);
     egui::CollapsingHeader::new(t("opt.space.title"))
         .id_salt("opt_space")
@@ -375,6 +431,7 @@ fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptSt
             let Some(sp) = st.space.as_mut() else {
                 return;
             };
+            let matched_count = sp.matching_props(fam).len();
             egui::Grid::new("opt_space_grid")
                 .num_columns(4)
                 .spacing([12.0, 4.0])
@@ -410,25 +467,101 @@ fn space_ui(ui: &mut Ui, fam: Family, p: &Project, lib: &Library, st: &mut OptSt
                         t("opt.space.tw_mr")
                     };
                     range_row(ui, tw_label, &mut sp.tw, tw_bounds(fam), 2, 8);
-                    range_row(
+                    filter_row(
                         ui,
                         t("opt.space.prop"),
                         &mut sp.prop_d_in,
                         PROP_BOUNDS_IN,
                         1,
-                        10,
+                        &matched_count.to_string(),
                     );
                     if fam == Family::FixedWing {
-                        range_row(
+                        filter_row(
                             ui,
                             t("opt.space.pitch"),
                             &mut sp.pitch_ratio,
                             PITCH_RATIO_BOUNDS,
                             2,
-                            6,
+                            "—",
                         );
                     }
                 });
+            let matched = sp.matching_props(fam);
+            if matched.is_empty() {
+                ui.colored_label(theme::tokens(ui).warning, t("opt.space.props_none"));
+            } else {
+                let labels: Vec<&str> = matched.iter().map(|m| m.label.as_str()).collect();
+                ui.label(
+                    RichText::new(tf(
+                        "opt.space.props_matched",
+                        &[matched.len().to_string(), labels.join(", ")],
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+            ui.add_space(space::XS);
+            ui.label(RichText::new(t("opt.user_props.title")).strong());
+            ui.label(RichText::new(t("opt.user_props.hint")).small().weak());
+            let mut remove_idx: Option<usize> = None;
+            for (idx, up) in p.opt_user_props.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("• {} ({})", up.label(), t(up.category.key())));
+                    if ui.small_button(t("opt.user_props.remove")).clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = remove_idx {
+                p.opt_user_props.remove(idx);
+                sp.sync_user_props(&p.opt_user_props);
+            }
+            let draft = &mut st.draft_prop;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("opt.user_props.diameter"));
+                ui.add(
+                    DragValue::new(&mut draft.diameter_in)
+                        .range(PROP_BOUNDS_IN.0..=PROP_BOUNDS_IN.1)
+                        .speed(0.1)
+                        .fixed_decimals(1),
+                );
+                ui.label(t("opt.user_props.pitch"));
+                ui.add(
+                    DragValue::new(&mut draft.pitch_in)
+                        .range(0.5..=40.0)
+                        .speed(0.1)
+                        .fixed_decimals(1),
+                );
+                ui.label(t("opt.user_props.blades"));
+                ui.add(DragValue::new(&mut draft.blades).range(1..=8).speed(0.05));
+                ui.label(t("opt.user_props.category"));
+                egui::ComboBox::from_id_salt("opt_user_prop_cat")
+                    .selected_text(t(draft.category.key()))
+                    .show_ui(ui, |ui| {
+                        for cat in PropCategory::ALL {
+                            ui.selectable_value(&mut draft.category, cat, t(cat.key()));
+                        }
+                    });
+                if ui.button(t("opt.user_props.add")).clicked() {
+                    let entry = UserProp {
+                        diameter_in: draft.diameter_in,
+                        pitch_in: draft.pitch_in,
+                        blades: draft.blades.max(1),
+                        category: draft.category,
+                    };
+                    if entry.is_valid() {
+                        let lbl = entry.label();
+                        if let Some(existing) =
+                            p.opt_user_props.iter_mut().find(|u| u.label() == lbl)
+                        {
+                            existing.category = entry.category;
+                        } else {
+                            p.opt_user_props.push(entry);
+                        }
+                        sp.sync_user_props(&p.opt_user_props);
+                    }
+                }
+            });
             ui.add_space(space::XS);
             ui.label(RichText::new(t("opt.space.cells")).strong());
             ui.horizontal_wrapped(|ui| {
