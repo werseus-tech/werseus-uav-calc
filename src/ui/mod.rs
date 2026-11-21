@@ -90,7 +90,8 @@ pub struct App {
     status: String,
     pub show_type_modal: bool,
     pub vtol_modal_tail: crate::calc::geometry::TailKind,
-    prev_json: String,
+    /// Kare başı değişiklik gözlemcisi (ucuz parmak izi; tam JSON yalnız değişen karede).
+    changes: history::ChangeTracker,
 
     // Modal Durumları
     pub show_about_modal: bool,
@@ -219,7 +220,7 @@ impl App {
             status: t("status_ready").into(),
             show_type_modal: !start_uninstall,
             vtol_modal_tail: crate::calc::geometry::TailKind::Conventional,
-            prev_json: String::new(),
+            changes: Default::default(),
             show_about_modal: false,
             show_feedback_modal: false,
             show_crash_modal: false,
@@ -316,7 +317,7 @@ impl App {
             status: String::new(),
             show_type_modal: false,
             vtol_modal_tail,
-            prev_json: String::new(),
+            changes: Default::default(),
             show_about_modal: false,
             show_feedback_modal: false,
             show_crash_modal: false,
@@ -370,7 +371,7 @@ impl App {
 
     /// Geri al / yinele geçmişini sıfırlar (yeni proje, proje açma, örnek yükleme).
     fn reset_history(&mut self) {
-        self.prev_json.clear();
+        self.changes.reset();
         self.prev_design_key.clear();
         self.history.clear();
     }
@@ -381,7 +382,7 @@ impl App {
             Ok(mut p) => {
                 history::keep_view_fields(&mut p, &self.project);
                 self.project = p;
-                self.prev_json = self.project.to_json().unwrap_or_default();
+                self.changes.sync(&self.project);
                 self.prev_design_key = history::design_key(&self.project);
                 if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
                     .contains(&self.tab)
@@ -429,20 +430,22 @@ impl App {
         }
     }
 
-    /// Kare başında: proje bir önceki kareden beri değiştiyse ve değişiklik görünüm alanlarının
-    /// dışındaysa geri al yığınına önceki anlık görüntüyü ekler. Yalnız değişiklik olan karelerde
-    /// ek serileştirme yapılır.
-    fn track_history(&mut self, ctx: &egui::Context, current_json: &str) {
-        if self.prev_json.is_empty() {
-            self.prev_design_key = history::design_key(&self.project);
-            return;
-        }
-        if current_json == self.prev_json {
-            return;
-        }
+    /// Kare başında: projenin bir önceki kareden beri değişip değişmediğine ucuz parmak iziyle
+    /// bakar. Değiştiyse ve değişiklik görünüm alanlarının dışındaysa geri al yığınına önceki
+    /// anlık görüntüyü ekler. Tam serileştirme yalnız değişiklik olan karelerde yapılır.
+    /// Proje değiştiyse `true` döner.
+    fn track_history(&mut self, ctx: &egui::Context) -> bool {
+        let before = match self.changes.observe(&self.project) {
+            history::Observed::First => {
+                self.prev_design_key = history::design_key(&self.project);
+                return false;
+            }
+            history::Observed::Unchanged => return false,
+            history::Observed::Changed { before } => before,
+        };
         let key = history::design_key(&self.project);
         if key == self.prev_design_key {
-            return;
+            return true;
         }
         let now = ctx.input(|i| i.time);
         // Süren etkileşim: basılı fare tuşunun basılma anı, yoksa odaktaki metin kutusu.
@@ -455,8 +458,9 @@ impl App {
                 }
             })
             .or_else(|| ctx.memory(|m| m.focused()).map(|id| id.value()));
-        self.history.record(self.prev_json.clone(), now, gesture);
+        self.history.record(before, now, gesture);
         self.prev_design_key = key;
+        true
     }
 
     fn export_report_markdown(&mut self, model: &Model) {
@@ -738,9 +742,8 @@ impl App {
         let model: Model = calc::evaluate(&self.project, &self.lib);
 
         // Dirty tracking: Kullanıcı tamamlanmış adıma dönüp değer değiştirirse, sonraki adımları "NeedsUpdate" yap
-        let current_json = self.project.to_json().unwrap_or_default();
-        self.track_history(ui.ctx(), &current_json);
-        if !self.prev_json.is_empty() && current_json != self.prev_json {
+        // (Değişiklik ucuz parmak iziyle anlaşılır; projeyi her karede serileştirmeyiz.)
+        if self.track_history(ui.ctx()) {
             let curr = self.project.wizard_step;
             for i in (curr + 1)..self.project.step_states.len() {
                 if self.project.step_states[i] == crate::project::WizardStepState::Completed {
@@ -748,7 +751,6 @@ impl App {
                 }
             }
         }
-        self.prev_json = current_json;
 
         // Drone Türü Seçim Penceresi (Açılışta ve Proje > Yeni'de)
         if self.show_type_modal {
@@ -1230,9 +1232,9 @@ impl App {
             self.cred_store.clone(),
         );
 
-        // Duyarlılık penceresi (hesap yalnız düğmeyle; açıkken karede yalnız JSON karması).
+        // Duyarlılık penceresi (hesap yalnız düğmeyle; açıkken karede yalnız saklı parmak izi).
         if self.sens_state.open {
-            let hash = sensitivity::json_hash(&self.prev_json);
+            let hash = self.changes.hash();
             sensitivity::window(
                 ui.ctx(),
                 &mut self.sens_state,
@@ -1875,7 +1877,7 @@ mod tests {
                 app.sens_state.result =
                     crate::calc::sensitivity::analyze(&app.project, &app.lib, out, 0.1);
                 assert!(app.sens_state.result.is_some(), "{dt:?} {out:?}");
-                app.sens_state.result_hash = super::sensitivity::json_hash(&app.prev_json);
+                app.sens_state.result_hash = app.changes.hash();
                 for _ in 0..2 {
                     app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
                 }
@@ -1884,10 +1886,7 @@ mod tests {
             for _ in 0..2 {
                 app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
             }
-            assert_ne!(
-                app.sens_state.result_hash,
-                super::sensitivity::json_hash(&app.prev_json)
-            );
+            assert_ne!(app.sens_state.result_hash, app.changes.hash());
         }
     }
 

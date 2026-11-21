@@ -12,6 +12,7 @@ pub mod controltuning;
 pub mod db;
 pub mod downwash;
 pub mod export;
+pub mod fingerprint;
 pub mod flightlog;
 pub mod footprint;
 pub mod formulas;

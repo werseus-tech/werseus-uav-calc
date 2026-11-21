@@ -26,7 +26,7 @@ enum View {
 }
 
 struct RcsCache {
-    key: String,
+    key: u64,
     settings: RcsSettings,
     airframe: Airframe,
     sweeps: Vec<Sweep>,
@@ -161,7 +161,7 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut SigState) {
 
 /// Proje ya da ayar değişince yeniden hesaplanan RCS önbelleği.
 fn rcs_cache<'a>(p: &Project, m: &Model, st: &'a mut SigState) -> &'a RcsCache {
-    let key = serde_json::to_string(p).unwrap_or_default();
+    let key = p.fingerprint();
     let fresh = matches!(&st.cache, Some(c) if c.key == key && c.settings == st.rcs);
     if !fresh {
         let airframe = rcs::airframe(p, m, &st.rcs);

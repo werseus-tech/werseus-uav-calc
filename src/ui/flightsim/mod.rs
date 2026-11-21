@@ -87,10 +87,7 @@ impl Default for FlightSimState {
 }
 
 fn project_key(p: &Project) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    p.to_json().unwrap_or_default().hash(&mut h);
-    h.finish()
+    p.fingerprint()
 }
 
 fn approach(cur: f64, target: f64, rate: f64, dt: f64) -> f64 {
