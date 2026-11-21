@@ -2,9 +2,10 @@
 //! Kontrol yüzeyi veri modeli (kanatçık, irtifa dümeni, istikamet dümeni, elevon,
 //! ruddervator, flap).
 //!
-//! Bu modül yalnızca veri kontratıdır: hesap motoru (calc) henüz bu verileri kullanmaz.
-//! 3B/CAD tarafı ve fizik/UX tarafı kontrol yüzeylerini
-//! [`Project::effective_control_surfaces`] üzerinden türetir.
+//! Bu modül veri kontratıdır. Kullananlar kontrol yüzeylerini
+//! [`Project::effective_control_surfaces`] üzerinden türetir: AVL dışa aktarımı, kontrol etkinliği
+//! tahmini (`calc::control_authority`), 6-DOF simülatörün kontrol türevleri (aynı formüllerle,
+//! varsayılan yüzeylere göre ölçekli), 2D şema ve 3B/CAD tarafı.
 //!
 //! Varsayılan oranlar ders kitabı değerleridir:
 //! D. P. Raymer, *Aircraft Design: A Conceptual Approach*, Bölüm 6 "Initial Sizing" —
