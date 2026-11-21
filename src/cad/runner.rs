@@ -800,14 +800,15 @@ mod win_job {
 /// Sureci (ve Windows'ta alt sureclerini) sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
 #[cfg(windows)]
 fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJobObject>) {
-    let terminated_by_job = job.is_some_and(win_job::WinJobObject::terminate);
-    // Best-effort taskkill even when TerminateJobObject succeeded so any grandchild spawned
-    // in the narrow window between Child::spawn() and AssignProcessToJobObject() is reaped.
+    // taskkill /T walks the tree from the parent PID, so it must run while the parent is still
+    // alive: this reaps any grandchild spawned in the narrow window between Child::spawn() and
+    // AssignProcessToJobObject() (outside the job). TerminateJobObject then ends the rest.
     let _ = new_command("taskkill")
         .args(["/PID", &child.id().to_string(), "/T", "/F"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
+    let terminated_by_job = job.is_some_and(win_job::WinJobObject::terminate);
     if !terminated_by_job {
         let _ = child.kill();
     }
