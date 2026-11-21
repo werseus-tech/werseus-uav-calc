@@ -14,8 +14,8 @@ use super::parts::{
     push_aero_strut, push_boom_tube, push_fuselage, push_fuselage_canopy, push_gimbal_turret,
     push_motor, push_multirotor_arm, push_multirotor_battery, push_multirotor_canopy,
     push_multirotor_chassis, push_nav_light_pod, push_pitot_tube, push_propeller,
-    push_skid_crossbar, push_skid_rod, push_tail_fairing, push_wheel, push_wheel_pant,
-    push_wing_fillet, push_winglet_blend,
+    push_skid_crossbar, push_skid_rod, push_tail_fairing, push_wheel, push_wing_fillet,
+    push_winglet_blend,
 };
 use super::structure::{
     ControlRole, FuselageStructure, SurfaceStructure, fuselage_radius_at, fuselage_shell, mid_at,
@@ -876,11 +876,9 @@ pub fn build(spec: &AircraftSpec) -> Scene {
     for w in &spec.wheels {
         let mut m_wheel = Mesh::new();
         push_wheel(&mut m_wheel, w.center, w.radius, w.width);
+        // Tekerlek kaportası (pant) çizilmez: önizlemede tekerlekten kopuk, iri bir kabuk gibi
+        // görünüyordu; bacak + tekerlek daha okunaklı.
         add(PartKind::Wheel, &m_wheel);
-
-        let mut m_pant = Mesh::new();
-        push_wheel_pant(&mut m_pant, w.center, w.radius, w.width);
-        add(PartKind::Gear, &m_pant);
     }
 
     let mut parts: Vec<Part> = by_kind

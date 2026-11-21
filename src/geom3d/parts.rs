@@ -1145,32 +1145,6 @@ pub fn push_wheel(mesh: &mut Mesh, center: Vec3, radius: f32, width: f32) {
     );
 }
 
-/// Streamlined aerodynamic wheel fairing covering upper ~60% of the wheel, leaving bottom exposed.
-pub fn push_wheel_pant(m: &mut Mesh, center: Vec3, radius: f32, width: f32) {
-    if !center.is_finite() || !finite_pos(radius) || !finite_pos(width) {
-        return;
-    }
-    let x_aft = center.x - 1.95 * radius;
-    let x_fwd = center.x + 1.45 * radius;
-    push_dome_fairing(
-        m,
-        x_aft,
-        x_fwd,
-        14,
-        10,
-        &|s| {
-            let env = (s.powf(0.85) * (1.0 - s).powf(0.55) * 2.56).clamp(0.04, 1.0);
-            (0.68 * width * env, 1.38 * radius * env)
-        },
-        &|x, _| {
-            let s = ((x - x_aft) / (x_fwd - x_aft)).clamp(0.0, 1.0);
-            let env = (s.powf(0.85) * (1.0 - s).powf(0.55) * 2.56).clamp(0.04, 1.0);
-            // Skirt edge at center.z - 0.22 * radius keeps lower ~39% of tire clearly exposed.
-            center.z - 0.22 * radius * env + 0.08 * radius * (1.0 - env)
-        },
-    );
-}
-
 /// Landing skid rod: horizontal runners get upturned sled tips + rubber end caps; vertical/angled
 /// legs get clean mounting collars.
 pub fn push_skid_rod(m: &mut Mesh, a: Vec3, b: Vec3, radius: f32) {
@@ -1412,7 +1386,6 @@ mod tests {
         push_motor(&mut m, Vec3::ZERO, Vec3::ZERO, 0.01, 0.02);
         push_motor(&mut m, Vec3::ZERO, Vec3::Z, 0.0, 0.02);
         push_aero_strut(&mut m, Vec3::ZERO, Vec3::X, f32::NAN);
-        push_wheel_pant(&mut m, Vec3::ZERO, 0.04, -0.01);
         push_skid_rod(&mut m, Vec3::ZERO, Vec3::X, 0.0);
         push_skid_crossbar(&mut m, Vec3::ZERO, Vec3::new(f32::NAN, 0.0, 0.0), 0.004);
         assert!(m.is_empty() && m2.is_empty());
@@ -1527,20 +1500,6 @@ mod tests {
             0.005,
         );
         check_clean_mesh(&strut, "aero_strut");
-
-        let mut pant = Mesh::new();
-        let wc = Vec3::new(-0.1, 0.14, -0.18);
-        let wr = 0.04;
-        push_wheel_pant(&mut pant, wc, wr, 0.022);
-        check_clean_mesh(&pant, "wheel_pant");
-        let (pa, pb) = pant.bounds().unwrap();
-        assert!(
-            pa.z > wc.z - wr * 0.4,
-            "pant must expose lower tire: {} vs {}",
-            pa.z,
-            wc.z - wr
-        );
-        assert!(pb.z > wc.z + wr * 0.8);
     }
 
     #[test]

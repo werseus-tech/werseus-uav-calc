@@ -681,6 +681,7 @@ pub fn show(
             egui::ComboBox::from_id_salt("viewport_view_menu")
                 // Birden çok ayar art arda değiştirilebilsin: yalnız dışarı tıklayınca kapanır.
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .height(620.0)
                 .selected_text(t("ui.view.menu"))
                 .width(96.0)
                 .show_ui(ui, |ui| {

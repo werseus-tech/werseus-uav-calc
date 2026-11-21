@@ -61,7 +61,7 @@ fn run(app: &mut App, ctx: &egui::Context, size: egui::Vec2, frames: usize) -> M
     last
 }
 
-/// Merkezdeki girdi alanında gerçek bir girdi var mı? Sürüklenebilen bir denetim (sayı kutusu,
+/// Sol paneldeki girdi alanında gerçek bir girdi var mı? Sürüklenebilen bir denetim (sayı kutusu,
 /// kaydırıcı, metin kutusu) ya da dar bir tıklanabilir denetim (seçenek etiketi, düğme, onay
 /// kutusu). Tam genişlikteki tıklanabilir şeyler (katlanabilir başlıklar) sayılmaz.
 fn has_real_input(inputs: Rect, m: &Measured) -> bool {
@@ -129,8 +129,6 @@ fn app_for(dt: DroneType, ctx: &egui::Context) -> App {
     // egui only has `Style::debug` with debug assertions.
     #[cfg(debug_assertions)]
     ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = true);
-    // Sol adım listesi (isteğe bağlı panel) da taşma için ölçülsün.
-    app.shell.prefs.left_open = true;
     let n = wizard::steps_for(dt).len();
     app.project.step_states = vec![WizardStepState::Completed; n];
     app
@@ -179,9 +177,9 @@ fn check_frame(app: &mut App, ctx: &egui::Context, size: egui::Vec2, tag: &str) 
 
 /// Her tür × rehberli sekme × {Basit, Gelişmiş} × {1280, 1600, 1920} px: panik yok, sol ve
 /// sağ panelde hiçbir şekil/widget panelden taşmıyor, panel kaymıyor ve girdi olan sekmelerde
-/// merkezdeki girdi alanında en az bir gerçek (etkileşimli) girdi var.
+/// sol paneldeki girdi alanında en az bir gerçek (etkileşimli) girdi var.
 #[test]
-fn every_step_fits_panels_and_has_center_inputs_for_every_type_mode_and_width() {
+fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
     for dt in DroneType::ALL {
         for level in [UiLevel::Simple, UiLevel::Advanced] {
             for width in [1280.0_f32, 1600.0, 1920.0] {
@@ -208,12 +206,12 @@ fn every_step_fits_panels_and_has_center_inputs_for_every_type_mode_and_width() 
                     let inputs = app
                         .shell
                         .panel_rects
-                        .center_inputs
+                        .inputs
                         .unwrap_or_else(|| panic!("{tag}: girdi alanı yok"));
                     let m = run(&mut app, &ctx, size, 1);
                     assert!(
                         has_real_input(inputs, &m),
-                        "{tag}: merkezde etkileşimli girdi yok"
+                        "{tag}: sol panelde etkileşimli girdi yok"
                     );
                     assert_eq!(app.tab, tab, "{tag}: sekme korunmalı");
                 }
@@ -263,4 +261,33 @@ fn long_step_titles_are_elided_in_the_list() {
         }
     }
     assert!(found, "uzun sekme adı '…' ile kısalmalı");
+}
+
+/// Varsayılan tercihlerle (sol adım listesi kapalı) yaygın pencere genişliklerinde sağ analiz
+/// paneli görünür ve üst çubuğun hiçbir öğesi ekran dışına taşmaz ("Analiz" düğmesi erişilebilir).
+#[test]
+fn default_layout_shows_analysis_and_top_bar_fits() {
+    for width in [1100.0_f32, 1250.0, 1280.0, 1366.0, 1563.0, 1920.0] {
+        for level in UiLevel::ALL {
+            let ctx = egui::Context::default();
+            let mut app = App::new_headless(&ctx, DroneType::FixedWingConventional);
+            app.project.set_ui_level(level);
+            let size = vec2(width, 900.0);
+            let m = run(&mut app, &ctx, size, 4);
+            let tag = format!("w={width} {level:?}");
+            assert!(
+                app.shell.panel_rects.right.is_some(),
+                "{tag}: sağ panel yok"
+            );
+            let top_bar_overflow: Vec<_> = m
+                .widgets
+                .iter()
+                .filter(|r| r.max.y <= 36.0 && r.width() >= 4.0 && r.max.x > width + 1.0)
+                .collect();
+            assert!(
+                top_bar_overflow.is_empty(),
+                "{tag}: üst çubuk taşıyor {top_bar_overflow:?}"
+            );
+        }
+    }
 }

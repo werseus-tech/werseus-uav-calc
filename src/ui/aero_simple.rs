@@ -981,236 +981,159 @@ pub fn select_naca_for_tail(p: &mut Project, code: &str) {
 pub fn airfoil_cards(ui: &mut Ui, p: &mut Project, m: &Model) {
     let tk = theme::tokens(ui);
     step_ui::note(ui, t("aeros.cards.intro"));
-    // Kart genişliği panele göre: geniş panelde iki, dar panelde tek sütun (taşma yok).
-    let avail = ui.available_width();
-    let cw = if avail >= 340.0 {
-        ((avail - 8.0) / 2.0 - 18.0).max(120.0)
-    } else {
-        (avail - 18.0).max(120.0)
-    };
     let re = if m.aero.re_wing.is_finite() && m.aero.re_wing > 0.0 {
         m.aero.re_wing
     } else {
         2.0e5
     };
-    ui.horizontal_wrapped(|ui| {
-        for card in &CARDS {
-            let tc = card.code[2..4].parse::<f64>().unwrap_or(12.0) / 100.0;
-            let camber = card.code[0..1].parse::<f64>().unwrap_or(0.0) / 100.0;
-            let wing_selected = p.airfoil.is_naca && p.airfoil.naca_code == card.code;
-            let tail_h_selected =
-                p.tail_airfoil_h.is_naca && p.tail_airfoil_h.naca_code == card.code;
-            let tail_v_selected =
-                p.tail_airfoil_v.is_naca && p.tail_airfoil_v.naca_code == card.code;
-            let tail_relevant_selected = match p.tail_kind {
-                TailKind::Conventional => tail_h_selected || tail_v_selected,
-                TailKind::VTail | TailKind::FlyingWing => tail_v_selected,
-            };
-            let stroke_col = if wing_selected {
-                tk.success
-            } else if tail_relevant_selected {
-                tk.accent
-            } else {
-                ui.visuals().widgets.noninteractive.bg_stroke.color
-            };
-            egui::Frame::group(ui.style())
-                .stroke(egui::Stroke::new(
-                    if wing_selected || tail_relevant_selected {
-                        2.0
-                    } else {
-                        1.0
-                    },
-                    stroke_col,
-                ))
-                .show(ui, |ui| {
-                    ui.set_width(cw);
-                    ui.vertical(|ui| {
-                        ui.strong(format!("NACA {}", card.code));
-                        if let Ok(card_prof) =
-                            crate::cad::airfoil::AirfoilProfile::from_naca4(card.code, 60, true)
-                        {
-                            airfoil_preview(
-                                ui,
-                                &card_prof,
-                                AirfoilPreviewOptions {
-                                    canvas_height: 46.0,
-                                    show_name: false,
-                                    show_metrics: true,
-                                    framed: false,
-                                    role: None,
-                                },
-                            );
-                        }
-                        for k in card.tags {
-                            ui.label(RichText::new(tag_text(k)).small().color(tk.warning));
-                        }
-                        ui.label(
-                            RichText::new(tf(
-                                "aeros.cards.clmax_est",
-                                &[fmt(cl_max_2d_estimate(tc, camber, re), 2)],
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                        ui.add_space(2.0);
-                        let wing_lbl = if wing_selected {
-                            t("geo.wing_selected")
-                        } else {
-                            t("geo.btn_apply_to_wing")
-                        };
-                        if ui
-                            .add_enabled(!wing_selected, egui::Button::new(wing_lbl))
-                            .clicked()
-                        {
-                            select_naca_for_wing(p, card.code);
-                        }
-
-                        match p.tail_kind {
-                            TailKind::Conventional => {
-                                let h_lbl = if tail_h_selected {
-                                    t("geo.tail_h_selected")
-                                } else {
-                                    t("geo.btn_apply_to_tail_h")
-                                };
-                                if ui
-                                    .add_enabled(!tail_h_selected, egui::Button::new(h_lbl))
-                                    .clicked()
-                                {
-                                    select_naca_for_tail_h(p, card.code);
-                                }
-                                let v_lbl = if tail_v_selected {
-                                    t("geo.tail_v_selected")
-                                } else {
-                                    t("geo.btn_apply_to_tail_v")
-                                };
-                                if ui
-                                    .add_enabled(!tail_v_selected, egui::Button::new(v_lbl))
-                                    .clicked()
-                                {
-                                    select_naca_for_tail_v(p, card.code);
-                                }
-                            }
-                            TailKind::VTail => {
-                                let vtail_lbl = if tail_v_selected {
-                                    t("geo.tail_vtail_selected")
-                                } else {
-                                    t("geo.btn_apply_to_tail_vtail")
-                                };
-                                if ui
-                                    .add_enabled(!tail_v_selected, egui::Button::new(vtail_lbl))
-                                    .clicked()
-                                {
-                                    select_naca_for_tail_v(p, card.code);
-                                }
-                            }
-                            TailKind::FlyingWing => {
-                                let w_lbl = if tail_v_selected {
-                                    t("geo.winglet_selected")
-                                } else {
-                                    t("geo.btn_apply_to_winglet")
-                                };
-                                if ui
-                                    .add_enabled(!tail_v_selected, egui::Button::new(w_lbl))
-                                    .clicked()
-                                {
-                                    select_naca_for_tail_v(p, card.code);
-                                }
-                            }
-                        }
-                    });
-                });
+    // Profil seçimi açılır listelerle (kart galerisi dar panelde taşıyor ve çok yer kaplıyordu).
+    // Her satır: kod · ne için uygun · tahmini CL_max. Seçili profilin çizimi aşağıda.
+    let item_text = |card: &Card| {
+        let tc = card.code[2..4].parse::<f64>().unwrap_or(12.0) / 100.0;
+        let camber = card.code[0..1].parse::<f64>().unwrap_or(0.0) / 100.0;
+        let tags: Vec<&str> = card.tags.iter().map(|k| tag_text(k)).collect();
+        format!(
+            "NACA {} · {} · CL_max ≈ {}",
+            card.code,
+            tags.join(", "),
+            fmt(cl_max_2d_estimate(tc, camber, re), 2)
+        )
+    };
+    let current_text = |prof: &crate::cad::airfoil::AirfoilProfile| {
+        if prof.is_naca {
+            format!("NACA {}", prof.naca_code)
+        } else {
+            t("aeros.cards.custom").to_string()
         }
-        // Reflex / uçan kanat: analitik üretim yok → kendi .dat dosyası
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(cw);
-            ui.vertical(|ui| {
-                ui.strong(t("aeros.cards.dat_title"));
-                ui.label(
-                    RichText::new(t("aeros.tag.reflex"))
-                        .small()
-                        .color(tk.warning),
-                );
-                step_ui::note(ui, t("aeros.cards.dat_desc"));
-                ui.add_space(2.0);
-                if ui.button(t("geo.btn_load_dat_wing")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                        .pick_file()
-                    {
-                        if let Ok(content) = std::fs::read_to_string(&path) {
-                            if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
-                                p.tc_w = prof.max_thickness();
-                                p.airfoil = prof;
-                            }
-                        }
-                    }
-                }
-                match p.tail_kind {
-                    TailKind::Conventional => {
-                        if ui.button(t("geo.btn_load_dat_tail_h")).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content)
-                                    {
-                                        p.tail_airfoil_h = prof;
-                                        p.tc_t = p.tail_tc_from_profiles();
-                                    }
-                                }
-                            }
-                        }
-                        if ui.button(t("geo.btn_load_dat_tail_v")).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content)
-                                    {
-                                        p.tail_airfoil_v = prof;
-                                        p.tc_t = p.tail_tc_from_profiles();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    TailKind::VTail => {
-                        if ui.button(t("geo.btn_load_dat_tail_vtail")).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content)
-                                    {
-                                        p.tc_t = prof.max_thickness();
-                                        p.tail_airfoil_v = prof;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    TailKind::FlyingWing => {
-                        if ui.button(t("geo.btn_load_dat_winglet")).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Airfoil DAT (*.dat)", &["dat"])
-                                .pick_file()
-                            {
-                                if let Ok(content) = std::fs::read_to_string(&path) {
-                                    if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content)
-                                    {
-                                        p.tail_airfoil_v = prof;
-                                    }
-                                }
-                            }
-                        }
+    };
+    let combo = |ui: &mut Ui,
+                 id: &str,
+                 label: &str,
+                 prof: &crate::cad::airfoil::AirfoilProfile|
+     -> Option<&'static str> {
+        let mut picked = None;
+        step_ui::field_label(ui, label, "");
+        egui::ComboBox::from_id_salt(("airfoil_combo", id))
+            .width(ui.available_width().min(320.0))
+            .selected_text(current_text(prof))
+            .show_ui(ui, |ui| {
+                for card in &CARDS {
+                    let sel = prof.is_naca && prof.naca_code == card.code;
+                    if ui.selectable_label(sel, item_text(card)).clicked() && !sel {
+                        picked = Some(card.code);
                     }
                 }
             });
+        picked
+    };
+    if let Some(code) = combo(ui, "wing", t("aeros.cards.wing"), &p.airfoil) {
+        select_naca_for_wing(p, code);
+    }
+    match p.tail_kind {
+        TailKind::Conventional => {
+            if let Some(code) = combo(ui, "tail_h", t("aeros.cards.tail_h"), &p.tail_airfoil_h) {
+                select_naca_for_tail_h(p, code);
+            }
+            if let Some(code) = combo(ui, "tail_v", t("aeros.cards.tail_v"), &p.tail_airfoil_v) {
+                select_naca_for_tail_v(p, code);
+            }
+        }
+        TailKind::VTail => {
+            if let Some(code) = combo(ui, "vtail", t("aeros.cards.vtail"), &p.tail_airfoil_v) {
+                select_naca_for_tail_v(p, code);
+            }
+        }
+        TailKind::FlyingWing => {
+            if let Some(code) = combo(ui, "winglet", t("aeros.cards.winglet"), &p.tail_airfoil_v) {
+                select_naca_for_tail_v(p, code);
+            }
+        }
+    }
+    ui.add_space(theme::space::XS);
+    egui::CollapsingHeader::new(t("aeros.cards.dat_title"))
+        .id_salt("airfoil_dat")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(t("aeros.tag.reflex"))
+                    .small()
+                    .color(tk.warning),
+            );
+            step_ui::note(ui, t("aeros.cards.dat_desc"));
+            ui.add_space(2.0);
+            if ui.button(t("geo.btn_load_dat_wing")).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                    .pick_file()
+                {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
+                            p.tc_w = prof.max_thickness();
+                            p.airfoil = prof;
+                        }
+                    }
+                }
+            }
+            match p.tail_kind {
+                TailKind::Conventional => {
+                    if ui.button(t("geo.btn_load_dat_tail_h")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                            .pick_file()
+                        {
+                            if let Ok(content) = std::fs::read_to_string(&path) {
+                                if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
+                                    p.tail_airfoil_h = prof;
+                                    p.tc_t = p.tail_tc_from_profiles();
+                                }
+                            }
+                        }
+                    }
+                    if ui.button(t("geo.btn_load_dat_tail_v")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                            .pick_file()
+                        {
+                            if let Ok(content) = std::fs::read_to_string(&path) {
+                                if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
+                                    p.tail_airfoil_v = prof;
+                                    p.tc_t = p.tail_tc_from_profiles();
+                                }
+                            }
+                        }
+                    }
+                }
+                TailKind::VTail => {
+                    if ui.button(t("geo.btn_load_dat_tail_vtail")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                            .pick_file()
+                        {
+                            if let Ok(content) = std::fs::read_to_string(&path) {
+                                if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
+                                    p.tc_t = prof.max_thickness();
+                                    p.tail_airfoil_v = prof;
+                                }
+                            }
+                        }
+                    }
+                }
+                TailKind::FlyingWing => {
+                    if ui.button(t("geo.btn_load_dat_winglet")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Airfoil DAT (*.dat)", &["dat"])
+                            .pick_file()
+                        {
+                            if let Ok(content) = std::fs::read_to_string(&path) {
+                                if let Ok(prof) = crate::cad::airfoil::parse_selig_dat(&content) {
+                                    p.tail_airfoil_v = prof;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         });
-    });
     ui.add_space(theme::space::XS);
     airfoil_preview(
         ui,

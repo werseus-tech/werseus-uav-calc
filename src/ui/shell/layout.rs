@@ -33,9 +33,9 @@ pub struct ShellPrefs {
 impl Default for ShellPrefs {
     fn default() -> Self {
         Self {
-            // Adım listesi varsayılan olarak kapalı: geçerli adım merkezdeki başlıkta tek blok
-            // olarak durur, tıklanınca liste açılır. "Adımlar" düğmesi tam listeyi solda açar.
-            left_open: false,
+            // Sol panel adımın girdilerini tam yükseklikte gösterir (adım listesi merkez
+            // başlıktaki açılır kutuda). "Girdiler" düğmesiyle gizlenebilir.
+            left_open: true,
             right_open: true,
             viewport_open: true,
             viewport_frac: VIEWPORT_FRAC_DEFAULT,
@@ -154,11 +154,11 @@ mod tests {
     }
 
     #[test]
-    fn step_list_panel_is_closed_and_analysis_open_by_default() {
+    fn inputs_and_analysis_panels_are_open_by_default() {
         let d = ShellPrefs::default();
-        assert!(!d.left_open && d.right_open);
+        assert!(d.left_open && d.right_open);
         let l = compute(1600.0, &d);
-        assert!(!l.show_left && l.show_right);
+        assert!(l.show_left && l.show_right);
     }
 
     #[test]

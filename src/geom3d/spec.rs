@@ -790,7 +790,8 @@ fn add_fixed_wing_gear(
     force: bool,
 ) {
     let (x_root_le, l_fuse, d_fuse) = fuse;
-    let wheel_r = (d_fuse * 0.4).clamp(0.015, 0.05);
+    // Gövde çapına göre makul tekerlek (eskiden 0,4·d ile gövdeye göre iri görünüyordu).
+    let wheel_r = (d_fuse * 0.3).clamp(0.012, 0.04);
     let top_z = z_axis - d_fuse * 0.4;
     let mut ground = z_axis - r_prop - 0.03;
     if force {

@@ -47,7 +47,7 @@ pub struct ShellState {
     /// Son açılan sekme (fazı otomatik açmak için).
     pub last_tab: Option<Tab>,
     /// Son karede sol/sağ panelin dış dikdörtgeni (taşma testleri ve hata ayıklama için).
-    /// `center_inputs`: merkezdeki adım girdileri alanı.
+    /// `inputs`: adım girdileri alanı (sol panelde ya da sol kapalıysa merkezde).
     pub panel_rects: PanelRects,
 }
 
@@ -56,7 +56,7 @@ pub struct ShellState {
 pub struct PanelRects {
     pub left: Option<egui::Rect>,
     pub right: Option<egui::Rect>,
-    pub center_inputs: Option<egui::Rect>,
+    pub inputs: Option<egui::Rect>,
     /// Çalışma alanı başlığındaki "İleri" düğmesi.
     pub next_button: Option<egui::Rect>,
 }
@@ -560,6 +560,37 @@ impl App {
                     }
                 }
             });
+            return;
+        }
+
+        let screen = super::steps::current_screen(&self.project, self.tab);
+        if super::steps::has_inputs(screen) {
+            // Girdiler paneli: yalnız bu adımın girdileri, tam yükseklikte (adım listesi merkez
+            // başlıktaki açılır kutuda; eskiden girdiler listenin altında kalıp gözden kaçıyordu).
+            ui.add_space(space::S);
+            ui.label(
+                RichText::new(t("ui.left.inputs"))
+                    .size(font::CAPTION)
+                    .strong()
+                    .color(tk.text_weak),
+            );
+            ui.add_space(space::XS);
+            let simple_step = active_step(&self.project, self.tab);
+            egui::ScrollArea::vertical()
+                .id_salt("left_inputs_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let lib = &self.lib;
+                    let p = &mut self.project;
+                    let resp = ui.scope(|ui| {
+                        super::step_ui::fixed_width(ui, |ui| {
+                            super::steps::left_panel(ui, screen, simple_step, p, model, lib);
+                        });
+                    });
+                    self.shell.panel_rects.inputs = Some(resp.response.rect);
+                    ui.add_space(space::L);
+                });
+            let _ = act;
             return;
         }
 
@@ -1121,6 +1152,7 @@ impl App {
                     let mut go: Option<_> = None;
                     // Açılır kutu: ok işaretini egui çizer (fontta ok glifi yok).
                     egui::ComboBox::from_id_salt("step_list_combo")
+                        .height(620.0)
                         .selected_text(title)
                         .show_ui(ui, |ui| {
                             ui.set_min_width(240.0);
@@ -1271,7 +1303,7 @@ impl App {
                     &self.lib,
                 );
             });
-            self.shell.panel_rects.center_inputs = Some(resp.response.rect);
+            self.shell.panel_rects.inputs = Some(resp.response.rect);
         }
         if needs.results {
             self.step_results(ui, model, act);
@@ -1435,9 +1467,9 @@ impl App {
         let screen = super::steps::current_screen(&self.project, self.tab);
         let needs = CenterNeeds {
             slot: super::steps::center_slot(screen),
-            // Adım girdileri her zaman merkezde, görünümün altındaki geniş alanda (sol panelin
-            // dibinde kalıp gözden kaçıyordu).
-            inputs: super::steps::has_inputs(screen),
+            // Adım girdileri sol panelin tamamını kaplar (en üstte, hemen görünür); sol panel
+            // kapalı ya da dar şerit ise merkezde, görünümün altında gösterilir.
+            inputs: super::steps::has_inputs(screen) && (!lay.show_left || lay.left_rail),
             results: super::steps::has_inputs(screen) && !lay.show_right,
         };
         let side_frame = egui::Frame::new()
