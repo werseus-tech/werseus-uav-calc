@@ -102,7 +102,7 @@ pub fn delta(metric: Metric, base: &KeyMetrics, cur: &KeyMetrics) -> Option<Delt
     }
     let value = c - b;
     let eps = 1e-6 * b.abs().max(1.0);
-    if value.abs() <= eps {
+    if value.abs() <= eps || displays_zero(metric, value) {
         return Some(Delta {
             value: 0.0,
             trend: Trend::Same,
@@ -112,22 +112,26 @@ pub fn delta(metric: Metric, base: &KeyMetrics, cur: &KeyMetrics) -> Option<Delt
         Metric::Mtow | Metric::VStall | Metric::HoverThrottle | Metric::Cost => value < 0.0,
         Metric::Endurance => value > 0.0,
         Metric::StaticMargin => {
-            let (lo, hi) = cur.sm_band;
-            if lo.is_finite() && hi.is_finite() {
-                let mid = 0.5 * (lo + hi);
-                let (db, dc) = ((b - mid).abs(), (c - mid).abs());
-                if (db - dc).abs() <= eps {
+            if c < 0.0 && (b >= 0.0 || c < b) {
+                false
+            } else {
+                let (lo, hi) = cur.sm_band;
+                if lo.is_finite() && hi.is_finite() {
+                    let mid = 0.5 * (lo + hi);
+                    let (db, dc) = ((b - mid).abs(), (c - mid).abs());
+                    if (db - dc).abs() <= eps {
+                        return Some(Delta {
+                            value,
+                            trend: Trend::Same,
+                        });
+                    }
+                    dc < db
+                } else {
                     return Some(Delta {
                         value,
                         trend: Trend::Same,
                     });
                 }
-                dc < db
-            } else {
-                return Some(Delta {
-                    value,
-                    trend: Trend::Same,
-                });
             }
         }
     };
@@ -148,6 +152,23 @@ fn signed(v: f64, dec: usize) -> String {
     } else {
         format!("+{s}")
     }
+}
+
+fn displays_zero(metric: Metric, value: f64) -> bool {
+    let s = match metric {
+        Metric::Mtow => {
+            if value.abs() < 1.0 {
+                signed(value * 1000.0, 0)
+            } else {
+                signed(value, 2)
+            }
+        }
+        Metric::Endurance | Metric::VStall => signed(value, 1),
+        Metric::StaticMargin => signed(value * 100.0, 1),
+        Metric::HoverThrottle => signed(value * 100.0, 0),
+        Metric::Cost => signed(value, 0),
+    };
+    s.starts_with('±')
 }
 
 /// Rozet metni (ör. "+150 g", "+7.5 dk", "−0.5 m/s", "+2.0 %").
@@ -267,5 +288,35 @@ mod tests {
                 &Default::default()
             ) > 0.0
         );
+    }
+
+    #[test]
+    fn unstable_static_margin_is_never_better() {
+        let mut base = km(&Project::default());
+        base.sm_band = (0.05, 0.15);
+        let mut cur = base;
+        // Stable (+30%) -> unstable (-5%): closer to band center 10%, yet unstable = Worse!
+        base.sm = 0.30;
+        cur.sm = -0.05;
+        assert_eq!(
+            delta(Metric::StaticMargin, &base, &cur).unwrap().trend,
+            Trend::Worse
+        );
+        // Already negative and moving more negative = Worse!
+        base.sm = -0.02;
+        cur.sm = -0.08;
+        assert_eq!(
+            delta(Metric::StaticMargin, &base, &cur).unwrap().trend,
+            Trend::Worse
+        );
+    }
+
+    #[test]
+    fn sub_display_delta_is_same_trend() {
+        let base = km(&Project::default());
+        let mut cur = base;
+        cur.mtow_kg += 0.0001; // 0.1 g -> rounds to ±0 g
+        let d = delta(Metric::Mtow, &base, &cur).unwrap();
+        assert_eq!(d.trend, Trend::Same);
     }
 }

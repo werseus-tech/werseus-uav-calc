@@ -283,6 +283,10 @@ pub struct Project {
     pub sweep_le_deg: f64,
     pub tc_w: f64,
     pub airfoil: crate::cad::AirfoilProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing_dihedral_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing_twist_deg: Option<f64>,
 
     // --- Kuyruk
     pub tail_kind: TailKind,
@@ -515,6 +519,8 @@ impl Default for Project {
             sweep_le_deg: 5.0,
             tc_w: 0.10,
             airfoil: crate::cad::AirfoilProfile::default(),
+            wing_dihedral_deg: None,
+            wing_twist_deg: None,
             tail_kind: TailKind::Conventional,
             s_h: 0.055,
             s_v: 0.028,
@@ -705,6 +711,30 @@ pub fn load_example(filename: &str) -> Result<Project, String> {
 }
 
 impl Project {
+    /// Etkin kanat dihedral açısı [°] (girilmemişse platform tipine göre varsayılan).
+    pub fn effective_dihedral_deg(&self) -> f64 {
+        if let Some(v) = self.wing_dihedral_deg.filter(|v| v.is_finite()) {
+            return v.clamp(-15.0, 15.0);
+        }
+        match self.drone_type {
+            DroneType::Multirotor => 0.0,
+            DroneType::FlyingWing => 2.0,
+            _ => 3.0,
+        }
+    }
+
+    /// Etkin kanat burulma (washout) açısı [°] (negatif = uçta düşük hücum açısı).
+    pub fn effective_twist_deg(&self) -> f64 {
+        if let Some(v) = self.wing_twist_deg.filter(|v| v.is_finite()) {
+            return v.clamp(-12.0, 6.0);
+        }
+        match self.drone_type {
+            DroneType::Multirotor => 0.0,
+            DroneType::FlyingWing => -3.0,
+            _ => -2.0,
+        }
+    }
+
     /// Sabit kanat pervane pal sayısı (en az 1; varsayılan 2).
     pub fn effective_prop_blades(&self) -> u32 {
         if self.prop_blades > 0 {
@@ -1318,5 +1348,41 @@ mod tests {
         let old = Project::from_json(r#"{"name": "Old"}"#).unwrap();
         assert_eq!(old.competition.selected_template_id, "teknofest_fixed_wing");
         assert!(old.competition.customizations.is_empty());
+    }
+
+    #[test]
+    fn wing_dihedral_and_twist_defaults_clamp_and_roundtrip() {
+        let mut p = Project::default();
+        assert!(p.wing_dihedral_deg.is_none());
+        assert!(p.wing_twist_deg.is_none());
+        assert_eq!(p.effective_dihedral_deg(), 3.0);
+        assert_eq!(p.effective_twist_deg(), -2.0);
+        let json = p.to_json().unwrap();
+        assert!(!json.contains("wing_dihedral_deg"));
+        assert!(!json.contains("wing_twist_deg"));
+
+        p.set_drone_type(DroneType::FlyingWing);
+        assert_eq!(p.effective_dihedral_deg(), 2.0);
+        assert_eq!(p.effective_twist_deg(), -3.0);
+
+        p.set_drone_type(DroneType::Multirotor);
+        assert_eq!(p.effective_dihedral_deg(), 0.0);
+        assert_eq!(p.effective_twist_deg(), 0.0);
+
+        p.wing_dihedral_deg = Some(25.0);
+        p.wing_twist_deg = Some(-20.0);
+        assert_eq!(p.effective_dihedral_deg(), 15.0);
+        assert_eq!(p.effective_twist_deg(), -12.0);
+
+        p.wing_dihedral_deg = Some(f64::NAN);
+        p.wing_twist_deg = Some(f64::INFINITY);
+        assert_eq!(p.effective_dihedral_deg(), 0.0);
+        assert_eq!(p.effective_twist_deg(), 0.0);
+
+        p.wing_dihedral_deg = Some(4.5);
+        p.wing_twist_deg = Some(-2.5);
+        let loaded = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.wing_dihedral_deg, Some(4.5));
+        assert_eq!(loaded.wing_twist_deg, Some(-2.5));
     }
 }

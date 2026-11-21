@@ -11,14 +11,15 @@ use super::mesh::{
     push_tri_oriented,
 };
 use super::parts::{
-    push_aero_strut, push_boom_tube, push_fuselage, push_fuselage_canopy, push_motor,
-    push_multirotor_arm, push_multirotor_canopy, push_multirotor_chassis, push_propeller,
+    push_aero_strut, push_boom_tube, push_fuselage, push_fuselage_canopy, push_gimbal_turret,
+    push_motor, push_multirotor_arm, push_multirotor_battery, push_multirotor_canopy,
+    push_multirotor_chassis, push_nav_light_pod, push_pitot_tube, push_propeller,
     push_skid_crossbar, push_skid_rod, push_tail_fairing, push_wheel, push_wheel_pant,
     push_wing_fillet, push_winglet_blend,
 };
 use super::structure::{
-    ControlRole, FuselageStructure, SurfaceStructure, fuselage_shell, mid_at,
-    surface_parts_with_hinge,
+    ControlRole, FuselageStructure, SurfaceStructure, fuselage_radius_at, fuselage_shell, mid_at,
+    surface_parts_with_hinges,
 };
 
 /// Taşıyıcı yüzey (kanat, yatay/V kuyruk, dikey kuyruk, winglet) — tek yarı tanımlanır.
@@ -129,10 +130,16 @@ pub enum PartKind {
     Rotor,
     /// Kanopi ve FPV kamera kaportası.
     Canopy,
+    /// Harici kayışlı LiPo batarya paketi ve konnektör.
+    Battery,
+    /// İskele (+Y) kırmızı seyir LED lambası.
+    NavRed,
+    /// Sancak (-Y) yeşil seyir LED lambası.
+    NavGreen,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 16] = [
+    pub const ALL: [PartKind; 19] = [
         PartKind::Wing,
         PartKind::Tail,
         PartKind::Body,
@@ -149,6 +156,9 @@ impl PartKind {
         PartKind::Bay,
         PartKind::Rotor,
         PartKind::Canopy,
+        PartKind::Battery,
+        PartKind::NavRed,
+        PartKind::NavGreen,
     ];
 
     pub fn translucent(self) -> bool {
@@ -576,42 +586,79 @@ pub fn build(spec: &AircraftSpec) -> Scene {
     };
 
     for (kind, s) in &spec.surfaces {
-        let (subparts, hinge) = surface_parts_with_hinge(s, *kind);
+        let (subparts, ctl_hinges) = surface_parts_with_hinges(s, *kind);
         for (k, half) in subparts {
             add(k, &half);
             if s.mirrored {
                 add(k, &mirror_y(&half));
             }
-            if k == PartKind::Control {
-                if let Some(h) = hinge {
-                    let mut left_mesh = half.clone();
-                    left_mesh.drop_non_finite_triangles();
-                    if !left_mesh.is_empty() {
+        }
+        for (mut left_mesh, h) in ctl_hinges {
+            left_mesh.drop_non_finite_triangles();
+            if !left_mesh.is_empty() {
+                if s.mirrored {
+                    let mut right_mesh = mirror_y(&left_mesh);
+                    right_mesh.drop_non_finite_triangles();
+                    if !right_mesh.is_empty() {
+                        // Mirroring across Y=0 flips orientation, so reverse the right hinge axis
+                        // to (-hx, hy, -hz): positive angle still deflects trailing edge upward.
                         controls.push(ControlPart {
                             role: h.role,
-                            is_right: false,
-                            hinge_pivot: h.pivot,
-                            hinge_axis: h.axis,
-                            mesh: left_mesh,
+                            is_right: true,
+                            hinge_pivot: Vec3::new(h.pivot.x, -h.pivot.y, h.pivot.z),
+                            hinge_axis: Vec3::new(-h.axis.x, h.axis.y, -h.axis.z).normalized(),
+                            mesh: right_mesh,
                         });
                     }
-                    if s.mirrored {
-                        let mut right_mesh = mirror_y(&half);
-                        right_mesh.drop_non_finite_triangles();
-                        if !right_mesh.is_empty() {
-                            // Mirroring across Y=0 flips orientation, so reverse the right hinge axis
-                            // to (-hx, hy, -hz): positive angle still deflects trailing edge upward.
-                            controls.push(ControlPart {
-                                role: h.role,
-                                is_right: true,
-                                hinge_pivot: Vec3::new(h.pivot.x, -h.pivot.y, h.pivot.z),
-                                hinge_axis: Vec3::new(-h.axis.x, h.axis.y, -h.axis.z).normalized(),
-                                mesh: right_mesh,
-                            });
-                        }
-                    }
                 }
+                controls.push(ControlPart {
+                    role: h.role,
+                    is_right: false,
+                    hinge_pivot: h.pivot,
+                    hinge_axis: h.axis,
+                    mesh: left_mesh,
+                });
             }
+        }
+        if *kind == PartKind::Wing && s.mirrored && finite_pos(s.semi_span) && finite_pos(s.c_root)
+        {
+            let mut m_pitot = Mesh::new();
+            push_pitot_tube(&mut m_pitot, s);
+            add(PartKind::Motor, &m_pitot);
+
+            let c_tip = if finite_pos(s.c_tip) {
+                s.c_tip
+            } else {
+                s.c_root
+            };
+            let sweep = if s.sweep_le_deg.is_finite() {
+                s.sweep_le_deg.clamp(-60.0, 60.0).to_radians()
+            } else {
+                0.0
+            };
+            let gamma = if s.dihedral_deg.is_finite() {
+                s.dihedral_deg.clamp(-90.0, 90.0).to_radians()
+            } else {
+                0.0
+            };
+            let span_tip = s.semi_span * 0.985;
+            let tip_pos = s.root_le
+                + Vec3::new(
+                    -span_tip * sweep.tan() - 0.14 * c_tip,
+                    span_tip * gamma.cos(),
+                    span_tip * gamma.sin(),
+                );
+            let pod_scale = (c_tip * 0.065).clamp(0.004, 0.012);
+            let mut m_red = Mesh::new();
+            push_nav_light_pod(&mut m_red, tip_pos, pod_scale);
+            add(PartKind::NavRed, &m_red);
+            let mut m_green = Mesh::new();
+            push_nav_light_pod(
+                &mut m_green,
+                Vec3::new(tip_pos.x, -tip_pos.y, tip_pos.z),
+                pod_scale,
+            );
+            add(PartKind::NavGreen, &m_green);
         }
         if *kind == PartKind::Tail && s.mirrored && s.dihedral_deg >= 85.0 && s.root_le.y > 0.05 {
             let mut blend = Mesh::new();
@@ -653,6 +700,27 @@ pub fn build(spec: &AircraftSpec) -> Scene {
 
         let mut canopy = Mesh::new();
         push_fuselage_canopy(&mut canopy, f);
+
+        // Under-nose EO/IR gimbal turret (keeping ground clearance above wheels/skids).
+        let zc = if f.z_axis.is_finite() { f.z_axis } else { 0.0 };
+        let r_f = fuselage_radius_at(f, f.x_nose - 0.24 * f.length);
+        let z_belly = zc - 0.92 * r_f;
+        let max_drop = if let Some(min_w_z) = spec
+            .wheels
+            .iter()
+            .filter(|w| w.center.is_finite() && finite_pos(w.radius))
+            .map(|w| w.center.z - w.radius)
+            .reduce(f32::min)
+        {
+            (z_belly - min_w_z - 0.015).max(0.0)
+        } else {
+            (f.diameter * 0.65).clamp(0.03, 0.12)
+        };
+        if max_drop > 0.018 {
+            let mut m_gimbal = Mesh::new();
+            push_gimbal_turret(&mut m_gimbal, &mut canopy, f, max_drop);
+            add(PartKind::Body, &m_gimbal);
+        }
         add(PartKind::Canopy, &canopy);
     }
 
@@ -669,9 +737,32 @@ pub fn build(spec: &AircraftSpec) -> Scene {
             add(PartKind::Body, &m_body);
             add(PartKind::Bay, &m_bay);
 
+            let mut m_bat = Mesh::new();
+            push_multirotor_battery(&mut m_bat, c, r, t);
+            add(PartKind::Battery, &m_bat);
+
             let mut m_canopy = Mesh::new();
             push_multirotor_canopy(&mut m_canopy, c, r, t);
             add(PartKind::Canopy, &m_canopy);
+
+            let mut m_red = Mesh::new();
+            let mut m_green = Mesh::new();
+            for rt in &spec.rotors {
+                if rt.center.is_finite() && rt.axis.z > 0.5 && rt.center.y.abs() > 0.01 {
+                    let r_xy = rt.center.x.hypot(rt.center.y).max(1e-4);
+                    let out_xy = Vec3::new(rt.center.x / r_xy, rt.center.y / r_xy, 0.0);
+                    let pod_pos = rt.center + out_xy * (rt.motor_radius * 0.95)
+                        - Vec3::Z * (rt.motor_height + 0.004);
+                    let pod_scale = (rt.motor_radius * 0.42).clamp(0.0035, 0.008);
+                    if rt.center.y > 0.0 {
+                        push_nav_light_pod(&mut m_red, pod_pos, pod_scale);
+                    } else {
+                        push_nav_light_pod(&mut m_green, pod_pos, pod_scale);
+                    }
+                }
+            }
+            add(PartKind::NavRed, &m_red);
+            add(PartKind::NavGreen, &m_green);
         }
     } else {
         if let Some((c, r, t)) = spec.plate {

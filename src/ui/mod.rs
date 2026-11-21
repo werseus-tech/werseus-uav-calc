@@ -153,13 +153,13 @@ pub struct App {
 
     /// Proje düzenlemelerinin geri al / yinele yığını (projeye yazılmaz).
     pub history: history::History,
+    /// Menüden tetiklenen geri al / yinele istekleri (kare başında `calc::evaluate` öncesinde işlenir).
+    pub(crate) pending_undo: bool,
+    pub(crate) pending_redo: bool,
     /// Son karedeki tasarım anahtarı (görünüm alanları hariç; düzenleme tespiti için).
     prev_design_key: String,
     /// "Mevcut tasarımı sabitle" referansı (projeye yazılmaz).
     pub baseline: Option<baseline::Baseline>,
-    /// Menüden istenen geri al (`true`) / yinele (`false`); bir sonraki karenin başında, model
-    /// yeniden hesaplanmadan önce uygulanır (kare ortasında eski modelle çalışmasın).
-    pending_history: Option<bool>,
     /// Varyant menüsündeki ad kutusu.
     pub variant_name: String,
     /// "Ne en çok etkiler?" duyarlılık penceresi.
@@ -272,9 +272,10 @@ impl App {
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
             history: Default::default(),
+            pending_undo: false,
+            pending_redo: false,
             prev_design_key: String::new(),
             baseline: None,
-            pending_history: None,
             variant_name: String::new(),
             sens_state: Default::default(),
             starter_offer: !start_uninstall,
@@ -362,9 +363,10 @@ impl App {
             flightsim_state: Default::default(),
             library_ui: library::LibraryUi::default(),
             history: Default::default(),
+            pending_undo: false,
+            pending_redo: false,
             prev_design_key: String::new(),
             baseline: None,
-            pending_history: None,
             variant_name: String::new(),
             sens_state: Default::default(),
             starter_offer: false,
@@ -379,8 +381,9 @@ impl App {
         self.changes.reset();
         self.prev_design_key.clear();
         self.history.clear();
-        // Sabitlenmiş referans başka bir projeye aittir; yeni/açılan projede anlamsız fark gösterir.
         self.baseline = None;
+        self.pending_undo = false;
+        self.pending_redo = false;
     }
 
     /// Bir anlık görüntüyü geri yükler; sihirbaz konumu ve arayüz seviyesi korunur.
@@ -452,7 +455,6 @@ impl App {
         };
         let key = history::design_key(&self.project);
         if key == self.prev_design_key {
-            // Yalnız görünüm alanları (sihirbaz adımı, arayüz seviyesi...) değişti: tasarım aynı.
             return false;
         }
         let now = ctx.input(|i| i.time);
@@ -729,6 +731,13 @@ impl App {
             self.ai_state.is_panel_open = !self.ai_state.is_panel_open;
         }
 
+        // Menüden ertelenmiş geri al / yinele isteklerini değerlendirmeden önce işle.
+        if std::mem::take(&mut self.pending_undo) {
+            self.undo();
+        } else if std::mem::take(&mut self.pending_redo) {
+            self.redo();
+        }
+
         // Geri al / yinele. Metin kutusu odaktayken kutunun kendi geri alması çalışır.
         if !ui.ctx().egui_wants_keyboard_input() {
             let (undo, redo) = ui.input_mut(|i| {
@@ -744,11 +753,6 @@ impl App {
             } else if redo {
                 self.redo();
             }
-        }
-        match self.pending_history.take() {
-            Some(true) => self.undo(),
-            Some(false) => self.redo(),
-            None => {}
         }
 
         self.project.sync_ui_level_fields();
@@ -2237,5 +2241,51 @@ satır 2"
         assert!(db_cancel_flag.is_none());
         assert!(db_update_rx.is_none());
         assert!(db_status_msg.is_none());
+    }
+
+    #[test]
+    fn view_only_change_keeps_completed_steps_and_reset_clears_baseline_and_pending_undo_works() {
+        use crate::project::{DroneType, UiLevel, WizardStepState};
+        let ctx = egui::Context::default();
+        let mut app = super::App::new_headless(&ctx, DroneType::FixedWingConventional);
+        let n = super::wizard::steps_for(DroneType::FixedWingConventional).len();
+        app.project.step_states = vec![WizardStepState::Completed; n];
+        let mut frame = 0;
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+
+        // View-only change: switching ui_level must NOT mark later completed steps NeedsUpdate.
+        app.project.set_ui_level(UiLevel::Advanced);
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(
+            app.project
+                .step_states
+                .iter()
+                .all(|s| *s == WizardStepState::Completed),
+            "view-only change must not dirty completed steps"
+        );
+
+        // Real design edit + pending_undo / pending_redo deferred execution.
+        let orig_payload = app.project.m_payload;
+        app.project.m_payload = orig_payload + 0.25;
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(app.history.can_undo());
+
+        app.pending_undo = true;
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(!app.pending_undo);
+        assert!((app.project.m_payload - orig_payload).abs() < 1e-12);
+        assert!(app.history.can_redo());
+
+        app.pending_redo = true;
+        app_frame_with(&mut app, &ctx, &mut frame, Vec::new());
+        assert!(!app.pending_redo);
+        assert!((app.project.m_payload - (orig_payload + 0.25)).abs() < 1e-12);
+
+        // reset_history must clear pinned baseline.
+        let m = crate::calc::evaluate(&app.project, &app.lib);
+        app.pin_current(&m);
+        assert!(app.baseline.is_some());
+        app.reset_history();
+        assert!(app.baseline.is_none());
     }
 }

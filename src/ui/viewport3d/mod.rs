@@ -12,7 +12,7 @@ pub mod camera;
 pub mod gl;
 
 use crate::calc::Model;
-use crate::geom3d::{self, AircraftSpec, PartKind, Scene, Vec3, ViewOptions};
+use crate::geom3d::{self, AircraftSpec, ControlRole, Mat4, PartKind, Scene, Vec3, ViewOptions};
 use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
 use crate::ui::components::format::fmt_length_m;
@@ -47,6 +47,48 @@ pub enum DisplayStyle {
     Exploded,
 }
 
+/// 3D model boya ve yüzey kaplama stili.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Livery {
+    #[default]
+    Classic,
+    Stealth,
+    Racing,
+    Arctic,
+    Tactical,
+}
+
+impl Livery {
+    pub const ALL: [Livery; 5] = [
+        Self::Classic,
+        Self::Stealth,
+        Self::Racing,
+        Self::Arctic,
+        Self::Tactical,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => t("ui.view.livery_classic"),
+            Self::Stealth => t("ui.view.livery_stealth"),
+            Self::Racing => t("ui.view.livery_racing"),
+            Self::Arctic => t("ui.view.livery_arctic"),
+            Self::Tactical => t("ui.view.livery_tactical"),
+        }
+    }
+
+    /// Seçicide küçük önizleme noktası için temsilî renk.
+    pub fn swatch(self) -> Color32 {
+        match self {
+            Self::Classic => Color32::from_rgb(158, 176, 202),
+            Self::Stealth => Color32::from_rgb(30, 36, 48),
+            Self::Racing => Color32::from_rgb(249, 115, 22),
+            Self::Arctic => Color32::from_rgb(2, 132, 199),
+            Self::Tactical => Color32::from_rgb(75, 86, 65),
+        }
+    }
+}
+
 pub struct ChartSpec<'a> {
     pub label: &'a str,
     pub draw: &'a mut dyn FnMut(&mut Ui, f32),
@@ -55,6 +97,13 @@ pub struct ChartSpec<'a> {
 pub struct ViewportState {
     pub mode: ViewMode,
     pub style: DisplayStyle,
+    pub livery: Livery,
+    pub lighting: gl::LightingPreset,
+    pub animate: bool,
+    pub turntable: bool,
+    pub show_flow: bool,
+    anim_time: f32,
+    flow_phase: f32,
     pub cam: OrbitCamera,
     goal: Option<OrbitCamera>,
     pub show_cg: bool,
@@ -83,6 +132,13 @@ impl Default for ViewportState {
         Self {
             mode: ViewMode::Model3d,
             style: DisplayStyle::Solid,
+            livery: Livery::Classic,
+            lighting: gl::LightingPreset::Studio,
+            animate: false,
+            turntable: false,
+            show_flow: false,
+            anim_time: 0.0,
+            flow_phase: 0.0,
             cam: OrbitCamera::default(),
             goal: None,
             show_cg: true,
@@ -195,51 +251,143 @@ impl ViewportState {
     }
 }
 
-/// Parça türü renkleri (tema bazlı, sakin gri-mavi tonlar; motorlar sıcak vurgu). Dış yüzey
-/// türleri `Structure`/`Exploded` biçiminde yarı saydamdır; iç yapı yalnız o biçimlerde görünür.
-pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])> {
+/// Parça türü renkleri (tema ve boya kaplamasına göre). Dış yüzey türleri
+/// `Structure`/`Exploded` biçiminde yarı saydamdır; iç yapı yalnız o biçimlerde görünür.
+pub fn part_colors_with_livery(
+    tk: &Tokens,
+    style: DisplayStyle,
+    livery: Livery,
+) -> Vec<(PartKind, [f32; 4])> {
     let c = |r, g, b| Color32::from_rgb(r, g, b);
     // Sıra: kanat, kuyruk, gövde, bom/kol, motor, pervane, iniş takımı, tekerlek, kontrol
     // yüzeyi, kaburga, kiriş, çerçeve.
-    let pal = if tk.dark {
-        [
-            c(158, 176, 202),
-            c(138, 158, 186),
-            c(118, 130, 148),
-            c(96, 106, 122),
-            c(214, 160, 72),
-            c(74, 80, 92),
-            c(150, 158, 170),
-            c(52, 55, 62),
-            c(120, 176, 176),
-            c(222, 190, 128),
-            c(188, 196, 210),
-            c(196, 160, 104),
-        ]
-    } else {
-        [
-            c(198, 210, 228),
-            c(178, 194, 216),
-            c(160, 170, 186),
-            c(124, 134, 150),
-            c(214, 150, 54),
-            c(58, 63, 74),
-            c(118, 126, 140),
-            c(38, 40, 46),
-            c(94, 158, 158),
-            c(190, 150, 84),
-            c(70, 80, 98),
-            c(176, 132, 74),
-        ]
+    let (pal, canopy, battery, canopy_solid_a) = match livery {
+        Livery::Classic => {
+            let pal = if tk.dark {
+                [
+                    c(158, 176, 202),
+                    c(138, 158, 186),
+                    c(118, 130, 148),
+                    c(96, 106, 122),
+                    c(214, 160, 72),
+                    c(74, 80, 92),
+                    c(150, 158, 170),
+                    c(52, 55, 62),
+                    c(120, 176, 176),
+                    c(222, 190, 128),
+                    c(188, 196, 210),
+                    c(196, 160, 104),
+                ]
+            } else {
+                [
+                    c(198, 210, 228),
+                    c(178, 194, 216),
+                    c(160, 170, 186),
+                    c(124, 134, 150),
+                    c(214, 150, 54),
+                    c(58, 63, 74),
+                    c(118, 126, 140),
+                    c(38, 40, 46),
+                    c(94, 158, 158),
+                    c(190, 150, 84),
+                    c(70, 80, 98),
+                    c(176, 132, 74),
+                ]
+            };
+            let canopy = if tk.dark {
+                c(44, 62, 86)
+            } else {
+                c(38, 56, 82)
+            };
+            let battery = if tk.dark {
+                c(44, 86, 142)
+            } else {
+                c(38, 74, 126)
+            };
+            (pal, canopy, battery, 0.72_f32)
+        }
+        Livery::Stealth => (
+            [
+                c(30, 36, 48),    // Wing: matte dark charcoal/carbon (#1E2430)
+                c(54, 62, 74),    // Tail: gunmetal
+                c(30, 36, 48),    // Body: matte dark charcoal/carbon (#1E2430)
+                c(38, 43, 52),    // Boom/Arm: dark carbon
+                c(218, 162, 56),  // Motor: amber-gold
+                c(38, 42, 50),    // Prop: matte carbon
+                c(68, 76, 88),    // Gear: gunmetal
+                c(32, 34, 38),    // Wheel: dark rubber
+                c(66, 76, 90),    // Control: gunmetal
+                c(186, 152, 92),  // Rib
+                c(140, 148, 162), // Spar
+                c(164, 132, 82),  // Former
+            ],
+            c(18, 24, 34), // Deep smoked canopy
+            c(34, 52, 78), // Dark tactical battery
+            0.84_f32,
+        ),
+        Livery::Racing => (
+            [
+                c(241, 245, 249), // Wing: crisp competition white (#F1F5F9)
+                c(249, 115, 22),  // Tail: vivid international orange (#F97316)
+                c(249, 115, 22),  // Body: vivid international orange (#F97316)
+                c(44, 48, 56),    // Boom/Arm: carbon
+                c(224, 164, 52),  // Motor: anodized gold
+                c(40, 44, 52),    // Prop: carbon
+                c(146, 154, 166), // Gear: alloy silver
+                c(36, 38, 44),    // Wheel: dark rubber
+                c(251, 132, 38),  // Control: international orange accent
+                c(214, 178, 112), // Rib
+                c(82, 92, 108),   // Spar
+                c(192, 148, 86),  // Former
+            ],
+            c(28, 38, 54), // Smoked racing canopy
+            c(42, 78, 134),
+            0.76_f32,
+        ),
+        Livery::Arctic => (
+            [
+                c(232, 238, 245), // Wing: aviation pearl-white (#E8EEF5)
+                c(2, 132, 199),   // Tail: cobalt-blue (#0284C7)
+                c(232, 238, 245), // Body: aviation pearl-white (#E8EEF5)
+                c(172, 184, 198), // Boom/Arm: silver hardware
+                c(196, 204, 214), // Motor: brushed silver
+                c(52, 58, 68),    // Prop: graphite
+                c(184, 194, 206), // Gear: silver hardware
+                c(40, 44, 50),    // Wheel
+                c(14, 148, 214),  // Control: cobalt-blue accent
+                c(204, 172, 112), // Rib
+                c(112, 128, 148), // Spar
+                c(182, 146, 94),  // Former
+            ],
+            c(36, 66, 98), // Glacier blue-tinted canopy
+            c(28, 96, 156),
+            0.72_f32,
+        ),
+        Livery::Tactical => (
+            [
+                c(75, 86, 65),    // Wing: matte olive-drab (#4B5641)
+                c(46, 53, 56),    // Tail: dark slate (#2E3538)
+                c(75, 86, 65),    // Body: matte olive-drab (#4B5641)
+                c(46, 53, 56),    // Boom/Arm: dark slate (#2E3538)
+                c(148, 126, 78),  // Motor: matte bronze
+                c(36, 40, 44),    // Prop: matte black-slate
+                c(64, 70, 74),    // Gear: dark slate
+                c(34, 36, 38),    // Wheel
+                c(58, 66, 70),    // Control: dark slate accent
+                c(184, 158, 104), // Rib
+                c(104, 112, 118), // Spar
+                c(162, 136, 88),  // Former
+            ],
+            c(26, 34, 38), // Dark tactical canopy
+            c(54, 68, 56), // Olive-slate battery
+            0.80_f32,
+        ),
     };
-    let canopy = if tk.dark {
-        c(44, 62, 86)
-    } else {
-        c(38, 56, 82)
-    };
+    let nav_red = c(236, 56, 52);
+    let nav_green = c(44, 214, 112);
     let see_through = style != DisplayStyle::Solid;
     let skin_a = if see_through { 0.30 } else { 1.0 };
-    let canopy_a = if see_through { 0.28 } else { 0.72 };
+    let canopy_a = if see_through { 0.28 } else { canopy_solid_a };
     let mut v = vec![
         (PartKind::Wing, gl::rgba(pal[0], skin_a)),
         (PartKind::Tail, gl::rgba(pal[1], skin_a)),
@@ -253,6 +401,9 @@ pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])
         (PartKind::Gear, gl::rgba(pal[6], 1.0)),
         (PartKind::Wheel, gl::rgba(pal[7], 1.0)),
         (PartKind::Rotor, gl::rgba(tk.accent, 0.22)),
+        (PartKind::Battery, gl::rgba(battery, 1.0)),
+        (PartKind::NavRed, gl::rgba(nav_red, 1.0)),
+        (PartKind::NavGreen, gl::rgba(nav_green, 1.0)),
     ];
     if see_through {
         v.extend([
@@ -265,21 +416,47 @@ pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])
     v
 }
 
+/// Parça türü renkleri (tema bazlı, klasik kaplama).
+pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])> {
+    part_colors_with_livery(tk, style, Livery::Classic)
+}
+
 /// Parça başına malzeme: `[pürüzlülük, metaliklik, malzeme_kimliği, detay_ölçeği]`.
-pub fn part_materials_for(is_multirotor: bool) -> Vec<(PartKind, [f32; 4])> {
-    let body = if is_multirotor {
-        [0.28, 0.12, 1.0, 1.4]
-    } else {
-        [0.40, 0.05, 0.0, 1.0]
+/// `Livery::Stealth` seçiliyse dış yüzey ve karbon bileşenler mat/düşük-parıltılı ayarlanır.
+pub fn part_materials_for_livery(is_multirotor: bool, livery: Livery) -> Vec<(PartKind, [f32; 4])> {
+    let (wing_mat, body_mat, carbon_mat) = match livery {
+        Livery::Stealth => (
+            [0.66, 0.08, 1.0, 1.3],
+            [0.64, 0.08, 1.0, 1.3],
+            [0.52, 0.10, 1.0, 1.5],
+        ),
+        Livery::Tactical => (
+            [0.58, 0.03, 0.0, 1.0],
+            if is_multirotor {
+                [0.48, 0.08, 1.0, 1.4]
+            } else {
+                [0.60, 0.03, 0.0, 1.0]
+            },
+            [0.42, 0.10, 1.0, 1.5],
+        ),
+        _ => (
+            [0.38, 0.05, 0.0, 1.0],
+            if is_multirotor {
+                [0.28, 0.12, 1.0, 1.4]
+            } else {
+                [0.40, 0.05, 0.0, 1.0]
+            },
+            [0.26, 0.12, 1.0, 1.5],
+        ),
     };
     vec![
-        (PartKind::Wing, [0.38, 0.05, 0.0, 1.0]),
-        (PartKind::Tail, [0.38, 0.05, 0.0, 1.0]),
-        (PartKind::Control, [0.38, 0.05, 0.0, 1.0]),
-        (PartKind::Body, body),
-        (PartKind::Arm, [0.26, 0.12, 1.0, 1.5]),
-        (PartKind::Boom, [0.26, 0.12, 1.0, 1.5]),
-        (PartKind::Spar, [0.26, 0.12, 1.0, 1.5]),
+        (PartKind::Wing, wing_mat),
+        (PartKind::Tail, wing_mat),
+        (PartKind::Control, wing_mat),
+        (PartKind::Body, body_mat),
+        (PartKind::Arm, carbon_mat),
+        (PartKind::Boom, carbon_mat),
+        (PartKind::Spar, carbon_mat),
         (PartKind::Canopy, [0.08, 0.05, 2.0, 1.0]),
         (PartKind::Motor, [0.20, 0.88, 3.0, 1.8]),
         (PartKind::Gear, [0.32, 0.65, 3.0, 1.2]),
@@ -289,7 +466,15 @@ pub fn part_materials_for(is_multirotor: bool) -> Vec<(PartKind, [f32; 4])> {
         (PartKind::Former, [0.78, 0.0, 4.0, 1.0]),
         (PartKind::Bay, [0.55, 0.10, 4.0, 1.0]),
         (PartKind::Rotor, [0.25, 0.0, 4.0, 1.0]),
+        (PartKind::Battery, [0.42, 0.05, 4.0, 1.0]),
+        (PartKind::NavRed, [0.14, 0.0, 4.0, 1.0]),
+        (PartKind::NavGreen, [0.14, 0.0, 4.0, 1.0]),
     ]
+}
+
+/// Parça başına malzeme (klasik kaplama).
+pub fn part_materials_for(is_multirotor: bool) -> Vec<(PartKind, [f32; 4])> {
+    part_materials_for_livery(is_multirotor, Livery::Classic)
 }
 
 /// Varsayılan (sabit kanat / VTOL) malzeme tablosu.
@@ -307,6 +492,9 @@ pub fn explode_offsets(scene_radius: f32) -> Vec<(PartKind, [f32; 3])> {
         (PartKind::Tail, up(0.30)),
         (PartKind::Body, up(0.30)),
         (PartKind::Canopy, up(0.42)),
+        (PartKind::Battery, up(0.46)),
+        (PartKind::NavRed, [0.0, 0.14 * r, 0.30 * r]),
+        (PartKind::NavGreen, [0.0, -0.14 * r, 0.30 * r]),
         (PartKind::Control, [-0.12 * r, 0.0, 0.30 * r]),
         (PartKind::Gear, up(-0.22)),
         (PartKind::Wheel, up(-0.22)),
@@ -314,6 +502,68 @@ pub fn explode_offsets(scene_radius: f32) -> Vec<(PartKind, [f32; 3])> {
         (PartKind::Rotor, up(0.18)),
         (PartKind::Motor, up(0.10)),
     ]
+}
+
+/// Builds live pre-flight control surface deflections and spinning propeller transforms for
+/// the 3D viewport `Animate` preview mode.
+pub fn build_preview_animation(
+    scene: &Scene,
+    t_sec: f32,
+    offsets: &[(PartKind, [f32; 3])],
+) -> gl::DynamicParts {
+    let off_vec = |k: PartKind| {
+        offsets
+            .iter()
+            .find(|(pk, _)| *pk == k)
+            .map(|(_, o)| Vec3::new(o[0], o[1], o[2]))
+            .unwrap_or(Vec3::ZERO)
+    };
+    let ctl_off = off_vec(PartKind::Control);
+    let prop_off = off_vec(PartKind::Prop);
+
+    let control_models = scene
+        .controls
+        .iter()
+        .map(|c| {
+            let deg = match c.role {
+                ControlRole::Aileron => {
+                    let sign = if c.is_right { 1.0_f32 } else { -1.0 };
+                    sign * (t_sec * 2.2).sin() * 18.0
+                }
+                ControlRole::Flap => -0.5 * (1.0 - (t_sec * 1.1).cos()) * 22.0,
+                ControlRole::Elevator => (t_sec * 1.7 + 0.8).sin() * 16.0,
+                ControlRole::Rudder => (t_sec * 1.5 + 1.6).sin() * 18.0,
+                ControlRole::Elevon => {
+                    let roll = if c.is_right { 1.0_f32 } else { -1.0 } * (t_sec * 2.4).sin() * 0.5;
+                    let pitch = (t_sec * 1.7).sin() * 0.6;
+                    (pitch + roll).clamp(-1.0, 1.0) * 18.0
+                }
+                ControlRole::Ruddervator => {
+                    let yaw = if c.is_right { -1.0_f32 } else { 1.0 } * (t_sec * 1.5).sin() * 0.5;
+                    let pitch = (t_sec * 1.7).sin() * 0.6;
+                    (pitch + yaw).clamp(-1.0, 1.0) * 18.0
+                }
+            };
+            let rot = Mat4::rotation_around(c.hinge_pivot, c.hinge_axis, deg.to_radians());
+            (Mat4::translation(ctl_off) * rot).to_cols_array()
+        })
+        .collect();
+
+    let mut prop_models = Vec::with_capacity(scene.rotors.len());
+    let mut disc_alphas = Vec::with_capacity(scene.rotors.len());
+    for (idx, rp) in scene.rotors.iter().enumerate() {
+        let dir = if idx.is_multiple_of(2) { 1.0_f32 } else { -1.0 };
+        let ang = (t_sec * 22.0 * dir).rem_euclid(std::f32::consts::TAU);
+        let rot = Mat4::rotation_around(rp.center, rp.axis, ang);
+        prop_models.push((Mat4::translation(prop_off) * rot).to_cols_array());
+        disc_alphas.push(0.85);
+    }
+
+    gl::DynamicParts {
+        control_models,
+        prop_models,
+        disc_alphas,
+    }
 }
 
 /// Köşe özeti: yalnız geometri boyutu (MTOW, askı gazı ve statik marj özet şeridindedir).
@@ -462,6 +712,12 @@ pub fn show(
             );
             toggle_chip(ui, &mut st.show_grid, t("ui.view.grid"), "");
             toggle_chip(ui, &mut st.show_diagnostics, t("view3d.diag_toggle"), "");
+            toggle_chip(
+                ui,
+                &mut st.show_flow,
+                t("ui.view.flow"),
+                t("ui.view.flow_tip"),
+            );
             ui.separator();
             segmented(
                 ui,
@@ -483,6 +739,57 @@ pub fn show(
                         t("ui.view.style_exploded_tip"),
                     ),
                 ],
+            );
+            ui.separator();
+            egui::ComboBox::from_id_salt("viewport_livery")
+                .width(86.0)
+                .selected_text(st.livery.label())
+                .show_ui(ui, |ui| {
+                    for liv in Livery::ALL {
+                        ui.horizontal(|ui| {
+                            let (sw_rect, _) =
+                                ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(sw_rect.center(), 4.5, liv.swatch());
+                            ui.selectable_value(&mut st.livery, liv, liv.label());
+                        });
+                    }
+                })
+                .response
+                .on_hover_text(t("ui.view.livery_tip"));
+            ui.separator();
+            segmented(
+                ui,
+                &mut st.lighting,
+                &[
+                    (
+                        gl::LightingPreset::Studio,
+                        t("ui.view.light_studio"),
+                        t("ui.view.light_studio_tip"),
+                    ),
+                    (
+                        gl::LightingPreset::Outdoor,
+                        t("ui.view.light_outdoor"),
+                        t("ui.view.light_outdoor_tip"),
+                    ),
+                    (
+                        gl::LightingPreset::Blueprint,
+                        t("ui.view.light_blueprint"),
+                        t("ui.view.light_blueprint_tip"),
+                    ),
+                ],
+            );
+            toggle_chip(
+                ui,
+                &mut st.animate,
+                t("ui.view.animate"),
+                t("ui.view.animate_tip"),
+            );
+            toggle_chip(
+                ui,
+                &mut st.turntable,
+                t("ui.view.orbit"),
+                t("ui.view.orbit_tip"),
             );
         }
         ui.separator();
@@ -592,13 +899,24 @@ pub fn show(
             st.cam.zoom_at(factor, ndc, aspect);
         }
     }
+    let frame_dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
     if let Some(goal) = st.goal {
-        let dt = ui.input(|i| i.stable_dt);
-        if camera::approach(&mut st.cam, &goal, dt) {
+        if camera::approach(&mut st.cam, &goal, frame_dt) {
             st.goal = None;
         } else {
             ui.ctx().request_repaint();
         }
+    } else if st.turntable && !resp.dragged() {
+        st.cam.yaw = camera::wrap_angle(st.cam.yaw + frame_dt * 0.35);
+        ui.ctx().request_repaint();
+    }
+    if st.animate {
+        st.anim_time = (st.anim_time + frame_dt).rem_euclid(std::f32::consts::TAU * 60.0);
+        ui.ctx().request_repaint();
+    }
+    if st.show_flow {
+        st.flow_phase = (st.flow_phase + frame_dt * 1.6).rem_euclid(1000.0);
+        ui.ctx().request_repaint();
     }
     if resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -608,7 +926,7 @@ pub fn show(
     if st.show_grid {
         st.ensure_grid();
     }
-    let mut colors = part_colors(tk, st.style);
+    let mut colors = part_colors_with_livery(tk, st.style, st.livery);
     if !st.show_props {
         colors.retain(|(k, _)| !matches!(*k, PartKind::Rotor | PartKind::Prop));
     }
@@ -617,10 +935,42 @@ pub fn show(
     } else {
         Vec::new()
     };
-    let (sky, ground) = if tk.dark {
-        ([0.55, 0.62, 0.74], [0.20, 0.21, 0.25])
-    } else {
-        ([0.80, 0.85, 0.94], [0.46, 0.44, 0.42])
+    let (sky, ground, clear_bg, grid_minor_c, grid_major_c, shadow_alpha) = match st.lighting {
+        gl::LightingPreset::Studio => {
+            let (s, g) = if tk.dark {
+                ([0.55, 0.62, 0.74], [0.20, 0.21, 0.25])
+            } else {
+                ([0.80, 0.85, 0.94], [0.46, 0.44, 0.42])
+            };
+            (
+                s,
+                g,
+                tk.viewport_bg,
+                tk.viewport_grid,
+                tk.viewport_grid_major,
+                if tk.dark { 0.45 } else { 0.28 },
+            )
+        }
+        gl::LightingPreset::Outdoor => (
+            [0.68, 0.84, 1.0],
+            [0.38, 0.34, 0.28],
+            if tk.dark {
+                Color32::from_rgb(24, 34, 48)
+            } else {
+                Color32::from_rgb(218, 232, 246)
+            },
+            tk.viewport_grid,
+            tk.viewport_grid_major,
+            if tk.dark { 0.48 } else { 0.32 },
+        ),
+        gl::LightingPreset::Blueprint => (
+            [0.24, 0.56, 0.86],
+            [0.06, 0.16, 0.34],
+            Color32::from_rgb(12, 28, 56),
+            Color32::from_rgba_unmultiplied(52, 152, 212, 58),
+            Color32::from_rgba_unmultiplied(88, 204, 248, 115),
+            0.22,
+        ),
     };
     let (bmin, bmax) = (st.scene.bounds_min, st.scene.bounds_max);
     let sc_c_raw = st.scene.center();
@@ -634,7 +984,14 @@ pub fn show(
     let fill = (st.cam.back_dir() * 0.40 + right * 0.75 - up * 0.20).normalized();
     let vp = st.cam.view_proj(aspect);
     let eye = st.cam.eye();
-    let ld = light_dir(&st.cam);
+    let ld = if st.lighting == gl::LightingPreset::Outdoor {
+        (st.cam.back_dir() * 0.55 + up * 0.65 - right * 0.52).normalized()
+    } else {
+        light_dir(&st.cam)
+    };
+    let dynamic = st
+        .animate
+        .then(|| build_preview_animation(&st.scene, st.anim_time, &offsets));
     let frame = gl::FrameData {
         view_proj: vp.to_cols_array(),
         eye: [eye.x, eye.y, eye.z],
@@ -642,7 +999,7 @@ pub fn show(
         fill_dir: [fill.x, fill.y, fill.z],
         sky,
         ground,
-        materials: part_materials_for(p.drone_type == DroneType::Multirotor),
+        materials: part_materials_for_livery(p.drone_type == DroneType::Multirotor, st.livery),
         scene_bounds: [sc_c.x, sc_c.y, sc_c.z, sc_r],
         offsets,
         shadow: [
@@ -652,14 +1009,14 @@ pub fn show(
             0.55 * (bmax.y - bmin.y) * 1.1,
         ],
         ground_z: bmin.z - sc_r * 0.04,
-        shadow_alpha: if tk.dark { 0.45 } else { 0.28 },
-        clear: gl::rgba(tk.viewport_bg, 1.0),
-        grid_minor: gl::rgba(tk.viewport_grid, 1.0),
-        grid_major: gl::rgba(tk.viewport_grid_major, 1.0),
+        shadow_alpha,
+        clear: gl::rgba(clear_bg, 1.0),
+        grid_minor: gl::rgba(grid_minor_c, grid_minor_c.a() as f32 / 255.0),
+        grid_major: gl::rgba(grid_major_c, grid_major_c.a() as f32 / 255.0),
         colors,
         scene: st.scene.clone(),
         scene_version: st.scene_version,
-        dynamic: None,
+        dynamic,
         grid: if st.show_grid {
             st.grid.clone()
         } else {
@@ -679,6 +1036,7 @@ pub fn show(
         sky_mid: [0.0; 3],
         fog_color: [0.0; 3],
         fog_range: [0.0; 2],
+        lighting_preset: st.lighting,
     };
     let renderer = st.renderer.clone();
     let failed_flag = st.gl_failed.clone();
@@ -721,17 +1079,22 @@ pub fn show(
     });
     let painter = ui.painter_at(rect);
     // GL yokken (ör. başsız test) zemin yine de dolu görünsün.
-    painter.rect_filled(rect, theme::corner(radius::M), tk.viewport_bg);
+    painter.rect_filled(rect, theme::corner(radius::M), clear_bg);
     painter.add(egui::PaintCallback {
         rect,
         callback: Arc::new(cb),
     });
 
-    // --- Üst katman: teşhis, AG/NP işaretleri, eksen göstergesi, özet, ipucu ---
+    // --- Üst katman: hava akışı, teşhis, AG/NP işaretleri, eksen göstergesi, özet, ipucu ---
     let to_screen = |w: Vec3| -> Option<Pos2> { project_to_screen(&st.cam, rect, aspect, w, 20.0) };
     let to_screen_wide = |w: Vec3| -> Option<Pos2> {
         project_to_screen(&st.cam, rect, aspect, w, rect.width().max(rect.height()))
     };
+    if st.show_flow {
+        draw_airflow_3d(&painter, rect, &st.cam, p, m, &st.scene, st.flow_phase, tk);
+    }
+    let has_lift_ribbon =
+        st.show_diagnostics && m.envelope.valid && !m.envelope.span_stations.is_empty();
     if st.show_diagnostics {
         draw_diagnostics_3d(
             &painter,
@@ -741,6 +1104,18 @@ pub fn show(
             &to_screen,
             &to_screen_wide,
         );
+        if let Some(wing) = has_lift_ribbon
+            .then_some(st.last_spec.as_ref())
+            .flatten()
+            .and_then(|sp| {
+                sp.surfaces
+                    .iter()
+                    .find(|(k, _)| *k == PartKind::Wing)
+                    .map(|(_, s)| s)
+            })
+        {
+            draw_spanwise_lift_ribbon(&painter, wing, &m.envelope.span_stations, &to_screen_wide);
+        }
     }
     if st.show_cg {
         if let Some(cg) = st.scene.cg.and_then(to_screen) {
@@ -772,6 +1147,7 @@ pub fn show(
             tk,
             diag_palette(tk),
             st.diagnostics.cg_np_band.map(|b| b.status),
+            has_lift_ribbon,
         );
     }
     let summary = summary_text(p, m, &st.scene);
@@ -1068,20 +1444,132 @@ fn draw_cg_np_band(
     }
 }
 
+fn stress_ribbon_color(stress_ratio: f32) -> Color32 {
+    let sr = if stress_ratio.is_finite() {
+        stress_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let lerp_u8 = |a: u8, b: u8, t: f32| -> u8 {
+        (a as f32 + (b as f32 - a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    if sr <= 0.5 {
+        let t = sr * 2.0;
+        Color32::from_rgb(
+            lerp_u8(46, 245, t),
+            lerp_u8(204, 176, t),
+            lerp_u8(113, 42, t),
+        )
+    } else {
+        let t = (sr - 0.5) * 2.0;
+        Color32::from_rgb(
+            lerp_u8(245, 235, t),
+            lerp_u8(176, 64, t),
+            lerp_u8(42, 58, t),
+        )
+    }
+}
+
+fn draw_spanwise_lift_ribbon(
+    p: &egui::Painter,
+    wing: &geom3d::aircraft::SurfaceSpec,
+    stations: &[crate::calc::flight_envelope::SpanStation],
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+) {
+    if stations.len() < 2 || !(wing.semi_span.is_finite() && wing.semi_span > 0.0) {
+        return;
+    }
+    let max_lift = stations
+        .iter()
+        .filter(|s| s.lift_per_m.is_finite())
+        .map(|s| s.lift_per_m.abs())
+        .fold(0.0_f64, f64::max);
+    if max_lift <= 1e-9 {
+        return;
+    }
+    let c_tip = if wing.c_tip.is_finite() && wing.c_tip > 0.0 {
+        wing.c_tip
+    } else {
+        wing.c_root
+    };
+    let sweep_tan = if wing.sweep_le_deg.is_finite() {
+        wing.sweep_le_deg.clamp(-60.0, 60.0).to_radians().tan()
+    } else {
+        0.0
+    };
+    let gamma = if wing.dihedral_deg.is_finite() {
+        wing.dihedral_deg.clamp(-90.0, 90.0).to_radians()
+    } else {
+        0.0
+    };
+    let max_h = (wing.semi_span * 0.32).clamp(0.06, 0.45);
+    let sides: &[f32] = if wing.mirrored { &[1.0, -1.0] } else { &[1.0] };
+
+    for &side in sides {
+        let mut pts: Vec<(Option<Pos2>, Option<Pos2>, Color32)> =
+            Vec::with_capacity(stations.len());
+        for st in stations {
+            let f = if st.y_frac.is_finite() {
+                (st.y_frac as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let span = wing.semi_span * f;
+            let chord = wing.c_root + (c_tip - wing.c_root) * f;
+            let x = wing.root_le.x - span * sweep_tan - 0.25 * chord;
+            let y = side * (wing.root_le.y + span * gamma.cos());
+            let z_base = wing.root_le.z + span * gamma.sin() + 0.06 * chord;
+            let lift_frac = if st.lift_per_m.is_finite() {
+                (st.lift_per_m.max(0.0) / max_lift) as f32
+            } else {
+                0.0
+            };
+            let z_top = z_base + lift_frac.clamp(0.0, 1.2) * max_h;
+            let col = stress_ribbon_color(st.stress_ratio as f32);
+            pts.push((
+                project(Vec3::new(x, y, z_base)),
+                project(Vec3::new(x, y, z_top)),
+                col,
+            ));
+        }
+        for i in 0..pts.len() - 1 {
+            let (b0, t0, c0) = pts[i];
+            let (b1, t1, _c1) = pts[i + 1];
+            if let (Some(p_b0), Some(p_b1), Some(p_t1), Some(p_t0)) = (b0, b1, t1, t0) {
+                p.add(egui::Shape::convex_polygon(
+                    vec![p_b0, p_b1, p_t1, p_t0],
+                    c0.gamma_multiply(0.26),
+                    Stroke::NONE,
+                ));
+                if i.is_multiple_of(3) {
+                    p.line_segment([p_b0, p_t0], Stroke::new(1.0, c0.gamma_multiply(0.55)));
+                }
+                p.line_segment([p_t0, p_t1], Stroke::new(2.2, c0));
+            }
+        }
+    }
+}
+
 fn draw_diagnostics_legend(
     p: &egui::Painter,
     rect: Rect,
     tk: &Tokens,
     pal: DiagPalette,
     band_status: Option<geom3d::StaticMarginStatus>,
+    has_lift_ribbon: bool,
 ) {
     let cg_np_col = band_status.map_or(tk.success, |s| margin_status_color(s, tk));
-    let items: [(&str, Color32, bool); 4] = [
+    let mut items: Vec<(&str, Color32, bool)> = vec![
         (t("view3d.diag_thrust"), pal.thrust, false),
         (t("view3d.diag_clearance"), pal.clearance, false),
         (t("view3d.diag_cg_np"), cg_np_col, false),
         (t("view3d.mat_canopy"), pal.canopy, true),
     ];
+    if has_lift_ribbon {
+        items.push((t("view3d.diag_lift_load"), stress_ribbon_color(0.35), false));
+    }
     let font_id = egui::FontId::proportional(font::CAPTION);
     let mut galleys = Vec::with_capacity(items.len());
     let mut max_w = 0.0_f32;
@@ -1208,6 +1696,281 @@ fn draw_axes(p: &egui::Painter, rect: Rect, cam: &OrbitCamera, tk: &Tokens) {
             egui::FontId::proportional(9.5),
             Color32::WHITE,
         );
+    }
+}
+
+fn lerp_flow_color(a: [u8; 3], b: [u8; 3], t: f32, alpha: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let r = (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let bl = (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let al = (alpha.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(r, g, bl, al)
+}
+
+fn rotor_radius_from_part(rotor: &geom3d::RotorPart) -> f32 {
+    let axis = rotor.axis.normalized();
+    let positions = if !rotor.disc.positions.is_empty() {
+        &rotor.disc.positions
+    } else {
+        &rotor.prop.positions
+    };
+    let mut max_r2 = 0.0_f32;
+    for &[px, py, pz] in positions {
+        let d = Vec3::new(px, py, pz) - rotor.center;
+        if !d.is_finite() {
+            continue;
+        }
+        let radial = d - axis * d.dot(axis);
+        let r2 = radial.dot(radial);
+        if r2.is_finite() && r2 > max_r2 {
+            max_r2 = r2;
+        }
+    }
+    if max_r2 > 1e-6 {
+        max_r2.sqrt().clamp(0.03, 2.0)
+    } else {
+        0.12
+    }
+}
+
+/// Canlı 3B hava akışı görselleştirmesi:
+/// - Kanatlı araçlarda açıklık boyunca 9 akım çizgisi (parlayan akış darbeleriyle) ve ters
+///   yönlü sarmal kanat ucu girdapları.
+/// - Çok rotorlu ve VTOL kaldırma rotorlarında (`axis.z > 0.5`) momentum teorisi daralmalı
+///   (`0.85 * R`) 3 sarmallı dönen aşağı akım sütunları.
+#[allow(clippy::too_many_arguments)]
+fn draw_airflow_3d(
+    painter: &egui::Painter,
+    rect: Rect,
+    cam: &OrbitCamera,
+    p: &Project,
+    m: &Model,
+    scene: &Scene,
+    flow_phase: f32,
+    tk: &Tokens,
+) {
+    if !(rect.width() > 1.0 && rect.height() > 1.0) {
+        return;
+    }
+    let aspect = rect.width() / rect.height();
+    let margin = rect.width().max(rect.height());
+    let project = |w: Vec3| -> Option<Pos2> { project_to_screen(cam, rect, aspect, w, margin) };
+    let phase = if flow_phase.is_finite() {
+        flow_phase
+    } else {
+        0.0
+    };
+
+    let (base_rgb, pulse_rgb, vortex_rgb, downwash_rgb) = if tk.dark {
+        (
+            [48_u8, 206, 248],
+            [224_u8, 250, 255],
+            [84_u8, 186, 255],
+            [56_u8, 212, 248],
+        )
+    } else {
+        (
+            [12_u8, 138, 198],
+            [2_u8, 186, 236],
+            [24_u8, 118, 210],
+            [14_u8, 146, 206],
+        )
+    };
+
+    if p.drone_type.has_wing() {
+        let b = if p.b.is_finite() && p.b > 0.2 {
+            p.b as f32
+        } else {
+            1.6
+        };
+        let half_b = b * 0.5;
+        let c_r = if m.wing.c_r.is_finite() && m.wing.c_r > 0.05 {
+            m.wing.c_r as f32
+        } else {
+            0.25
+        };
+        let c_t = if m.wing.c_t.is_finite() && m.wing.c_t > 0.02 {
+            m.wing.c_t as f32
+        } else {
+            c_r * 0.6
+        };
+        let sweep_tan = if p.sweep_le_deg.is_finite() {
+            (p.sweep_le_deg as f32)
+                .clamp(-60.0, 60.0)
+                .to_radians()
+                .tan()
+        } else {
+            0.0
+        };
+        let dihedral_rad = {
+            let d = p.effective_dihedral_deg();
+            if d.is_finite() {
+                (d as f32).clamp(-15.0, 20.0).to_radians()
+            } else {
+                0.0
+            }
+        };
+        let tc = if p.tc_w.is_finite() && p.tc_w > 0.02 {
+            (p.tc_w as f32).clamp(0.04, 0.24)
+        } else {
+            0.12
+        };
+
+        // --- 9 kanat üstü akım çizgisi ---
+        const STREAMLINES: usize = 9;
+        const STEPS: usize = 32;
+        let mut pts = [None; STEPS + 1];
+        for i in 0..STREAMLINES {
+            let frac = -0.85 + 1.70 * (i as f32) / ((STREAMLINES - 1) as f32);
+            let abs_f = frac.abs();
+            let span = abs_f * half_b;
+            let x_le = -span * sweep_tan;
+            let chord = (c_r + (c_t - c_r) * abs_f).max(0.03);
+            let y = frac * half_b * dihedral_rad.cos();
+            let z_wing = span * dihedral_rad.sin();
+
+            let x_start = x_le + 0.8 * c_r;
+            let x_end = x_le - chord - 2.0 * c_r;
+            let h0 = 0.03 * chord;
+
+            for (k, slot) in pts.iter_mut().enumerate() {
+                let u = (k as f32) / (STEPS as f32);
+                let x = x_start + (x_end - x_start) * u;
+                let s = (x_le - x) / chord;
+                let dz = if s < 0.0 {
+                    h0 * (s * 2.5).exp()
+                } else if s <= 1.0 {
+                    let arch =
+                        (0.55 * tc + 0.045) * chord * (std::f32::consts::PI * s).sin().powf(0.85);
+                    h0 * (1.0 - s) + arch + 0.012 * chord * s
+                } else {
+                    let w = s - 1.0;
+                    let downwash =
+                        0.16 * chord * (1.0 - (-0.75 * w).exp()) * (1.0 - 0.35 * frac * frac);
+                    0.012 * chord * (-2.0 * w).exp() - downwash
+                };
+                *slot = project(Vec3::new(x, y, z_wing + dz));
+            }
+
+            let pulse_a = (phase * 0.55 + (i as f32) * 0.13).rem_euclid(1.0);
+            let pulse_b = (pulse_a + 0.5).rem_euclid(1.0);
+            for k in 0..STEPS {
+                let (Some(a), Some(b_pt)) = (pts[k], pts[k + 1]) else {
+                    continue;
+                };
+                let u_mid = (k as f32 + 0.5) / (STEPS as f32);
+                let edge_fade = (u_mid / 0.12).min(1.0) * ((1.0 - u_mid) / 0.22).min(1.0);
+                let d_pulse = (u_mid - pulse_a).abs().min((u_mid - pulse_b).abs());
+                let glow = if d_pulse < 0.11 {
+                    (1.0 - d_pulse / 0.11).powi(2)
+                } else {
+                    0.0
+                };
+                let alpha = (0.28 + 0.62 * glow) * edge_fade;
+                let width = 1.25 + 1.55 * glow;
+                let col = lerp_flow_color(base_rgb, pulse_rgb, glow, alpha);
+                painter.line_segment([a, b_pt], Stroke::new(width, col));
+            }
+
+            // Parlayan akış darbesi başı
+            for pulse_u in [pulse_a, pulse_b] {
+                let idx = ((pulse_u * STEPS as f32).round() as usize).min(STEPS);
+                if let Some(pt) = pts[idx] {
+                    let edge_fade = (pulse_u / 0.10).min(1.0) * ((1.0 - pulse_u) / 0.18).min(1.0);
+                    let dot_col = lerp_flow_color(base_rgb, pulse_rgb, 0.95, 0.85 * edge_fade);
+                    painter.circle_filled(pt, 2.3, dot_col);
+                }
+            }
+        }
+
+        // --- Ters yönlü sarmal kanat ucu girdapları ---
+        const VORTEX_STEPS: usize = 44;
+        let x_tip_te = -half_b * sweep_tan - c_t;
+        let z_tip = half_b * dihedral_rad.sin();
+        let v_len = 2.4 * c_r;
+        let mut v_pts = [None; VORTEX_STEPS + 1];
+        for side in [-1.0_f32, 1.0_f32] {
+            let y_tip = side * half_b * dihedral_rad.cos();
+            for strand in 0..2 {
+                let strand_phase = strand as f32 * std::f32::consts::PI;
+                for (k, slot) in v_pts.iter_mut().enumerate() {
+                    let t_v = (k as f32) / (VORTEX_STEPS as f32);
+                    let x = x_tip_te - t_v * v_len;
+                    let r_v = c_t * (0.08 + 0.34 * t_v.powf(0.75));
+                    let theta =
+                        side * (t_v * 4.5 * std::f32::consts::TAU - phase * 3.8) + strand_phase;
+                    let y = y_tip + r_v * theta.cos();
+                    let z = z_tip - 0.10 * c_r * t_v + r_v * theta.sin();
+                    *slot = project(Vec3::new(x, y, z));
+                }
+                for k in 0..VORTEX_STEPS {
+                    let (Some(a), Some(b_pt)) = (v_pts[k], v_pts[k + 1]) else {
+                        continue;
+                    };
+                    let t_mid = (k as f32 + 0.5) / (VORTEX_STEPS as f32);
+                    let fade = (t_mid / 0.08).min(1.0) * (1.0 - t_mid).powf(1.25);
+                    let alpha = 0.62 * fade;
+                    let width = 1.85 * (1.0 - 0.45 * t_mid);
+                    let col = lerp_flow_color(vortex_rgb, pulse_rgb, 0.30 * (1.0 - t_mid), alpha);
+                    painter.line_segment([a, b_pt], Stroke::new(width, col));
+                }
+            }
+        }
+    }
+
+    // --- Çok rotorlu ve VTOL kaldırma rotorları: 3 sarmallı dönen aşağı akım sütunları ---
+    const HELIX_STEPS: usize = 28;
+    let mut h_pts = [None; HELIX_STEPS + 1];
+    for (idx, rotor) in scene.rotors.iter().enumerate() {
+        if !(rotor.center.is_finite() && rotor.axis.is_finite()) {
+            continue;
+        }
+        let axis = rotor.axis.normalized();
+        if axis.z <= 0.5 {
+            continue;
+        }
+        let radius = rotor_radius_from_part(rotor);
+        let dir = if idx.is_multiple_of(2) { 1.0_f32 } else { -1.0 };
+        let col_height = 2.2 * radius;
+        for strand in 0..3 {
+            let strand_phase = strand as f32 * (std::f32::consts::TAU / 3.0);
+            let pulse_t =
+                (phase * 0.72 + (strand as f32) * 0.33 + (idx as f32) * 0.17).rem_euclid(1.0);
+            for (k, slot) in h_pts.iter_mut().enumerate() {
+                let t_h = (k as f32) / (HELIX_STEPS as f32);
+                let z = rotor.center.z - t_h * col_height;
+                // Momentum teorisi slipstream daralması: diskte 1.0*R -> aşağıda 0.85*R
+                let r_slip = radius * (1.0 - 0.15 * (1.0 - (-3.0 * t_h).exp()));
+                let theta = dir * (t_h * 2.4 * std::f32::consts::TAU - phase * 3.4) + strand_phase;
+                let x = rotor.center.x + r_slip * theta.cos();
+                let y = rotor.center.y + r_slip * theta.sin();
+                *slot = project(Vec3::new(x, y, z));
+            }
+            for k in 0..HELIX_STEPS {
+                let (Some(a), Some(b_pt)) = (h_pts[k], h_pts[k + 1]) else {
+                    continue;
+                };
+                let t_mid = (k as f32 + 0.5) / (HELIX_STEPS as f32);
+                let fade = (t_mid / 0.08).min(1.0) * (1.0 - t_mid).powf(1.35);
+                let d_pulse = (t_mid - pulse_t).abs();
+                let glow = if d_pulse < 0.14 {
+                    (1.0 - d_pulse / 0.14).powi(2)
+                } else {
+                    0.0
+                };
+                let alpha = (0.34 + 0.54 * glow) * fade;
+                let width = (1.2 + 1.2 * glow) * (1.0 - 0.35 * t_mid);
+                let col = lerp_flow_color(downwash_rgb, pulse_rgb, glow, alpha);
+                painter.line_segment([a, b_pt], Stroke::new(width, col));
+            }
+        }
     }
 }
 
@@ -1418,6 +2181,127 @@ mod tests {
                 assert!(st.diagnostics.cg_np_band.is_none());
             } else {
                 assert!(st.diagnostics.cg_np_band.is_some(), "{dt:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn preview_animation_deflects_controls_and_spins_props() {
+        let (p, m) = eval(DroneType::FixedWingConventional);
+        let mut st = ViewportState::default();
+        st.update_scene(&p, &m);
+        let dynp = build_preview_animation(&st.scene, 0.75, &[]);
+        assert_eq!(dynp.control_models.len(), st.scene.controls.len());
+        assert_eq!(dynp.prop_models.len(), st.scene.rotors.len());
+        assert_eq!(dynp.disc_alphas.len(), st.scene.rotors.len());
+        assert!(dynp.disc_alphas.iter().all(|&a| a > 0.5));
+        let ident = Mat4::IDENTITY.to_cols_array();
+        assert!(dynp.control_models.iter().any(|m| *m != ident));
+        assert!(dynp.prop_models.iter().any(|m| *m != ident));
+    }
+
+    #[test]
+    fn lighting_presets_and_animation_render_headless() {
+        let (p, m) = eval(DroneType::FixedWingConventional);
+        let ctx = egui::Context::default();
+        for lighting in [
+            gl::LightingPreset::Studio,
+            gl::LightingPreset::Outdoor,
+            gl::LightingPreset::Blueprint,
+        ] {
+            let mut st = ViewportState::default();
+            st.lighting = lighting;
+            st.animate = true;
+            st.turntable = true;
+            st.show_diagnostics = true;
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .show(ui, |ui| show(ui, &mut st, &p, &m, None, None, |_| {}));
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn livery_palettes_cover_all_part_kinds_and_stealth_materials() {
+        assert_eq!(Livery::default(), Livery::Classic);
+        for tk in [&theme::DARK, &theme::LIGHT] {
+            assert_eq!(
+                part_colors_with_livery(tk, DisplayStyle::Solid, Livery::Classic),
+                part_colors(tk, DisplayStyle::Solid)
+            );
+            assert_eq!(
+                part_colors_with_livery(tk, DisplayStyle::Structure, Livery::Classic),
+                part_colors(tk, DisplayStyle::Structure)
+            );
+            for livery in Livery::ALL {
+                let structure = part_colors_with_livery(tk, DisplayStyle::Structure, livery);
+                for k in PartKind::ALL {
+                    assert!(
+                        structure.iter().any(|(q, _)| *q == k),
+                        "livery {livery:?} missing color for {k:?}"
+                    );
+                }
+                let solid = part_colors_with_livery(tk, DisplayStyle::Solid, livery);
+                assert!(
+                    solid
+                        .iter()
+                        .all(|(k, c)| k.translucent() || (c[3] - 1.0).abs() < 1e-6),
+                    "livery {livery:?} solid alpha mismatch"
+                );
+                let mats = part_materials_for_livery(false, livery);
+                for k in PartKind::ALL {
+                    assert!(
+                        mats.iter().any(|(q, _)| *q == k),
+                        "livery {livery:?} missing material for {k:?}"
+                    );
+                }
+            }
+        }
+        let classic_mats = part_materials_for_livery(false, Livery::Classic);
+        let stealth_mats = part_materials_for_livery(false, Livery::Stealth);
+        let wing_rough = |mats: &[(PartKind, [f32; 4])]| {
+            mats.iter()
+                .find(|(k, _)| *k == PartKind::Wing)
+                .map(|(_, m)| m[0])
+                .unwrap()
+        };
+        assert!(
+            wing_rough(&stealth_mats) > wing_rough(&classic_mats),
+            "Stealth livery should have higher matte roughness than Classic"
+        );
+    }
+
+    #[test]
+    fn airflow_and_liveries_render_headless_for_fixed_wing_vtol_and_multirotor() {
+        for dt in [
+            DroneType::FixedWingConventional,
+            DroneType::VtolQuadplane,
+            DroneType::Multirotor,
+        ] {
+            let (p, m) = eval(dt);
+            let ctx = egui::Context::default();
+            let mut st = ViewportState::default();
+            assert!(!st.show_flow);
+            st.show_flow = true;
+            for (idx, &livery) in Livery::ALL.iter().enumerate() {
+                st.livery = livery;
+                st.cam.projection = if idx.is_multiple_of(2) {
+                    Projection::Perspective
+                } else {
+                    Projection::Orthographic
+                };
+                st.flow_phase = idx as f32 * 0.45;
+                let mut input = egui::RawInput::default();
+                input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0)));
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| show(ui, &mut st, &p, &m, None, None, |_| {}));
+                });
+                out.textures_delta.clear();
+                assert!(st.flow_phase.is_finite());
             }
         }
     }

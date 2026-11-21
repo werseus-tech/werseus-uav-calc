@@ -28,6 +28,7 @@
 //! "Navigation", wind triangle).
 
 use super::Model;
+use super::performance;
 use crate::project::{DroneType, Project};
 
 /// Radius [m] of an out-and-back flight at airspeed `v_air` [m/s] for battery time `t_s` [s]
@@ -91,12 +92,38 @@ pub fn wind_radius(p: &Project, m: &Model) -> WindRadius {
         // Scan the airspeed from the lowest loiter speed to three times the cruise speed.
         let v_lo = m.aero.v_min_loiter.max(1.0);
         let v_hi = (3.0 * v).max(v_lo + 1.0);
-        let mut best: Option<(f64, f64)> = None;
+        let r_cruise = out_and_back_radius(v, t, w, dir);
+        let mut best: Option<(f64, f64)> = if r_cruise.is_finite() {
+            Some((r_cruise, v))
+        } else {
+            None
+        };
+        let cal_active = p.calibration.is_active();
+        let cal = p.calibration.factors.sanitized();
+        let p_off = if cal_active {
+            crate::calibration::standby_power(cal.current_offset_a, m.weight.pack_voltage, 0)
+                .cruise_w
+        } else {
+            0.0
+        };
+        let fw_power_scale = if cal_active && !p.drone_type.is_multirotor() {
+            cal.power_scale.clamp(0.1, 5.0)
+        } else {
+            1.0
+        };
+        let apply_cal = cal_active && (p_off.abs() > 1e-12 || (fw_power_scale - 1.0).abs() > 1e-12);
         let steps = 200;
         for k in 0..=steps {
             let vk = v_lo + (v_hi - v_lo) * k as f64 / steps as f64;
-            let pt = m.fw_point_at_speed(vk);
-            let r = out_and_back_radius(vk, pt.endurance_s, w, dir);
+            let pt = performance::at_speed(vk, &m.perf_in);
+            let t_k = if apply_cal {
+                let raw_prop = (pt.p_prop_elec + p_off).max(0.0);
+                let p_tot = ((raw_prop + m.perf_in.p_hotel) * fw_power_scale).max(1e-6);
+                performance::endurance_s(&m.perf_in, p_tot)
+            } else {
+                pt.endurance_s
+            };
+            let r = out_and_back_radius(vk, t_k, w, dir);
             if r.is_finite() && best.is_none_or(|(rb, _)| r > rb) {
                 best = Some((r, vk));
             }
@@ -201,5 +228,25 @@ mod tests {
         assert_eq!(out_and_back_radius(f64::NAN, 10.0, 0.0, 0.0), 0.0);
         assert_eq!(out_and_back_radius(10.0, -1.0, 0.0, 0.0), 0.0);
         assert!((out_and_back_radius(10.0, 10.0, f64::NAN, f64::NAN) - 50.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn calibrated_fixed_wing_best_radius_matches_calibration() {
+        let mut p = load_example("fixed_wing_2kg_1600mm.json").unwrap();
+        p.mission_wind_ms = 5.0;
+        let m_uncal = evaluate(&p, &Library::embedded());
+        let r_uncal = wind_radius(&p, &m_uncal);
+
+        p.calibration.applied = true;
+        p.calibration.factors.power_scale = 1.4;
+        p.calibration.factors.current_offset_a = 1.5;
+        let m_cal = evaluate(&p, &Library::embedded());
+        let r_cal = wind_radius(&p, &m_cal);
+
+        assert!(r_cal.best_m.unwrap() >= r_cal.at_direction_m - 1e-6);
+        assert!(
+            r_cal.best_m.unwrap() < r_uncal.best_m.unwrap(),
+            "higher calibrated power must reduce best radius"
+        );
     }
 }

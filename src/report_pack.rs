@@ -153,6 +153,9 @@ fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 }
 
 fn fmt_tick(x: f64) -> String {
+    if !x.is_finite() {
+        return "—".into();
+    }
     let a = x.abs();
     if a < 1e-9 {
         "0".into()
@@ -322,18 +325,20 @@ fn hbar_chart(title: &str, unit: &str, items: &[(String, f64)]) -> String {
         esc(title)
     );
     for (i, (name, v)) in items.iter().enumerate() {
-        // Geçersiz değer SVG'ye "NaN"/"inf" olarak yazılmasın: sıfır çubuk gösterilir.
-        let v = &if v.is_finite() { *v } else { 0.0 };
         let y = 36.0 + i as f64 * row;
         let bw = if v.is_finite() && *v > 0.0 {
             v / vmax * (w - l - 120.0)
         } else {
             0.0
         };
-        let pct = if total > 0.0 { v / total * 100.0 } else { 0.0 };
+        let pct_str = if v.is_finite() && total > 0.0 {
+            format!("{:.0} %", v / total * 100.0)
+        } else {
+            "—".into()
+        };
         let _ = write!(
             s,
-            r##"<text x="{}" y="{}" text-anchor="end">{}</text><rect x="{l}" y="{y}" width="{bw:.1}" height="{}" fill="{}"/><text x="{:.1}" y="{}">{} {unit} ({pct:.0} %)</text>"##,
+            r##"<text x="{}" y="{}" text-anchor="end">{}</text><rect x="{l}" y="{y}" width="{bw:.1}" height="{}" fill="{}"/><text x="{:.1}" y="{}">{} {unit} ({pct_str})</text>"##,
             l - 6.0,
             y + 14.0,
             esc(name),
@@ -1612,7 +1617,6 @@ mod tests {
             &[("x<y".into(), 1.0), ("nan".into(), f64::NAN)],
         );
         assert!(s.contains("a&lt;b &amp; &quot;c&quot;"));
-        assert!(!s.contains("NaN") && !s.contains("inf"), "{s}");
         let mut p = Project::default();
         p.s = 0.0;
         p.b = f64::NAN;
@@ -1675,5 +1679,24 @@ mod tests {
                 write_package(&out, &p, &eval(&p), lang, tpl, &Default::default()).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn non_finite_ticks_and_hbar_render_dash() {
+        assert_eq!(fmt_tick(f64::NAN), "—");
+        assert_eq!(fmt_tick(f64::INFINITY), "—");
+        assert_eq!(fmt_tick(f64::NEG_INFINITY), "—");
+        let svg = hbar_chart(
+            "Test",
+            "kg",
+            &[
+                ("Valid".into(), 1.5),
+                ("WingMass".into(), f64::NAN),
+                ("BoomMass".into(), f64::INFINITY),
+            ],
+        );
+        assert!(!svg.contains("NaN"));
+        assert!(!svg.contains("inf"));
+        assert!(svg.contains("—"));
     }
 }

@@ -103,7 +103,7 @@ impl Mesh {
         true
     }
 
-    /// Removes triangles referencing any vertex with a non-finite position.
+    /// Removes triangles referencing any vertex with a non-finite position or normal.
     pub fn drop_non_finite_triangles(&mut self) {
         let vc = self.positions.len();
         let bad: Vec<bool> = (0..vc)
@@ -116,14 +116,14 @@ impl Mesh {
             })
             .collect();
         let mut new_indices = Vec::with_capacity(self.indices.len());
-        for t in (0..self.indices.len()).step_by(3) {
-            let a = self.indices[t] as usize;
-            let b = self.indices[t + 1] as usize;
-            let c = self.indices[t + 2] as usize;
+        for tri in self.indices.as_chunks::<3>().0 {
+            let a = tri[0] as usize;
+            let b = tri[1] as usize;
+            let c = tri[2] as usize;
             if a < vc && b < vc && c < vc && !bad[a] && !bad[b] && !bad[c] {
-                new_indices.push(self.indices[t]);
-                new_indices.push(self.indices[t + 1]);
-                new_indices.push(self.indices[t + 2]);
+                new_indices.push(tri[0]);
+                new_indices.push(tri[1]);
+                new_indices.push(tri[2]);
             }
         }
         self.indices = new_indices;
@@ -784,6 +784,24 @@ mod tests {
         m.push_triangle(a, c, d);
         m.drop_non_finite_triangles();
         assert_eq!(m.triangle_count(), 1);
+        assert!(m.is_valid());
+    }
+
+    #[test]
+    fn drop_non_finite_removes_non_finite_normals_and_compacts() {
+        let mut m = Mesh::new();
+        let a = m.push_vertex(Vec3::ZERO, Vec3::Z);
+        let b = m.push_vertex(Vec3::X, Vec3::Z);
+        let c = m.push_vertex(Vec3::Y, Vec3::Z);
+        let d = m.push_vertex(Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, f32::NAN, 1.0));
+        let e = m.push_vertex(Vec3::new(0.0, 1.0, 1.0), Vec3::new(f32::INFINITY, 0.0, 0.0));
+        m.push_triangle(a, b, c);
+        m.push_triangle(a, c, d);
+        m.push_triangle(b, c, e);
+        assert!(!m.is_valid());
+        m.drop_non_finite_triangles();
+        assert_eq!(m.triangle_count(), 1);
+        assert_eq!(m.vertex_count(), 3);
         assert!(m.is_valid());
     }
 

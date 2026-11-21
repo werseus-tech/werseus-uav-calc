@@ -525,15 +525,242 @@ pub fn push_multirotor_chassis(m_body: &mut Mesh, m_bay: &mut Mesh, c: Vec3, r: 
         fc_h * 0.22,
     );
 
-    // LiPo battery pack mounted cleanly on the rear-mid top plate.
-    let bat_h = (r * 0.48).clamp(0.014, 0.040);
-    let bat_l = r * 1.05;
-    let bat_w = r * 0.76;
+    // Folding GPS mast + circular GPS puck on the rear centerline of the top plate.
+    let mast_x = c.x - rx * 0.72;
+    let mast_r = (r * 0.055).clamp(0.0018, 0.004);
+    let mast_h = (r * 0.82).clamp(0.024, 0.068);
+    let puck_r = (r * 0.28).clamp(0.009, 0.024);
+    let puck_h = (puck_r * 0.42).clamp(0.004, 0.010);
+    let mast_base = Vec3::new(mast_x, c.y, top_z1 - top_t * 0.15);
+    let mast_top = Vec3::new(mast_x, c.y, top_z1 + mast_h);
+    push_collar(
+        m_body,
+        mast_base,
+        Vec3::Z,
+        mast_r,
+        mast_r * 1.85,
+        mast_r * 3.0,
+    );
+    push_cylinder(m_body, mast_base, mast_top, mast_r, 12, true);
+    push_lathe_axis(
+        m_body,
+        mast_top - Vec3::Z * (puck_h * 0.15),
+        Vec3::Z,
+        &[
+            (0.0, 0.0),
+            (0.12 * puck_h, puck_r * 0.88),
+            (0.32 * puck_h, puck_r),
+            (0.68 * puck_h, puck_r),
+            (0.88 * puck_h, puck_r * 0.82),
+            (puck_h, 0.0),
+        ],
+        20,
+    );
+}
+
+/// External top-plate LiPo battery pack with dual retention straps and XT60 plug housing.
+pub fn push_multirotor_battery(m_bat: &mut Mesh, c: Vec3, r: f32, t: f32) {
+    if !c.is_finite() || !finite_pos(r) || !finite_pos(t) {
+        return;
+    }
+    let standoff_h = (r * 0.55).clamp(0.018, 0.036);
+    let top_z1 = c.z + t * 0.5 + standoff_h + t * 0.85;
+    let bat_h = (r * 0.48).clamp(0.014, 0.042);
+    let bat_l = r * 1.10;
+    let bat_w = r * 0.78;
+    let bat_cx = c.x - r * 0.12;
+    let bat_cz = top_z1 + bat_h * 0.5;
+
+    // Main LiPo pack.
     push_beveled_box(
-        m_bay,
-        Vec3::new(c.x - r * 0.45, c.y, top_z1 + bat_h * 0.5),
+        m_bat,
+        Vec3::new(bat_cx, c.y, bat_cz),
         Vec3::new(bat_l, bat_w, bat_h),
         bat_h * 0.16,
+    );
+
+    // Dual velcro retention straps wrapping snugly around the pack.
+    let strap_w = (bat_l * 0.13).clamp(0.005, 0.018);
+    let strap_pad = (bat_h * 0.10).clamp(0.0014, 0.0032);
+    for sx in [-0.26_f32, 0.26] {
+        push_beveled_box(
+            m_bat,
+            Vec3::new(bat_cx + sx * bat_l, c.y, bat_cz),
+            Vec3::new(strap_w, bat_w + strap_pad * 2.0, bat_h + strap_pad * 1.6),
+            strap_pad * 0.45,
+        );
+    }
+
+    // XT60 power connector block at the aft edge of the pack (centered in Y for symmetry).
+    let plug_l = (r * 0.22).clamp(0.008, 0.018);
+    let plug_w = (r * 0.24).clamp(0.009, 0.020);
+    let plug_h = (bat_h * 0.36).clamp(0.005, 0.012);
+    push_beveled_box(
+        m_bat,
+        Vec3::new(
+            bat_cx - bat_l * 0.5 - plug_l * 0.35,
+            c.y,
+            top_z1 + plug_h * 0.65,
+        ),
+        Vec3::new(plug_l, plug_w, plug_h),
+        plug_h * 0.18,
+    );
+}
+
+/// Under-nose EO/IR gimbal turret: matte yoke housing (`m_housing`) + dark tinted optical sphere
+/// (`m_lens`). Respects `max_drop` below the fuselage belly so ground clearance is preserved.
+pub fn push_gimbal_turret(
+    m_housing: &mut Mesh,
+    m_lens: &mut Mesh,
+    f: &FuselageSpec,
+    max_drop: f32,
+) {
+    if !(finite_pos(f.length)
+        && finite_pos(f.diameter)
+        && f.x_nose.is_finite()
+        && finite_pos(max_drop))
+    {
+        return;
+    }
+    let zc = if f.z_axis.is_finite() { f.z_axis } else { 0.0 };
+    let x_gimbal = f.x_nose - 0.24 * f.length;
+    let r_fuse = fuselage_radius_at(f, x_gimbal);
+    if !finite_pos(r_fuse) {
+        return;
+    }
+    let z_belly = zc - 0.92 * r_fuse;
+    let r_turret = (0.34 * r_fuse).clamp(0.008, 0.036).min(max_drop * 0.42);
+    if r_turret < 0.007 {
+        return;
+    }
+
+    // Mounting neck collar from fuselage belly down to turret housing.
+    let neck_h = r_turret * 0.55;
+    let neck_top = Vec3::new(x_gimbal, 0.0, z_belly + r_turret * 0.12);
+    push_lathe_axis(
+        m_housing,
+        neck_top,
+        -Vec3::Z,
+        &[
+            (0.0, 0.0),
+            (0.12 * neck_h, r_turret * 0.68),
+            (0.55 * neck_h, r_turret * 0.74),
+            (neck_h, r_turret * 0.92),
+            (neck_h + r_turret * 0.18, 0.0),
+        ],
+        18,
+    );
+
+    // Outer gimbal housing dome / shroud (aft-top cradle around the optical ball).
+    let ball_c = Vec3::new(x_gimbal, 0.0, z_belly - neck_h - r_turret * 0.45);
+    let shroud_r = r_turret * 1.02;
+    let shroud_axis = Vec3::new(-0.96, 0.0, 0.28).normalized();
+    push_lathe_axis(
+        m_housing,
+        ball_c - shroud_axis * (shroud_r * 0.15),
+        shroud_axis,
+        &[
+            (0.0, 0.0),
+            (0.06 * shroud_r, shroud_r * 0.65),
+            (0.20 * shroud_r, shroud_r * 0.96),
+            (0.48 * shroud_r, shroud_r),
+            (0.82 * shroud_r, shroud_r * 0.84),
+            (1.05 * shroud_r, shroud_r * 0.48),
+            (1.18 * shroud_r, 0.0),
+        ],
+        20,
+    );
+
+    // Forward-downward dark tinted EO/IR optical ball (`PartKind::Canopy`).
+    let look_axis = Vec3::new(0.96, 0.0, -0.28).normalized();
+    let mut sphere_prof = Vec::with_capacity(13);
+    const STEPS: usize = 12;
+    for k in 0..=STEPS {
+        let theta = PI * k as f32 / STEPS as f32;
+        let x = r_turret * (1.0 - theta.cos());
+        let r = if k == 0 || k == STEPS {
+            0.0
+        } else {
+            r_turret * 0.92 * theta.sin()
+        };
+        sphere_prof.push((x, r));
+    }
+    push_lathe_axis(
+        m_lens,
+        ball_c - look_axis * r_turret,
+        look_axis,
+        &sphere_prof,
+        20,
+    );
+}
+
+/// Anodized aluminum pitot tube mounted on the left (+Y) wing leading edge at ~35% semi-span.
+pub fn push_pitot_tube(mesh: &mut Mesh, s: &SurfaceSpec) {
+    if !(finite_pos(s.semi_span) && finite_pos(s.c_root) && s.root_le.is_finite()) {
+        return;
+    }
+    let f = 0.35_f32;
+    let c_tip = if finite_pos(s.c_tip) {
+        s.c_tip
+    } else {
+        s.c_root
+    };
+    let c_local = s.c_root + (c_tip - s.c_root) * f;
+    let sweep = if s.sweep_le_deg.is_finite() {
+        s.sweep_le_deg.clamp(-60.0, 60.0).to_radians()
+    } else {
+        0.0
+    };
+    let gamma = if s.dihedral_deg.is_finite() {
+        s.dihedral_deg.clamp(-90.0, 90.0).to_radians()
+    } else {
+        0.0
+    };
+    let span = s.semi_span * f;
+    let le = s.root_le + Vec3::new(-span * sweep.tan(), span * gamma.cos(), span * gamma.sin());
+    let len = (0.26 * c_local).clamp(0.030, 0.085);
+    let r = (0.0022 * (s.semi_span / 0.8).clamp(0.7, 1.5)).clamp(0.0015, 0.0035);
+    let origin = le - Vec3::X * (0.04 * c_local);
+    push_lathe_axis(
+        mesh,
+        origin,
+        Vec3::X,
+        &[
+            (0.0, 0.0),
+            (0.06 * len, r * 2.1),
+            (0.16 * len, r * 2.1),
+            (0.22 * len, r * 1.15),
+            (0.78 * len, r),
+            (0.84 * len, r * 0.72),
+            (0.96 * len, r * 0.72),
+            (len, 0.0),
+        ],
+        14,
+    );
+}
+
+/// Streamlined aviation navigation LED pod (capsule/teardrop oriented along +X).
+pub fn push_nav_light_pod(mesh: &mut Mesh, center: Vec3, scale: f32) {
+    if !center.is_finite() || !finite_pos(scale) {
+        return;
+    }
+    let len = (scale * 2.8).clamp(0.010, 0.042);
+    let r = (scale * 0.65).clamp(0.0028, 0.010);
+    let origin = center - Vec3::X * (len * 0.5);
+    push_lathe_axis(
+        mesh,
+        origin,
+        Vec3::X,
+        &[
+            (0.0, 0.0),
+            (0.14 * len, r * 0.55),
+            (0.36 * len, r * 0.92),
+            (0.62 * len, r),
+            (0.84 * len, r * 0.88),
+            (0.95 * len, r * 0.48),
+            (len, 0.0),
+        ],
+        16,
     );
 }
 
@@ -1388,5 +1615,58 @@ mod tests {
         check_clean_mesh(&m_cross, "skid_crossbar");
         let (xa, xb) = m_cross.bounds().unwrap();
         assert!(approx(xa.y + xb.y, 0.0, 1e-5));
+
+        let mut m_bat = Mesh::new();
+        push_multirotor_battery(&mut m_bat, Vec3::ZERO, 0.045, 0.003);
+        check_clean_mesh(&m_bat, "mr_battery");
+        let (bta, btb) = m_bat.bounds().unwrap();
+        assert!(approx(bta.y + btb.y, 0.0, 1e-5));
+
+        let mut m_pod = Mesh::new();
+        push_nav_light_pod(&mut m_pod, Vec3::new(0.0, 0.1, 0.0), 0.008);
+        check_clean_mesh(&m_pod, "nav_light_pod");
+    }
+
+    #[test]
+    fn gimbal_turret_and_pitot_tube_are_valid_and_bounded() {
+        let f = FuselageSpec {
+            x_nose: 0.25,
+            length: 0.95,
+            diameter: 0.12,
+            z_axis: -0.025,
+            structure: None,
+        };
+        let mut housing = Mesh::new();
+        let mut lens = Mesh::new();
+        push_gimbal_turret(&mut housing, &mut lens, &f, 0.12);
+        check_clean_mesh(&housing, "gimbal_housing");
+        check_clean_mesh(&lens, "gimbal_lens");
+        let (ha, hb) = housing.bounds().unwrap();
+        assert!(approx(ha.y + hb.y, 0.0, 1e-4));
+        let (la, lb) = lens.bounds().unwrap();
+        assert!(approx(la.y + lb.y, 0.0, 1e-4));
+        assert!(la.z > f.z_axis - 0.92 * 0.06 - 0.12);
+
+        let wing = SurfaceSpec {
+            root_le: Vec3::ZERO,
+            semi_span: 0.8,
+            c_root: 0.24,
+            c_tip: 0.14,
+            sweep_le_deg: 5.0,
+            dihedral_deg: 3.0,
+            twist_tip_deg: 0.0,
+            structure: None,
+            profile: fallback_profile(),
+            mirrored: true,
+        };
+        let mut pitot = Mesh::new();
+        push_pitot_tube(&mut pitot, &wing);
+        check_clean_mesh(&pitot, "pitot_tube");
+        let (pa, pb) = pitot.bounds().unwrap();
+        assert!(pb.x > 0.01, "pitot should extend forward of wing LE");
+        assert!(
+            pa.y > 0.2 && pb.y < 0.4,
+            "pitot should sit at ~35% semi-span"
+        );
     }
 }

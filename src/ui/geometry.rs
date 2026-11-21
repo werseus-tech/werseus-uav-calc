@@ -94,6 +94,30 @@ pub fn inputs_panel(ui: &mut Ui, p: &mut Project, m: &Model) {
             .decimals(3)
             .help(t("geo.input.tc_w.desc")),
     );
+    if p.drone_type.has_wing() {
+        let mut dihedral = p.effective_dihedral_deg();
+        if number_row(
+            ui,
+            NumberInput::new(t("geo.input.dihedral"), &mut dihedral)
+                .unit("°")
+                .range(-15.0, 15.0)
+                .decimals(1)
+                .help(t("geo.input.dihedral.desc")),
+        ) {
+            p.wing_dihedral_deg = Some(dihedral.clamp(-15.0, 15.0));
+        }
+        let mut twist = p.effective_twist_deg();
+        if number_row(
+            ui,
+            NumberInput::new(t("geo.input.twist"), &mut twist)
+                .unit("°")
+                .range(-12.0, 6.0)
+                .decimals(1)
+                .help(t("geo.input.twist.desc")),
+        ) {
+            p.wing_twist_deg = Some(twist.clamp(-12.0, 6.0));
+        }
+    }
 
     section_header(ui, t("geo.section_airfoil"));
     if simple {

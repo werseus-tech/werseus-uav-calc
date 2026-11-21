@@ -221,6 +221,7 @@ pub fn compute_servo_pocket(
         spar_od_mm,
         dihedral_deg,
         twist_deg,
+        g.sweep_le_deg,
         cutout.z_a,
         cutout.z_b,
         cutout.x_h,
@@ -243,13 +244,15 @@ pub fn compute_servo_pocket(
     let len_x = MICRO_SERVO_LEN_X_MM;
     let width_z = MICRO_SERVO_WIDTH_Z_MM;
     let web = web_thickness_mm(wall_mm);
-    let x_rear_max = cutout.x_h * c - web - 1.5;
+    // Across ±0.5 * width_z (±6 mm) in span, wing sweep shifts the hinge line and spar in X.
+    let sweep_shear = 0.5 * width_z * g.sweep_le_deg.to_radians().tan().abs();
+    let x_rear_max = cutout.x_h * c - web - 1.5 - sweep_shear;
     let spar_rear = if spar_od_mm > 0.0 {
         spar_x_frac * c + 0.5 * spar_od_mm
     } else {
         0.15 * c
     };
-    let x_front_min = spar_rear + 4.0;
+    let x_front_min = spar_rear + 4.0 + sweep_shear;
     if x_rear_max - x_front_min < len_x {
         return None;
     }
@@ -444,5 +447,75 @@ mod tests {
             sweep_le_deg: 0.0,
         };
         assert!(compute_cable_channel(&thin, 1.0, 0.25, 0.0, 0.0, 150.0, 0.65).is_none());
+    }
+
+    #[test]
+    fn servo_pocket_accounts_for_high_sweep_shear() {
+        let pts = crate::cad::airfoil::generate_naca4_points("2412", 80, true).unwrap();
+        let g = SurfaceGeom {
+            profile: Profile::new(&pts).unwrap(),
+            c_root: 240.0,
+            c_tip: 160.0,
+            span: 600.0,
+            sweep_le_deg: 45.0,
+        };
+        let cutout = ControlCutoutSpec {
+            z_a: 250.0,
+            z_b: 500.0,
+            x_h: 0.75,
+        };
+        let wall = 0.5;
+        let web = web_thickness_mm(wall);
+        let pocket = compute_servo_pocket(&g, wall, 0.25, 10.0, 2.0, -3.0, cutout).unwrap();
+        let sec = g.section_at(pocket.z_center, 2.0, -3.0);
+        let shear = 6.0 * 45.0_f64.to_radians().tan();
+        assert!((shear - 6.0).abs() < 1e-9);
+
+        // Pocket rear stays ahead of hinge line by web + 1.5 + sweep_shear at center,
+        // so its inboard corner (z_center - 6 mm) never breaches the rear false spar.
+        let rear_local = pocket.x_center + 0.5 * pocket.len_x;
+        assert!(
+            rear_local <= cutout.x_h * sec.chord - web - 1.5 - shear + 1e-9,
+            "rear_local={rear_local} breaches swept false spar"
+        );
+        let z_in = pocket.z_center - 0.5 * pocket.width_z;
+        let hinge_x_in = g.le_x_at(z_in) + cutout.x_h * g.chord_at(z_in);
+        let pocket_rear_x = sec.base_x + rear_local;
+        assert!(
+            pocket_rear_x <= hinge_x_in - web - 1.0,
+            "pocket_rear_x={pocket_rear_x} too close to inboard hinge_x_in={hinge_x_in}"
+        );
+
+        // Pocket front clears the swept spar at its outboard corner (z_center + 6 mm).
+        let front_local = pocket.x_center - 0.5 * pocket.len_x;
+        let spar_rear = 0.25 * sec.chord + 5.0;
+        assert!(
+            front_local >= spar_rear + 4.0 + shear - 1e-9,
+            "front_local={front_local} violates swept spar clearance"
+        );
+
+        // Tight chord where 0 deg sweep fits but 45 deg sweep shear leaves no room -> None.
+        let tight_swept = SurfaceGeom {
+            c_root: 100.0,
+            c_tip: 100.0,
+            span: 400.0,
+            sweep_le_deg: 45.0,
+            profile: g.profile.clone(),
+        };
+        let tight_straight = SurfaceGeom {
+            sweep_le_deg: 0.0,
+            ..tight_swept.clone()
+        };
+        let tight_cut = ControlCutoutSpec {
+            z_a: 150.0,
+            z_b: 300.0,
+            x_h: 0.70,
+        };
+        assert!(
+            compute_servo_pocket(&tight_straight, wall, 0.25, 10.0, 0.0, 0.0, tight_cut).is_some()
+        );
+        assert!(
+            compute_servo_pocket(&tight_swept, wall, 0.25, 10.0, 0.0, 0.0, tight_cut).is_none()
+        );
     }
 }

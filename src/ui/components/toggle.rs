@@ -11,28 +11,36 @@ pub fn segmented<T: Copy + PartialEq>(
 ) -> bool {
     let tk = theme::tokens(ui);
     let mut changed = false;
+    let track_fill = if tk.dark { tk.extreme } else { tk.surface_alt };
     egui::Frame::new()
-        .fill(tk.surface_alt)
+        .fill(track_fill)
         .stroke(egui::Stroke::new(1.0, tk.border))
-        .corner_radius(theme::corner(radius::M))
-        .inner_margin(egui::Margin::same(2))
+        .corner_radius(theme::corner(radius::L))
+        .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (v, label, tip) in options {
                     let sel = *current == *v;
-                    let text = RichText::new(*label).size(font::BODY - 0.5).color(if sel {
-                        tk.on_accent
+                    let text = if sel {
+                        RichText::new(*label)
+                            .size(font::BODY - 0.5)
+                            .strong()
+                            .color(tk.on_accent)
                     } else {
-                        tk.text
-                    });
+                        RichText::new(*label)
+                            .size(font::BODY - 0.5)
+                            .color(tk.text_weak)
+                    };
                     let mut b = egui::Button::new(text)
-                        .corner_radius(theme::corner(radius::S))
+                        .corner_radius(theme::corner(radius::M))
                         .frame_when_inactive(sel);
                     if sel {
-                        b = b.fill(tk.accent_fill);
+                        b = b
+                            .fill(tk.accent_fill)
+                            .stroke(egui::Stroke::new(1.0, tk.accent));
                     }
-                    let mut r = ui.add(b);
+                    let mut r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if !tip.is_empty() {
                         r = r.on_hover_text(*tip);
                     }
@@ -49,20 +57,24 @@ pub fn segmented<T: Copy + PartialEq>(
 /// Aç/kapa çipi (ör. "Ağırlık merkezi", "Pervane").
 pub fn toggle_chip(ui: &mut Ui, on: &mut bool, label: &str, tip: &str) -> Response {
     let tk = theme::tokens(ui);
-    let text = RichText::new(label).size(font::BODY - 0.5).color(if *on {
-        tk.accent
+    let text = if *on {
+        RichText::new(label)
+            .size(font::BODY - 0.5)
+            .strong()
+            .color(tk.accent)
     } else {
-        tk.text_weak
-    });
+        RichText::new(label)
+            .size(font::BODY - 0.5)
+            .color(tk.text_weak)
+    };
     let mut b = egui::Button::new(text).corner_radius(theme::corner(radius::L));
     b = if *on {
         b.fill(tk.accent_soft)
             .stroke(egui::Stroke::new(1.0, tk.accent))
     } else {
-        b.fill(tk.surface_alt)
-            .stroke(egui::Stroke::new(1.0, tk.border))
+        b.fill(tk.surface).stroke(egui::Stroke::new(1.0, tk.border))
     };
-    let mut r = ui.add(b);
+    let mut r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
@@ -76,10 +88,14 @@ pub fn toggle_chip(ui: &mut Ui, on: &mut bool, label: &str, tip: &str) -> Respon
 /// Sade araç çubuğu düğmesi.
 pub fn tool_button(ui: &mut Ui, label: &str, tip: &str) -> Response {
     let tk = theme::tokens(ui);
-    let r = ui.add(
-        egui::Button::new(RichText::new(label).size(font::BODY - 0.5).color(tk.text))
-            .corner_radius(theme::corner(radius::S)),
-    );
+    let r = ui
+        .add(
+            egui::Button::new(RichText::new(label).size(font::BODY - 0.5).color(tk.text))
+                .fill(tk.surface)
+                .stroke(egui::Stroke::new(1.0, tk.border))
+                .corner_radius(theme::corner(radius::S)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if tip.is_empty() {
         r
     } else {
@@ -100,7 +116,16 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
     } else {
         tk.surface_alt
     })
+    .stroke(egui::Stroke::new(
+        1.0,
+        if enabled { tk.accent } else { tk.border },
+    ))
     .corner_radius(theme::corner(radius::S))
-    .min_size(egui::vec2(84.0, 26.0));
-    ui.add_enabled(enabled, b)
+    .min_size(egui::vec2(88.0, 28.0));
+    let r = ui.add_enabled(enabled, b);
+    if enabled {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
 }

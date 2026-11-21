@@ -13,9 +13,9 @@ use crate::ui::components::Status;
 use crate::ui::components::format::{MISSING, fmt_num};
 use crate::ui::shell::analysis::{rate_mr_tw, rate_vtol_tw};
 use crate::ui::step_ui;
-use crate::ui::theme::{self, font, space};
+use crate::ui::theme::{self, font, radius, space};
 use crate::ui::wizard::StepId;
-use egui::{RichText, Ui};
+use egui::Ui;
 
 /// Karnenin bir satırı.
 #[derive(Clone, Debug, PartialEq)]
@@ -290,51 +290,129 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, sensitivity: bool) -> Scorecard
             out.open_sensitivity = true;
         }
     });
+    let outer_border = if worst == Status::Neutral {
+        tk.border
+    } else {
+        theme::status_color(tk, worst).gamma_multiply(0.55)
+    };
     egui::Frame::new()
-        .stroke(egui::Stroke::new(
-            1.0,
-            if worst == Status::Neutral {
-                tk.border
-            } else {
-                theme::status_color(tk, worst)
-            },
-        ))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(6, 4))
+        .fill(tk.surface)
+        .stroke(egui::Stroke::new(1.0, outer_border))
+        .corner_radius(theme::corner(radius::M))
+        .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            let row_w = ui.available_width();
+            ui.set_width(row_w);
+            ui.spacing_mut().item_spacing.y = 3.0;
             for r in &data {
-                let resp = ui
-                    .horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                        let col = if r.status == Status::Neutral {
-                            tk.text_weak
-                        } else {
-                            theme::status_color(tk, r.status)
-                        };
-                        ui.painter().circle_filled(rect.center(), 4.0, col);
-                        ui.label(RichText::new(r.label).size(font::CAPTION));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let txt = if r.value.is_empty() {
-                                MISSING.to_string()
-                            } else {
-                                r.value.clone()
-                            };
-                            ui.add(
-                                egui::Label::new(RichText::new(txt).size(font::CAPTION).strong())
-                                    .truncate(),
-                            );
-                        });
-                    })
-                    .response;
+                let col = if r.status == Status::Neutral {
+                    tk.text_weak
+                } else {
+                    theme::status_color(tk, r.status)
+                };
+                let pill_bg = theme::status_soft(tk, r.status);
+                let pill_border = if r.status == Status::Neutral {
+                    tk.border
+                } else {
+                    col.gamma_multiply(0.45)
+                };
+                let txt = if r.value.is_empty() {
+                    MISSING.to_string()
+                } else {
+                    r.value.clone()
+                };
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(row_w, 26.0), egui::Sense::click());
+                if ui.is_rect_visible(rect) {
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(rect, theme::corner(radius::S), tk.surface_alt);
+                        p.rect_stroke(
+                            rect,
+                            theme::corner(radius::S),
+                            egui::Stroke::new(1.0, tk.border_strong),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    // Left colored status bar + indicator dot
+                    let bar = egui::Rect::from_min_max(
+                        rect.left_top() + egui::vec2(2.0, 5.0),
+                        egui::pos2(rect.left() + 5.0, rect.bottom() - 5.0),
+                    );
+                    p.rect_filled(bar, theme::corner(2), col);
+                    let dot_c = egui::pos2(rect.left() + 13.0, rect.center().y);
+                    p.circle_filled(dot_c, 3.0, col);
+
+                    // Right-aligned status-tinted pill badge with monospace value
+                    let val_color = if r.status == Status::Neutral {
+                        tk.text
+                    } else {
+                        col
+                    };
+                    let val_font = egui::FontId::monospace(font::CAPTION);
+                    let mut val_job = egui::text::LayoutJob::single_section(
+                        txt,
+                        egui::TextFormat::simple(val_font, val_color),
+                    );
+                    let max_val_w = (row_w * 0.52).max(40.0);
+                    val_job.wrap.max_width = max_val_w;
+                    val_job.wrap.max_rows = 1;
+                    val_job.wrap.break_anywhere = true;
+                    let val_g = p.layout_job(val_job);
+                    let pill_w = val_g.size().x + 12.0;
+                    let pill_h = (val_g.size().y + 5.0).min(rect.height() - 4.0);
+                    let pill_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.right() - pill_w - 4.0, rect.center().y - pill_h * 0.5),
+                        egui::vec2(pill_w, pill_h),
+                    );
+                    p.rect_filled(pill_rect, theme::corner(radius::L), pill_bg);
+                    p.rect_stroke(
+                        pill_rect,
+                        theme::corner(radius::L),
+                        egui::Stroke::new(1.0, pill_border),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.galley(
+                        egui::pos2(
+                            pill_rect.center().x - val_g.size().x * 0.5,
+                            pill_rect.center().y - val_g.size().y * 0.5,
+                        ),
+                        val_g,
+                        val_color,
+                    );
+
+                    // Left label
+                    let lbl_x = rect.left() + 21.0;
+                    let lbl_max_w = (pill_rect.left() - lbl_x - 6.0).max(16.0);
+                    let lbl_col = if resp.hovered() {
+                        tk.text
+                    } else {
+                        tk.text_weak
+                    };
+                    let mut lbl_job = egui::text::LayoutJob::single_section(
+                        r.label.to_string(),
+                        egui::TextFormat::simple(
+                            egui::FontId::proportional(font::CAPTION),
+                            lbl_col,
+                        ),
+                    );
+                    lbl_job.wrap.max_width = lbl_max_w;
+                    lbl_job.wrap.max_rows = 1;
+                    lbl_job.wrap.break_anywhere = true;
+                    let lbl_g = p.layout_job(lbl_job);
+                    p.galley(
+                        egui::pos2(lbl_x, rect.center().y - lbl_g.size().y * 0.5),
+                        lbl_g,
+                        lbl_col,
+                    );
+                }
                 let tip = if r.status == Status::Neutral {
                     r.tip.clone()
                 } else {
                     format!("{} — {}", r.status.label(), r.tip)
                 };
                 let resp = resp
-                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(format!("{tip}\n{}", t("ui.card.go_to_step")));
                 if resp.clicked() {
                     out.go_to = r.step;

@@ -33,6 +33,14 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Alttaki özet şeridinde uçuş süresi için açıklama: sabit kanatta en uzun süre hızındaki değer gösterilir, ipucunda seyir hızındaki süre de yazar; multirotorda askıda uçuş süresidir.
 - **Uçuş kaydı oynatma (3D simülatör)**: Uçuş kaydı sekmesiyle aynı CSV okuyucusuyla yüklenen bir kayıtta araç, fizik yerine kaydedilen konum ve duruşla hareket eder; oynat/duraklat, 0,5×–4× hız, zaman kaydırıcısı, 3D görünümde kayıtlı yol çizgisi (dağların arkası gizlenir) ve göstergede kayıt ile model değerleri yan yana. "Model" sütunu kayıt boyunca ayrı bir fizik koşusu değildir; tasarımın o hava yoğunluğundaki sabit seyir/askı değerlerini gösterir. GPS ya da duruş sütunu olmayan kayıtlar için açıklama, yol çıkarılamayan kayıtlar için hata mesajı.
 - **Ölçüm verisiyle kalibrasyon** (Uzman seviyede İtki standı ve Uçuş kaydı sekmeleri): itki standı verisinden CT, itki, motor verimi ve motor başına bekleme akımı; uçuş kaydının kararlı askı/seyir bölümlerinden toplam güç, CD0 (sabit kanat) ve pil kapasitesi katsayıları önerilir. Uyum kalitesi (R², nokta/bölüm hata tabloları), önce/sonra tahmin karşılaştırması, zayıf uyum ve sınırlanan katsayı uyarıları. Düzeltmeler yalnız onay penceresinde onaylarsanız uygulanır ve sıfırlanabilir; uygulanmamış katsayılar hiçbir sonucu değiştirmez.
+- **V-n uçuş zarfı ve açıklık yük dağılımı** (Yapı sekmesi): pozitif/negatif tutunma kaybı sınırları, limit ve nihai yük kutusu, ±7,5 m/s sağanak doğruları; 21 istasyonlu Schrenk yaklaşımıyla açıklık boyunca taşıma L'(y) ve eğilme momenti M(y). 3D teşhis katmanına "Taşıma ve kiriş yükü" şeridi eklendi.
+- **Dihedral ve kanat burulması proje alanı oldu** (Geometri sekmesi): 3D görünüme ve FreeCAD/build123d çıktısına aktarılır; eski projeler önceki sabit varsayılanlarla açılır.
+- **Görev profili zaman çizelgesi** (Görev enerjisi): irtifa, pil uç gerilimi, akım ve motor sargı sıcaklığı aynı zaman ekseninde; fareyle gezilerek okunur.
+- **3D stüdyo görünümü**: Stüdyo, Dış mekan ve Teknik ışık modları; beş boya deseni; kontrol yüzeylerini ve pervaneleri hareket ettiren "Canlandır", otomatik "Döndür" ve kanat akış çizgileri, kanat ucu girdapları, rotor aşağı akımını gösteren "Akış" görünümü. Multirotorda pil, GPS direği, FPV kamera ve seyrüsefer ışıkları; sabit kanat/VTOL'da gimbal tareti, pitot ve kanat ucu ışıkları.
+- **"Ne olursa?" şeridi**: 3D görünümün altında açılıp kapanan tek satır; gövde/açıklık, dihedral, faydalı yük, pil, pervane ve rüzgârı sürükleyip modeli ve sonuçları anında görme.
+- **Simülatörde gimbal kamera ve otopilot**: burun altı birinci şahıs kamera (fareyle yön, tekerlekle yakınlaştırma); sabit kanatta 45 m'de sekiz çizen, multirotorda 22 m'de devriye atan otopilot (elle kumanda devreden çıkarır).
+- **Hızlı CAD (build123d) arka ucunda örneklemeli çakışma denetimi** ve montajın tek dosya `Montaj.stl` çıktısı.
+- Yenilenen açık ve koyu tema: kartlar, segmentli düğmeler, uyarı bantları, sağlık karnesi, tür kartları ve simülatör göstergesi.
 - **Rüzgâr görünümü**: 3D görünümde rüzgârla akan çizgiler ve rüzgâr tulumu (arazinin arkasında kalanlar gizlenir); göstergede yön, hız ve hamle uyarısı.
 
 ### Changed
@@ -80,10 +88,9 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 ### Bilinen sınırlar
 - Batarya OCV eğrileri tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir; LiHV için yayımlanmış tablo kullanılmadı, LiPo eğrisi 4,35 V'a uzatıldı (varsayım). Yüksek akımda teslim edilen enerji birkaç % iyimser olabilir.
 - Pervane modeli yüksek ilerleme oranında (J ≈ hatve/çap ve üstü) itkiyi ve verimi ölçümden düşük verir (UIUC karşılaştırmasında bilinen açık).
-- Konturlu gövde katısında geniş geometrik toleranslar kalıyor; dışa aktarılan FCStd/STEP gövdesi başka CAD araçlarındaki boolean işlemlerinde sorun çıkarabilir. FreeCAD arka ucundaki çakışma denetimi bundan etkilenmez (yalnız bazı çakışmaların hacmi raporda 0 mm³ görünebilir). Hızlı CAD (build123d) arka ucunda ek örnekleme denetimi henüz yok; gövdeyle ilgili bazı çakışmalar orada kaçabilir. Kesin çakışma denetimi için FreeCAD arka ucunu kullanın.
+- Konturlu gövde katısında geniş geometrik toleranslar kalıyor; dışa aktarılan FCStd/STEP gövdesi başka CAD araçlarındaki boolean işlemlerinde sorun çıkarabilir. Çakışma denetimi (iki arka uçta da örneklemeli) bundan etkilenmez; yalnız bazı çakışmaların hacmi raporda 0 mm³ görünebilir.
 - 3D önizleme kanat başına tek kontrol yüzeyi çizer: kanatçık varken flap gösterilmez, tek taraflı yüzey iki yana aynalanır. CAD çıktısında ikisi de doğrudur.
 - Multirotor CAD çerçevesi örnek projelerde LW-PLA malzemesiyle hesaplandığı için programın çerçeve kütlesi tahmininin yaklaşık 0,42 katı çıkar; bu yüzden quad örneklerinde CAD kütlesini tasarıma aktarma kapalıdır.
-- Dihedral ve burulma proje alanı değildir, sabit varsayılandır (sabit kanat/VTOL +3° / −2°, uçan kanat +2° / −3°).
 
 ## [0.0.2] - 2026-11-18
 

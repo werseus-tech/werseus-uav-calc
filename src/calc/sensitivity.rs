@@ -247,9 +247,11 @@ fn scale_battery(p: &mut Project, base: &Model, factor: f64) -> bool {
     if !(c.capacity_ah > 0.0 && c.mass_g > 0.0) {
         return false;
     }
-    // Özel kopya, kaynaktaki hücrenin iç direncini korur (aksi halde yalnız kapasite/kütle
-    // değil direnç de değişir ve çubuk yanıltıcı olur).
-    let r_int_mohm = super::cell_r_int_ohm(p, c) * 1000.0;
+    let r_int_mohm = match p.battery_source {
+        BatterySourceKind::CustomCell => p.custom_cell.r_int_mohm,
+        BatterySourceKind::GenericTemplate => p.generic_cell.r_int_mohm,
+        BatterySourceKind::Library | BatterySourceKind::CustomPack => 0.0,
+    };
     p.custom_cell = CustomCellData {
         name: c.name.clone(),
         chemistry: c.chemistry.clone(),
@@ -458,30 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn battery_scaling_keeps_the_cell_resistance() {
-        use crate::calc::custom_battery::GenericBatteryTemplate;
-        let lib = Library::embedded();
-        let mut lib_p = Project::default();
-        lib_p.battery_source = BatterySourceKind::Library;
-        let mut gen_p = Project::default();
-        gen_p.battery_source = BatterySourceKind::GenericTemplate;
-        gen_p.generic_cell = GenericBatteryTemplate::LiIonSemiSolid.default_cell();
-        for p in [lib_p, gen_p] {
-            let m = evaluate(&p, &lib);
-            let r0 = crate::calc::cell_r_int_ohm(&p, &m.cell);
-            let mut q = p.clone();
-            assert!(scale_battery(&mut q, &m, 1.0));
-            let m1 = evaluate(&q, &lib);
-            let r1 = crate::calc::cell_r_int_ohm(&q, &m1.cell);
-            assert!(
-                (r1 - r0).abs() < 1e-12,
-                "{:?}: {r0} -> {r1}",
-                p.battery_source
-            );
-        }
-    }
-
-    #[test]
     fn custom_pack_battery_is_scaled() {
         let mut p = Project::default();
         p.battery_source = BatterySourceKind::CustomPack;
@@ -497,5 +475,28 @@ mod tests {
         p.b = f64::NAN;
         let _ = analyze(&p, &lib(), SensOutput::Endurance, DEFAULT_STEP);
         assert!(analyze(&Project::default(), &lib(), SensOutput::Endurance, 0.0).is_none());
+    }
+
+    #[test]
+    fn vtol_hover_sensitivity_includes_figure_of_merit() {
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::VtolQuadplane);
+        assert!(SensInput::FigureOfMerit.applies(DroneType::VtolQuadplane));
+        let s = analyze(&p, &lib(), SensOutput::HoverTime, DEFAULT_STEP).unwrap();
+        let fm = bar(&s, SensInput::FigureOfMerit);
+        assert!(fm.out_high > s.base && s.base > fm.out_low);
+    }
+
+    #[test]
+    fn scale_battery_does_not_leak_stale_custom_cell_r_int_for_library() {
+        let mut p = Project::default();
+        p.battery_source = BatterySourceKind::Library;
+        p.custom_cell.r_int_mohm = 500.0; // stale value from prior custom cell
+        let base_m = evaluate(&p, &lib());
+        let mut q = p.clone();
+        assert!(scale_battery(&mut q, &base_m, 1.0));
+        assert_eq!(q.custom_cell.r_int_mohm, 0.0);
+        let scaled_m = evaluate(&q, &lib());
+        assert!((scaled_m.battery.r_ohm - base_m.battery.r_ohm).abs() < 1e-12);
     }
 }

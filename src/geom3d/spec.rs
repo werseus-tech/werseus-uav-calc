@@ -78,9 +78,10 @@ fn control_role(kind: ControlSurfaceKind) -> ControlRole {
     }
 }
 
-/// Derives a single-side [`ControlSpec`] from effective control surface definitions, preferring
-/// `Left` or `Center` panels and falling back to `Right`.
-fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Option<ControlSpec> {
+/// Derives single-side [`ControlSpec`] entries for every matching kind in `kinds` (preferring
+/// `Left` or `Center` panels and falling back to `Right`), enabling simultaneous Aileron + Flap.
+fn controls_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Vec<ControlSpec> {
+    let mut out = Vec::new();
     for &kind in kinds {
         let preferred = specs.iter().find(|s| {
             s.kind == kind
@@ -96,7 +97,7 @@ fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Op
                 .find(|s| s.kind == kind && s.validate().is_ok())
         });
         if let Some(s) = picked {
-            return Some(ControlSpec {
+            out.push(ControlSpec {
                 role: control_role(s.kind),
                 hinge_frac: (1.0 - s.chord_frac as f32).clamp(0.40, 0.90),
                 f0: s.span_start as f32,
@@ -106,7 +107,13 @@ fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Op
             });
         }
     }
-    None
+    out
+}
+
+/// Derives a single-side [`ControlSpec`] from effective control surface definitions, preferring
+/// `Left` or `Center` panels and falling back to `Right`.
+fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Option<ControlSpec> {
+    controls_for(specs, kinds).into_iter().next()
 }
 
 /// Yarı yüzey iç yapısı: değerler `cad` yapı parametrelerinden (mm), kaburga sayısı açıklıktan.
@@ -115,7 +122,7 @@ fn structure(
     spar_od_mm: f64,
     spar_x: f64,
     semi: f32,
-    ctl: Option<ControlSpec>,
+    ctls: Vec<ControlSpec>,
 ) -> Option<SurfaceStructure> {
     if !(semi.is_finite() && semi > 0.0) {
         return None;
@@ -126,12 +133,16 @@ fn structure(
     } else {
         0.25
     };
+    let mut it = ctls.into_iter();
+    let control = it.next();
+    let extra_controls: Vec<ControlSpec> = it.collect();
     Some(SurfaceStructure {
         skin_t: mm_or(wall_mm, DEFAULT_SKIN_T),
         ribs: ((semi / RIB_SPACING).ceil() as u32).clamp(3, 14),
         rib_t: RIB_T,
         spar: (od > 0.0).then_some(SparSpec { x_frac: spar_x, od }),
-        control: ctl,
+        control,
+        extra_controls,
     })
 }
 
@@ -149,7 +160,13 @@ fn tail_structure(
     } else {
         TailCadParams::from_project(p, m, kind)
     };
-    structure(t.wall_mm, t.spar_od_mm, t.spar_x_frac, semi, ctl)
+    structure(
+        t.wall_mm,
+        t.spar_od_mm,
+        t.spar_x_frac,
+        semi,
+        ctl.into_iter().collect(),
+    )
 }
 
 /// Gövde içi bölmeler: her biri iç yarıçapa sığan bir kutu (gövde ekseninde).
@@ -231,10 +248,24 @@ fn fixed_wing(
     } else {
         0.0
     };
-    let dihedral = if opt.dihedral_deg.is_finite() {
-        opt.dihedral_deg.clamp(-15.0, 20.0)
+    let base_dihedral = {
+        let d = p.effective_dihedral_deg();
+        if d.is_finite() { d as f32 } else { 0.0 }
+    };
+    let dihedral = if opt.dihedral_deg.is_finite() && opt.dihedral_deg != 0.0 {
+        (base_dihedral + opt.dihedral_deg).clamp(-15.0, 20.0)
     } else {
-        0.0
+        base_dihedral.clamp(-15.0, 20.0)
+    };
+    let twist_tip = {
+        let tw = p.effective_twist_deg();
+        if tw.is_finite() {
+            (tw as f32).clamp(-20.0, 20.0)
+        } else if p.drone_type == DroneType::FlyingWing {
+            -3.0
+        } else {
+            -2.0
+        }
     };
     let wing_profile = profile_of(&p.airfoil);
     let effective_ctls = p.effective_control_surfaces();
@@ -250,7 +281,7 @@ fn fixed_wing(
             w.spar_od_mm,
             w.spar_x_frac,
             b * 0.5,
-            control_for(&effective_ctls, wing_ctl_kinds),
+            controls_for(&effective_ctls, wing_ctl_kinds),
         )
     };
     let mut spec = AircraftSpec::default();
@@ -263,11 +294,7 @@ fn fixed_wing(
             c_tip: c_t,
             sweep_le_deg: sweep,
             dihedral_deg: dihedral,
-            twist_tip_deg: if p.drone_type == DroneType::FlyingWing {
-                -3.0
-            } else {
-                -2.0
-            },
+            twist_tip_deg: twist_tip,
             structure: wing_structure.clone(),
             profile: wing_profile.clone(),
             mirrored: true,
@@ -1249,7 +1276,8 @@ mod tests {
         let m = eval(&p);
         let sc = build(&from_project(&p, &m, &ViewOptions::default()));
         let (a, b) = sc.part(PartKind::Wing).unwrap().mesh.bounds().unwrap();
-        assert!(((b.y - a.y) as f64 - p.b).abs() < 1e-3);
+        let expected_y = p.b * p.effective_dihedral_deg().to_radians().cos();
+        assert!(((b.y - a.y) as f64 - expected_y).abs() < 1e-3);
         assert!(sc.part(PartKind::Body).is_some());
         assert!(sc.part(PartKind::Tail).is_some());
         // NP, AG'nin önünde değil (statik kararlı varsayılan proje): x_np < x_cg (X ileri).
@@ -1461,7 +1489,8 @@ mod tests {
         let spec = from_project(&p, &m, &ViewOptions::default());
         let sc = build(&spec);
         let (a, b) = sc.part(PartKind::Wing).unwrap().mesh.bounds().unwrap();
-        assert!(((b.y - a.y) as f64 - p.b).abs() < 1e-3);
+        let expected_y = p.b * p.effective_dihedral_deg().to_radians().cos();
+        assert!(((b.y - a.y) as f64 - expected_y).abs() < 1e-3);
         let s = &spec.surfaces[0].1;
         // Ok açısı kadar kayma + uç veteri: x aralığı kök veterinden az değil.
         assert!(b.x - a.x >= s.c_root - 1e-4);
@@ -1846,5 +1875,60 @@ mod tests {
                 .cg_np_band
                 .is_none()
         );
+    }
+
+    #[test]
+    fn dual_aileron_and_flap_both_render_in_3d_scene() {
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::FixedWingConventional);
+        p.control_surfaces = vec![
+            ControlSurfaceSpec {
+                kind: ControlSurfaceKind::Flap,
+                side: ControlSurfaceSide::Left,
+                chord_frac: 0.28,
+                span_start: 0.12,
+                span_end: 0.46,
+                hinge_bevel_deg: 45.0,
+                max_deflection_deg: 35.0,
+            },
+            ControlSurfaceSpec {
+                kind: ControlSurfaceKind::Aileron,
+                side: ControlSurfaceSide::Left,
+                chord_frac: 0.25,
+                span_start: 0.52,
+                span_end: 0.92,
+                hinge_bevel_deg: 45.0,
+                max_deflection_deg: 20.0,
+            },
+        ];
+        let m = eval(&p);
+        let spec = from_project(&p, &m, &ViewOptions::default());
+        let sc = build(&spec);
+        let ailerons = sc
+            .controls
+            .iter()
+            .filter(|c| c.role == ControlRole::Aileron)
+            .count();
+        let flaps = sc
+            .controls
+            .iter()
+            .filter(|c| c.role == ControlRole::Flap)
+            .count();
+        assert_eq!(ailerons, 2);
+        assert_eq!(flaps, 2);
+    }
+
+    #[test]
+    fn multirotor_and_fixed_wing_include_external_hardware_and_nav_lights() {
+        let (_, mr) = scene_of(DroneType::Multirotor);
+        assert!(mr.part(PartKind::Battery).is_some());
+        assert!(mr.part(PartKind::Canopy).is_some());
+        assert!(mr.part(PartKind::NavRed).is_some());
+        assert!(mr.part(PartKind::NavGreen).is_some());
+
+        let (_, fw) = scene_of(DroneType::FixedWingConventional);
+        assert!(fw.part(PartKind::NavRed).is_some());
+        assert!(fw.part(PartKind::NavGreen).is_some());
+        assert!(fw.part(PartKind::Canopy).is_some());
     }
 }

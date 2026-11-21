@@ -790,12 +790,20 @@ pub fn compute_plate_hole_layout(
 }
 
 /// Motor yuvasındaki motor ve firewall cıvata konumlarını hesaplar.
+/// `bolt_phase_deg`: motor cıvata dairesi başlangıç açısı (sabit kanat firewall: `0.0`,
+/// multirotor kolu motor tablasıyla eş eksenli: `45.0`).
 pub fn compute_motor_mount_hole_layout(
     motor_bolt_pattern_mm: f64,
     firewall_bolt_spacing_mm: f64,
+    bolt_phase_deg: f64,
 ) -> MotorMountHoleLayout {
+    let phase = if bolt_phase_deg.is_finite() {
+        bolt_phase_deg
+    } else {
+        0.0
+    };
     MotorMountHoleLayout {
-        motor_bolts: bolt_circle_offsets(motor_bolt_pattern_mm, 4, 0.0),
+        motor_bolts: bolt_circle_offsets(motor_bolt_pattern_mm, 4, phase),
         firewall_bolts: square_pattern_offsets(firewall_bolt_spacing_mm).to_vec(),
     }
 }
@@ -1458,7 +1466,7 @@ mod tests {
         assert!(p1.fc_20_bolts.is_empty());
         assert!(p1.standoff_bolts.is_empty());
 
-        let mm = compute_motor_mount_hole_layout(19.0, 40.0);
+        let mm = compute_motor_mount_hole_layout(19.0, 40.0, 0.0);
         assert_eq!(mm.motor_bolts.len(), 4);
         for &[x, y] in &mm.motor_bolts {
             near(x.hypot(y), 9.5);
@@ -1467,6 +1475,47 @@ mod tests {
             mm.firewall_bolts,
             vec![[-20.0, -20.0], [-20.0, 20.0], [20.0, -20.0], [20.0, 20.0]]
         );
+    }
+
+    #[test]
+    fn mr_arm_and_motor_mount_bolts_align_coaxially() {
+        for (arm_len, width, pattern) in [
+            (125.0, 24.0, 16.0),
+            (160.0, 28.0, 19.0),
+            (220.0, 34.0, 25.0),
+        ] {
+            let arm = compute_arm_hole_layout(arm_len, width, pattern, 3.0, 7.5, 15.0, 3.0);
+            let mount = compute_motor_mount_hole_layout(pattern, width - 8.0, 45.0);
+            assert_eq!(arm.motor_bolts.len(), 4);
+            assert_eq!(mount.motor_bolts.len(), 4);
+
+            // Place arm at an arbitrary assembly angle and mate motor mount on its pad.
+            let arm_frame = Frame::rot_z(45.0, [20.0, 20.0, 2.5]);
+            let pad = Frame::translation([arm.motor_center_x, 0.0, 4.0]);
+            let mount_frame = mate(&arm_frame, &pad, &Frame::IDENTITY);
+
+            let arm_global: Vec<[f64; 2]> = arm
+                .motor_bolts
+                .iter()
+                .map(|&[x, y]| {
+                    let g = arm_frame.apply([x, y, 0.0]);
+                    [g[0], g[1]]
+                })
+                .collect();
+            let mount_global: Vec<[f64; 2]> = mount
+                .motor_bolts
+                .iter()
+                .map(|&[x, y]| {
+                    let g = mount_frame.apply([x, y, 0.0]);
+                    [g[0], g[1]]
+                })
+                .collect();
+
+            for (a, m) in arm_global.iter().zip(&mount_global) {
+                near(a[0], m[0]);
+                near(a[1], m[1]);
+            }
+        }
     }
 
     #[test]

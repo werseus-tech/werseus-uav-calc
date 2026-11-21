@@ -7,6 +7,7 @@ pub mod atmosphere;
 pub mod constraint;
 pub mod control_authority;
 pub mod custom_battery;
+pub mod flight_envelope;
 pub mod geometry;
 pub mod mission_radius;
 pub mod mr_structure;
@@ -181,15 +182,12 @@ pub struct Model {
     pub perf_cr: PerfPoint,
     pub perf_end: PerfPoint,
     pub perf_range: PerfPoint,
-    /// Sabit kanat kalibrasyonu: eklenen bekleme gücü [W] (kalibrasyon yoksa 0).
-    pub fw_cal_p_off_w: f64,
-    /// Sabit kanat kalibrasyonu: toplam elektrik gücü ölçeği (kalibrasyon yoksa 1).
-    pub fw_cal_power_scale: f64,
     pub prop_in: PropIn,
     pub prop: PropOut,
     pub stab: StabOut,
     pub struct_in: StructIn,
     pub st: StructOut,
+    pub envelope: flight_envelope::FlightEnvelope,
     pub re_tip: f64,
     pub fuse_wet_geo: f64,
     /// Cl_max_2d = 1.00 olsaydı V_stall (hassasiyet uyarısı için).
@@ -227,50 +225,6 @@ fn push(
         msg_key,
         args,
     });
-}
-
-impl Model {
-    /// Verilen hava hızında, etkin kalibrasyon uygulanmış sabit kanat uçuş noktası.
-    pub fn fw_point_at_speed(&self, v: f64) -> PerfPoint {
-        let mut pt = performance::at_speed(v, &self.perf_in);
-        if self.fw_cal_p_off_w.abs() > 1e-12 || (self.fw_cal_power_scale - 1.0).abs() > 1e-12 {
-            apply_fw_calibration(
-                &mut pt,
-                &self.perf_in,
-                self.fw_cal_p_off_w,
-                self.fw_cal_power_scale,
-            );
-        }
-        pt
-    }
-}
-
-/// Sabit kanat uçuş noktasına kalibrasyonu uygular: bekleme gücü eklenir, toplam elektrik gücü
-/// güç ölçeğiyle çarpılır (pervane elektrik gücü de ölçeklenir ki ısıl hesap kalibreyi görsün).
-pub fn apply_fw_calibration(
-    pt: &mut performance::PerfPoint,
-    perf_in: &PerfIn,
-    p_off_w: f64,
-    power_scale: f64,
-) {
-    pt.p_prop_elec = ((pt.p_prop_elec + p_off_w) * power_scale).max(0.0);
-    pt.p_total = (pt.p_prop_elec + perf_in.p_hotel * power_scale).max(1e-6);
-    pt.endurance_s = performance::endurance_s(perf_in, pt.p_total);
-    pt.range_m = pt.v * pt.endurance_s;
-}
-
-/// Hücre iç direnci [Ω]: özel hücre ve genel şablonda kullanıcının/şablonun değeri, kütüphane
-/// hücresinde (ya da değer geçersizse) gerilim ve sürekli akımdan tahmin.
-pub fn cell_r_int_ohm(p: &Project, cell: &Cell) -> f64 {
-    let given = match p.battery_source {
-        custom_battery::BatterySourceKind::CustomCell => Some(p.custom_cell.r_int_mohm),
-        custom_battery::BatterySourceKind::GenericTemplate => Some(p.generic_cell.r_int_mohm),
-        _ => None,
-    };
-    match given {
-        Some(r) if r.is_finite() && r > 0.0 => r / 1000.0,
-        _ => crate::physics::battery::default_cell_r0_ohm(cell.nominal_v, cell.max_cont_a),
-    }
 }
 
 pub fn evaluate(p: &Project, lib: &Library) -> Model {
@@ -496,7 +450,19 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     // internal resistance): the single source of every battery voltage and discharge time.
     let battery = {
         let cap_scale = if cal_active { eff_cap_scale } else { 1.0 };
-        let r_cell = cell_r_int_ohm(p, &cell);
+        let r_cell = match p.battery_source {
+            custom_battery::BatterySourceKind::CustomCell
+                if p.custom_cell.r_int_mohm.is_finite() && p.custom_cell.r_int_mohm > 0.0 =>
+            {
+                p.custom_cell.r_int_mohm / 1000.0
+            }
+            custom_battery::BatterySourceKind::GenericTemplate
+                if p.generic_cell.r_int_mohm.is_finite() && p.generic_cell.r_int_mohm > 0.0 =>
+            {
+                p.generic_cell.r_int_mohm / 1000.0
+            }
+            _ => crate::physics::battery::default_cell_r0_ohm(cell.nominal_v, cell.max_cont_a),
+        };
         crate::physics::battery::PackModel::new(
             crate::physics::battery::chemistry_from_text(&cell.chemistry),
             n_series as f64,
@@ -547,22 +513,20 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     };
     let mut prop = propulsion::propulsion(&prop_in);
 
-    let (fw_cal_p_off_w, fw_cal_power_scale) = if cal_active {
+    if cal_active {
         let p_off = crate::calibration::standby_power(eff_i_off, weight.pack_voltage, 0).cruise_w;
         let fw_power_scale = if !p.drone_type.is_multirotor() {
             eff_power_scale
         } else {
             1.0
         };
-        (p_off, fw_power_scale)
-    } else {
-        (0.0, 1.0)
-    };
-    if cal_active {
-        let (p_off, fw_power_scale) = (fw_cal_p_off_w, fw_cal_power_scale);
         if p_off.abs() > 1e-12 || (fw_power_scale - 1.0).abs() > 1e-12 {
             for pt in [&mut perf_cr, &mut perf_end, &mut perf_range] {
-                apply_fw_calibration(pt, &perf_in, p_off, fw_power_scale);
+                let raw_prop = (pt.p_prop_elec + p_off).max(0.0);
+                pt.p_total = ((raw_prop + perf_in.p_hotel) * fw_power_scale).max(1e-6);
+                pt.p_prop_elec = (pt.p_total - perf_in.p_hotel.max(0.0)).max(0.0);
+                pt.endurance_s = performance::endurance_s(&perf_in, pt.p_total);
+                pt.range_m = pt.v * pt.endurance_s;
             }
             prop.p_elec_cr = ((prop.p_elec_cr + p_off) * fw_power_scale).max(0.0);
             prop.p_elec_static = ((prop.p_elec_static + p_off) * fw_power_scale).max(0.0);
@@ -681,6 +645,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         w: weight.w,
     };
     let st = structure::structure(&struct_in);
+    let envelope = flight_envelope::evaluate(p, &atmo, &weight, &wing, &aero, &st);
 
     let re_tip = atmosphere::reynolds(atmo.rho, p.v_cr, wing.c_t, atmo.mu);
     let fuse_wet_geo = aero::fuse_wetted_geometric(p.l_fuse, p.d_fuse);
@@ -789,8 +754,6 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
     let mr_st = mr_structure::mr_structure(&mr_struct_in);
 
     let mut m = Model {
-        fw_cal_p_off_w,
-        fw_cal_power_scale,
         cell,
         battery,
         atmo,
@@ -813,6 +776,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         stab,
         struct_in,
         st,
+        envelope,
         re_tip,
         fuse_wet_geo,
         v_stall_cl2d_1,
@@ -1676,5 +1640,39 @@ mod model_tests {
                 .iter()
                 .any(|w| w.msg_key == "warn.geometry.pusher_boom_clearance")
         );
+    }
+
+    #[test]
+    fn generic_template_honors_r_int_mohm() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        p.battery_source = custom_battery::BatterySourceKind::GenericTemplate;
+        p.generic_cell.r_int_mohm = 80.0;
+        let m = evaluate(&p, &lib);
+        let expected_pack_r = (80.0 / 1000.0) * p.n_series as f64 / p.n_parallel.max(1) as f64;
+        assert!(
+            (m.battery.r_ohm - expected_pack_r).abs() < 1e-9,
+            "got {} vs {}",
+            m.battery.r_ohm,
+            expected_pack_r
+        );
+    }
+
+    #[test]
+    fn fw_calibration_power_scale_keeps_prop_plus_hotel_equal_total() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        p.calibration.applied = true;
+        p.calibration.factors.power_scale = 1.25;
+        let m = evaluate(&p, &lib);
+        for pt in [m.perf_cr, m.perf_end, m.perf_range] {
+            assert!(
+                (pt.p_prop_elec + p.p_hotel - pt.p_total).abs() < 1e-9,
+                "p_prop_elec ({}) + p_hotel ({}) != p_total ({})",
+                pt.p_prop_elec,
+                p.p_hotel,
+                pt.p_total
+            );
+        }
     }
 }

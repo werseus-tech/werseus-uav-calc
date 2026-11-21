@@ -4,7 +4,7 @@
 //! projelerden (examples/) makul bir başlangıç tasarımı seçilir, basit mod görev cevapları ve
 //! gereksinimler doldurulur. Yeni formül yoktur; mevcut şablon ve ön ayarlar yeniden kullanılır.
 use crate::calc::presets::mission::{EnduranceGoal, Goal, Launch, PayloadClass};
-use crate::project::{DesignRequirements, DroneType, Project};
+use crate::project::{DesignRequirements, DroneType, MrComponent, Project};
 
 /// Görev türü.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,14 +185,49 @@ fn endurance_class(min: f64) -> EnduranceGoal {
     }
 }
 
-/// Başlangıç projesini üretir: örnek proje (yüklenemezse varsayılan + tür), faydalı yük,
-/// basit mod görev cevapları, gereksinimler ve (yarışmada) yarışma şablonu.
-/// Bileşen adı faydalı yük satırı mı? (örnek dosyalar TR adla, yeni projeler arayüz diliyle gelir.)
-fn is_payload_row(name: &str) -> bool {
-    let n = name.to_lowercase();
-    n.contains("faydalı") || n.contains("faydali") || n.contains("payload")
+/// Multirotor bileşen tablosundaki faydalı yük / kamera satırının kütlesini senkronize eder.
+fn sync_mr_payload_component(comps: &mut Vec<MrComponent>, payload: f64) {
+    let is_payload = |name: &str| {
+        let lo = name.to_lowercase();
+        lo.contains("payload")
+            || lo.contains("camera")
+            || lo.contains("kamera")
+            || lo.contains("faydal")
+            || lo.contains("yük")
+            || lo.contains("yuk")
+            || lo.contains("gimbal")
+    };
+    let is_core_avionics_or_batt = |name: &str| {
+        let lo = name.to_lowercase();
+        lo.contains("bat")
+            || lo.contains("pil")
+            || lo.contains("fc")
+            || lo.contains("gps")
+            || lo.contains("esc")
+            || lo.contains("rx")
+            || lo.contains("vtx")
+            || lo.contains("alıc")
+            || lo.contains("alic")
+    };
+    if let Some(c) = comps.iter_mut().find(|c| is_payload(&c.name)) {
+        c.mass = payload;
+    } else if let Some(c) = comps
+        .iter_mut()
+        .find(|c| !is_core_avionics_or_batt(&c.name))
+    {
+        c.mass = payload;
+    } else {
+        comps.push(MrComponent::new(
+            crate::i18n::t("comp.default.camera_payload"),
+            payload,
+            0.040,
+            0.0,
+        ));
+    }
 }
 
+/// Başlangıç projesini üretir: örnek proje (yüklenemezse varsayılan + tür), faydalı yük,
+/// basit mod görev cevapları, gereksinimler ve (yarışmada) yarışma şablonu.
 pub fn build(inp: &StarterInput, name: &str) -> (Project, StarterPlan) {
     let plan = plan(inp);
     let mut p = crate::project::load_example(plan.example).unwrap_or_else(|_| {
@@ -210,12 +245,8 @@ pub fn build(inp: &StarterInput, name: &str) -> (Project, StarterPlan) {
         p.m_payload
     };
     p.m_payload = payload;
-    if p.drone_type == DroneType::Multirotor {
-        // Multirotorda kütle dağılımı/AG bileşen listesinden gelir: faydalı yük satırı da
-        // aynı değeri taşımalı (yoksa MTOW ile AG/rapor farklı kütle kullanır).
-        if let Some(c) = p.mr_components.iter_mut().find(|c| is_payload_row(&c.name)) {
-            c.mass = payload;
-        }
+    if p.drone_type.is_multirotor() {
+        sync_mr_payload_component(&mut p.mr_components, payload);
     }
     let m = &mut p.simple.mission;
     m.goal = plan.goal;
@@ -264,26 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn multirotor_payload_row_follows_the_starter_payload() {
-        for (kind, kg) in [(MissionKind::Fpv, 0.05), (MissionKind::Delivery, 1.0)] {
-            let mut s = StarterInput::defaults_for(kind);
-            s.vertical = true;
-            s.payload_kg = kg;
-            s.endurance_min = 10.0;
-            let (p, _) = build(&s, "t");
-            if p.drone_type != DroneType::Multirotor {
-                continue;
-            }
-            let row = p
-                .mr_components
-                .iter()
-                .find(|c| is_payload_row(&c.name))
-                .expect("payload row");
-            assert!((row.mass - kg).abs() < 1e-12, "{kind:?}: {}", row.mass);
-        }
-    }
-
-    #[test]
     fn type_choice_follows_mission() {
         let mut s = StarterInput::defaults_for(MissionKind::Survey);
         s.vertical = false;
@@ -317,5 +328,22 @@ mod tests {
         assert_eq!(endurance_class(25.0), EnduranceGoal::Min20);
         assert_eq!(endurance_class(45.0), EnduranceGoal::Min45);
         assert_eq!(endurance_class(120.0), EnduranceGoal::Min90);
+    }
+
+    #[test]
+    fn multirotor_starter_syncs_mr_components_payload() {
+        let mut inp = StarterInput::defaults_for(MissionKind::Delivery);
+        inp.vertical = true;
+        inp.endurance_min = 15.0;
+        inp.payload_kg = 1.25;
+        let (p, plan) = build(&inp, "DeliveryMR");
+        assert_eq!(plan.drone_type, DroneType::Multirotor);
+        assert!(
+            p.mr_components
+                .iter()
+                .any(|c| (c.mass - 1.25).abs() < 1e-12),
+            "mr_components should contain updated payload mass 1.25 kg: {:?}",
+            p.mr_components
+        );
     }
 }

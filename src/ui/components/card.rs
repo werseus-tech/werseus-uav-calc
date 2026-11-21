@@ -45,8 +45,12 @@ pub fn card_width(avail_width: f32, cols: usize, gap: f32) -> f32 {
 pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
     let tk = theme::tokens(ui);
     let stripe = match card.status {
-        Status::Neutral => tk.border_strong,
+        Status::Neutral => tk.accent.gamma_multiply(0.45),
         s => theme::status_color(tk, s),
+    };
+    let border_col = match card.status {
+        Status::Err | Status::Warn => stripe.gamma_multiply(0.45),
+        _ => tk.border,
     };
     let mut why_clicked = false;
     let sense = if card.clickable {
@@ -57,7 +61,7 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
     let scoped = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
         egui::Frame::new()
             .fill(tk.surface)
-            .stroke(egui::Stroke::new(1.0, tk.border))
+            .stroke(egui::Stroke::new(1.0, border_col))
             .corner_radius(theme::corner(radius::M))
             .inner_margin(egui::Margin {
                 left: 12,
@@ -73,7 +77,7 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                     // Başlık satırı: durum noktası + (kısaltılan) başlık solda, "Neden?" bağlantısı sağda.
                     // Elle yerleştirilir ki hiçbir içerik kart genişliğini aşıp paneli büyütmesin.
                     let title_font = egui::FontId::proportional(font::CAPTION);
-                    let row_h = ui.fonts_mut(|f| f.row_height(&title_font)).max(14.0);
+                    let row_h = ui.fonts_mut(|f| f.row_height(&title_font)).max(15.0);
                     let (row, _) = ui.allocate_exact_size(egui::vec2(w, row_h), Sense::hover());
                     let mut left = row.left();
                     let mut right = row.right();
@@ -92,6 +96,13 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                             .interact(link_rect, ui.auto_id_with("why"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(crate::i18n::t("ui.why_tip"));
+                        if link.hovered() {
+                            ui.painter().rect_filled(
+                                link_rect.expand2(egui::vec2(4.0, 1.0)),
+                                theme::corner(radius::S),
+                                tk.accent_soft,
+                            );
+                        }
                         ui.painter().with_clip_rect(link_rect).galley(
                             egui::pos2(link_rect.left(), row.center().y - galley.size().y * 0.5),
                             galley,
@@ -100,15 +111,17 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                         if link.clicked() {
                             why_clicked = true;
                         }
-                        right = link_rect.left() - 6.0;
+                        right = link_rect.left() - 8.0;
                     }
                     if card.status != Status::Neutral {
                         let c = egui::pos2(left + 4.0, row.center().y);
-                        ui.painter().circle_filled(c, 3.5, stripe);
-                        let dot = egui::Rect::from_center_size(c, egui::vec2(8.0, 8.0));
+                        ui.painter()
+                            .circle_filled(c, 5.5, stripe.gamma_multiply(0.22));
+                        ui.painter().circle_filled(c, 3.2, stripe);
+                        let dot = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
                         ui.interact(dot, ui.auto_id_with("dot"), Sense::hover())
                             .on_hover_text(card.status.label());
-                        left += 12.0;
+                        left += 13.0;
                     }
                     let title_w = (right - left).max(8.0);
                     let mut job = egui::text::LayoutJob::single_section(
@@ -124,7 +137,8 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                         galley.size(),
                     );
                     ui.painter().galley(title_rect.min, galley, tk.text_weak);
-                    // Değer + birim tek satırda; sığmazsa "…" ile kısalır.
+                    ui.add_space(2.0);
+                    // Değer + birim tek satırda; tablosal monospace sayı tipografisi, sığmazsa "…".
                     let color = match card.status {
                         Status::Err => tk.danger,
                         Status::Warn => tk.warning,
@@ -135,7 +149,7 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                         &card.value,
                         0.0,
                         egui::TextFormat {
-                            font_id: egui::FontId::proportional(font::METRIC),
+                            font_id: egui::FontId::monospace(font::METRIC - 1.0),
                             color,
                             valign: egui::Align::BOTTOM,
                             ..Default::default()
@@ -144,9 +158,9 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                     if !card.unit.is_empty() {
                         vjob.append(
                             card.unit,
-                            space::XS,
+                            space::XS + 1.0,
                             egui::TextFormat {
-                                font_id: egui::FontId::proportional(font::BODY),
+                                font_id: egui::FontId::proportional(font::BODY - 0.5),
                                 color: tk.text_weak,
                                 valign: egui::Align::BOTTOM,
                                 ..Default::default()
@@ -158,6 +172,7 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                     vjob.wrap.break_anywhere = true;
                     ui.add(egui::Label::new(vjob).truncate());
                     if !card.detail.is_empty() {
+                        ui.add_space(1.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&card.detail)
@@ -170,23 +185,23 @@ pub fn metric_card(ui: &mut Ui, card: &MetricCard, width: f32) -> CardOutput {
                 });
             })
     });
-    // Sol kenar durum şeridi
+    // Sol kenar durum şeridi (KPI/durum kartı vurgusu)
     let r = scoped.inner.response.rect;
     let stripe_rect = egui::Rect::from_min_max(
-        r.left_top() + egui::vec2(0.0, 6.0),
-        egui::pos2(r.left() + 3.0, r.bottom() - 6.0),
+        r.left_top() + egui::vec2(1.0, 8.0),
+        egui::pos2(r.left() + 4.0, r.bottom() - 8.0),
     );
-    if card.status != Status::Neutral {
-        ui.painter()
-            .rect_filled(stripe_rect, theme::corner(2), stripe);
-    }
+    ui.painter()
+        .rect_filled(stripe_rect, theme::corner(2), stripe);
     let mut response = scoped.response;
     if card.clickable {
         if response.hovered() {
+            ui.painter()
+                .rect_filled(r, theme::corner(radius::M), tk.accent.gamma_multiply(0.05));
             ui.painter().rect_stroke(
                 r,
                 theme::corner(radius::M),
-                egui::Stroke::new(1.0, tk.border_strong),
+                egui::Stroke::new(1.25, tk.accent),
                 egui::StrokeKind::Inside,
             );
         }

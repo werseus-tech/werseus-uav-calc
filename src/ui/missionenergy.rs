@@ -10,8 +10,11 @@ use crate::missionenergy::{
     Env, Kind, Leg, LegKind, MissionResult, TempMode, Vehicle, battery_derate, default_legs,
     simulate,
 };
-use crate::project::Project;
-use egui::{Align2, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
+use crate::physics::winding;
+use crate::project::{DroneType, Project};
+use egui::{
+    Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+};
 
 #[derive(Clone)]
 struct MeState {
@@ -130,6 +133,7 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model) {
     results_table(ui, &res);
     summary(ui, &res);
     chart(ui, &res);
+    timeline_chart(ui, &res, &st.legs, &st.env, p, m);
 
     ui.ctx().data_mut(|d| d.insert_temp(id, st));
 }
@@ -529,11 +533,547 @@ fn chart(ui: &mut Ui, res: &MissionResult) {
     }
 }
 
+#[derive(Clone, Debug)]
+struct TimelineSample {
+    t_min: f64,
+    alt_m: f64,
+    v_term_v: f64,
+    current_a: f64,
+    winding_temp_c: f64,
+    soc_pct: f64,
+    leg_idx: usize,
+}
+
+#[derive(Clone, Debug)]
+struct LegSpan {
+    leg_idx: usize,
+    kind: LegKind,
+    t_start_min: f64,
+    t_end_min: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct MissionTimeline {
+    samples: Vec<TimelineSample>,
+    spans: Vec<LegSpan>,
+    total_min: f64,
+}
+
+/// Görev bacakları boyunca zaman serisi üretir: irtifa, terminal gerilimi, paket akımı ve sargı sıcaklığı.
+fn build_mission_timeline(
+    res: &MissionResult,
+    legs: &[Leg],
+    env: &Env,
+    p: &Project,
+    m: &Model,
+) -> MissionTimeline {
+    if res.legs.is_empty() || !res.total_time_s.is_finite() || res.total_time_s <= 0.0 {
+        return MissionTimeline::default();
+    }
+
+    let derate = battery_derate(env.battery_temp_c());
+    let mut pack = m.battery;
+    pack.r_ohm = (pack.r_ohm * derate.resistance).max(0.0);
+    let pack_wh = if m.weight.pack_wh.is_finite() && m.weight.pack_wh > 0.0 {
+        m.weight.pack_wh
+    } else {
+        pack.ocv_energy_wh(0.0, 1.0).max(1.0)
+    };
+
+    let alt_msl = if env.alt_msl_m.is_finite() {
+        env.alt_msl_m.max(0.0)
+    } else {
+        0.0
+    };
+    let t_amb0_raw = env.temp_k_at(alt_msl) - 273.15;
+    let t_amb0 = if t_amb0_raw.is_finite() {
+        t_amb0_raw.clamp(-50.0, 60.0)
+    } else {
+        20.0
+    };
+
+    let p_hotel = if p.p_hotel.is_finite() {
+        p.p_hotel.max(0.0)
+    } else {
+        0.0
+    };
+    let eta_mot = if p.eta_mot.is_finite() {
+        p.eta_mot.clamp(0.3, 0.98)
+    } else {
+        0.85
+    };
+    let eta_esc = if p.eta_esc.is_finite() {
+        p.eta_esc.clamp(0.5, 0.99)
+    } else {
+        0.95
+    };
+
+    let is_mr = p.drone_type == DroneType::Multirotor;
+    let is_vtol = p.drone_type == DroneType::VtolQuadplane;
+    let n_hover_motors = m.mr.n_motors.max(1) as f64;
+    let m_mot_raw = if is_mr {
+        p.mr_m_motor
+    } else {
+        p.m_propulsion * 0.5
+    };
+    let m_mot_kg = if m_mot_raw.is_finite() && m_mot_raw > 0.01 {
+        m_mot_raw
+    } else {
+        0.1
+    };
+    let rth_still = (0.8 / m_mot_kg.sqrt()).clamp(0.6, 6.0);
+
+    let mut samples = Vec::new();
+    let mut spans = Vec::new();
+    let mut in_hover = is_mr || is_vtol;
+    let mut cum_t_s = 0.0_f64;
+    let mut cum_wh = 0.0_f64;
+    let mut alt_agl_m = 0.0_f64;
+    let mut winding_temp_c = t_amb0;
+
+    for (leg_idx, lr) in res.legs.iter().enumerate() {
+        let leg_in = legs.get(leg_idx);
+        let dur_s = if lr.time_s.is_finite() {
+            lr.time_s.max(0.0)
+        } else {
+            0.0
+        };
+        let energy_wh = if lr.energy_wh.is_finite() {
+            lr.energy_wh.max(0.0)
+        } else {
+            0.0
+        };
+        let power_w = if lr.power_w.is_finite() {
+            lr.power_w.max(0.0)
+        } else {
+            0.0
+        };
+
+        let leg_height = leg_in.map_or(50.0, |l| {
+            if l.height_m.is_finite() {
+                l.height_m.max(0.0)
+            } else {
+                0.0
+            }
+        });
+        let alt_end = match lr.kind {
+            LegKind::Climb => alt_agl_m + leg_height,
+            LegKind::Descent => {
+                let dh = leg_in.map_or(alt_agl_m, |l| {
+                    if l.height_m.is_finite() {
+                        l.height_m.max(0.0)
+                    } else {
+                        0.0
+                    }
+                });
+                (alt_agl_m - dh).max(0.0)
+            }
+            LegKind::Landing => 0.0,
+            LegKind::Cruise | LegKind::Loiter | LegKind::Drop | LegKind::Transition => alt_agl_m,
+        };
+
+        if dur_s > 0.0 {
+            let t_start_min = cum_t_s / 60.0;
+            let steps = ((dur_s / 5.0).ceil() as usize).clamp(4, 48);
+            let dt_s = dur_s / steps as f64;
+            let n_motors = if in_hover { n_hover_motors } else { 1.0 };
+            let p_mot_in = ((power_w - p_hotel).max(0.0) * eta_esc) / n_motors;
+            let p_loss_w = p_mot_in * (1.0 - eta_mot);
+            let v_air = if lr.airspeed.is_finite() {
+                lr.airspeed.max(3.0)
+            } else {
+                3.0
+            };
+            let rth = winding::thermal_resistance(rth_still, v_air);
+
+            for k in 0..=steps {
+                let frac = k as f64 / steps as f64;
+                let t_s = cum_t_s + dur_s * frac;
+                let alt_m = alt_agl_m + (alt_end - alt_agl_m) * frac;
+                let wh_now = cum_wh + energy_wh * frac;
+                let soc = (1.0 - wh_now / pack_wh).clamp(0.0, 1.0);
+                let ocv = pack.ocv(soc);
+                let current_a = pack
+                    .current_at(soc, power_w)
+                    .unwrap_or_else(|| power_w / ocv.max(1.0));
+                let v_term_v = pack.terminal_voltage(soc, current_a).max(0.0);
+
+                if k > 0 {
+                    let t_amb_raw = env.temp_k_at(alt_msl + alt_m) - 273.15;
+                    let t_amb = if t_amb_raw.is_finite() {
+                        t_amb_raw.clamp(-60.0, 70.0)
+                    } else {
+                        t_amb0
+                    };
+                    let t_ss = winding::steady_temp(t_amb, p_loss_w, rth);
+                    winding_temp_c =
+                        winding::step_temp(winding_temp_c, t_ss, dt_s, winding::WINDING_TAU_S)
+                            .clamp(-60.0, winding::T_GUARD_C);
+                }
+
+                samples.push(TimelineSample {
+                    t_min: t_s / 60.0,
+                    alt_m,
+                    v_term_v,
+                    current_a,
+                    winding_temp_c,
+                    soc_pct: soc * 100.0,
+                    leg_idx,
+                });
+            }
+
+            cum_t_s += dur_s;
+            spans.push(LegSpan {
+                leg_idx,
+                kind: lr.kind,
+                t_start_min,
+                t_end_min: cum_t_s / 60.0,
+            });
+        }
+
+        cum_wh += energy_wh;
+        alt_agl_m = alt_end;
+        if is_vtol && lr.kind == LegKind::Transition {
+            in_hover = !in_hover;
+        }
+    }
+
+    MissionTimeline {
+        samples,
+        spans,
+        total_min: cum_t_s / 60.0,
+    }
+}
+
+fn draw_dashed_vline(
+    painter: &egui::Painter,
+    x: f32,
+    y0: f32,
+    y1: f32,
+    dash: f32,
+    gap: f32,
+    stroke: Stroke,
+) {
+    let mut y = y0;
+    let step = (dash + gap).max(1.0);
+    while y < y1 {
+        let seg_end = (y + dash).min(y1);
+        painter.line_segment([pos2(x, y), pos2(x, seg_end)], stroke);
+        y += step;
+    }
+}
+
+fn legend_item(ui: &mut Ui, color: Color32, label: &str, range: String) {
+    let tk = theme::tokens(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+        ui.painter().line_segment(
+            [
+                pos2(rect.left(), rect.center().y),
+                pos2(rect.right(), rect.center().y),
+            ],
+            Stroke::new(2.5, color),
+        );
+        ui.label(
+            egui::RichText::new(label)
+                .size(font::CAPTION)
+                .strong()
+                .color(tk.text),
+        );
+        ui.label(
+            egui::RichText::new(range)
+                .size(font::CAPTION)
+                .color(tk.text_weak),
+        );
+    });
+}
+
+/// Senkronize 4-eğrili görev profili zaman çizelgesi (İrtifa, V_term, Akım, Sargı Sıcaklığı).
+fn timeline_chart(
+    ui: &mut Ui,
+    res: &MissionResult,
+    legs: &[Leg],
+    env: &Env,
+    p: &Project,
+    m: &Model,
+) {
+    let tl = build_mission_timeline(res, legs, env, p, m);
+    if tl.samples.len() < 2 || tl.total_min <= 0.0 {
+        return;
+    }
+    let tk = theme::tokens(ui);
+
+    let (mut alt_max, mut v_min, mut v_max, mut i_max, mut t_min, mut t_max) = (
+        0.0_f64,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0_f64,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for s in &tl.samples {
+        alt_max = alt_max.max(s.alt_m);
+        v_min = v_min.min(s.v_term_v);
+        v_max = v_max.max(s.v_term_v);
+        i_max = i_max.max(s.current_a);
+        t_min = t_min.min(s.winding_temp_c);
+        t_max = t_max.max(s.winding_temp_c);
+    }
+
+    let alt_lo = 0.0;
+    let alt_hi = alt_max.max(1.0) * 1.05;
+    let v_pad = ((v_max - v_min) * 0.15).max(0.4);
+    let v_lo = (v_min - v_pad).max(0.0);
+    let v_hi = (v_max + v_pad).max(v_lo + 0.5);
+    let i_lo = 0.0;
+    let i_hi = i_max.max(1.0) * 1.08;
+    let temp_lo = t_min - 2.0;
+    let temp_hi = (t_max + 3.0).max(temp_lo + 5.0);
+
+    ui.add_space(space::S);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = space::M;
+        legend_item(ui, tk.accent, "Alt [m]", format!("0–{}", fmt(alt_max, 0)));
+        legend_item(
+            ui,
+            tk.success,
+            "V_term [V]",
+            format!("{}–{}", fmt(v_min, 1), fmt(v_max, 1)),
+        );
+        legend_item(ui, tk.warning, "I [A]", format!("0–{}", fmt(i_max, 1)));
+        legend_item(
+            ui,
+            tk.danger,
+            "T_wind [°C]",
+            format!("{}–{}", fmt(t_min, 0), fmt(t_max, 0)),
+        );
+    });
+    ui.add_space(space::XS);
+
+    let (resp, painter) =
+        ui.allocate_painter(vec2(ui.available_width().max(240.0), 220.0), Sense::hover());
+    let r = resp.rect;
+    painter.rect_filled(r, theme::corner(theme::radius::M), tk.viewport_bg);
+    painter.rect_stroke(
+        r,
+        theme::corner(theme::radius::M),
+        Stroke::new(1.0, tk.border),
+        StrokeKind::Inside,
+    );
+
+    let plot = Rect::from_min_max(
+        pos2(r.left() + 14.0, r.top() + 24.0),
+        pos2(r.right() - 14.0, r.bottom() - 22.0),
+    );
+    if plot.width() <= 4.0 || plot.height() <= 4.0 {
+        return;
+    }
+
+    let x_of = |t_m: f64| -> f32 {
+        let f = (t_m / tl.total_min).clamp(0.0, 1.0) as f32;
+        plot.left() + f * plot.width()
+    };
+    let y_of = |val: f64, lo: f64, hi: f64| -> f32 {
+        let f = ((val - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0) as f32;
+        plot.bottom() - f * plot.height()
+    };
+    let small = FontId::proportional(font::CAPTION);
+
+    // Yatay ızgara çizgileri (%0, %25, %50, %75, %100).
+    for k in 0..=4 {
+        let frac = k as f32 / 4.0;
+        let y = plot.bottom() - frac * plot.height();
+        let stroke = if k == 0 {
+            Stroke::new(1.0, tk.border_strong)
+        } else {
+            Stroke::new(1.0, tk.viewport_grid)
+        };
+        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], stroke);
+    }
+
+    // Bacak sınırları (kesikli düşey çizgiler) ve üst bacak etiketleri.
+    for (idx, span) in tl.spans.iter().enumerate() {
+        let x0 = x_of(span.t_start_min);
+        let x1 = x_of(span.t_end_min);
+        if idx > 0 {
+            draw_dashed_vline(
+                &painter,
+                x0,
+                plot.top(),
+                plot.bottom(),
+                4.0,
+                3.0,
+                Stroke::new(1.0, tk.viewport_grid_major),
+            );
+        }
+        let span_w = x1 - x0;
+        if span_w >= 32.0 {
+            let cx = 0.5 * (x0 + x1);
+            let lbl = if span_w >= 64.0 {
+                format!("#{} {}", span.leg_idx + 1, kind_label(span.kind))
+            } else {
+                format!("#{}", span.leg_idx + 1)
+            };
+            painter.text(
+                pos2(cx, r.top() + 5.0),
+                Align2::CENTER_TOP,
+                lbl,
+                small.clone(),
+                tk.text_weak,
+            );
+        }
+    }
+
+    // Zaman ekseni işaretleri (dakika).
+    for k in 0..=4 {
+        let frac = k as f64 / 4.0;
+        let t_tick = tl.total_min * frac;
+        let x = x_of(t_tick);
+        let align = if k == 0 {
+            Align2::LEFT_TOP
+        } else if k == 4 {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::CENTER_TOP
+        };
+        let label = if k == 4 {
+            format!("{} min", fmt(t_tick, 1))
+        } else {
+            fmt(t_tick, 1)
+        };
+        painter.text(
+            pos2(x, plot.bottom() + 4.0),
+            align,
+            label,
+            small.clone(),
+            tk.text_weak,
+        );
+    }
+
+    // 4 normalize eğri: İrtifa (Cyan), V_term (Emerald), Akım (Amber), Sargı Sıcaklığı (Coral).
+    let mut pts_alt: Vec<Pos2> = Vec::with_capacity(tl.samples.len());
+    let mut pts_v: Vec<Pos2> = Vec::with_capacity(tl.samples.len());
+    let mut pts_i: Vec<Pos2> = Vec::with_capacity(tl.samples.len());
+    let mut pts_t: Vec<Pos2> = Vec::with_capacity(tl.samples.len());
+    for s in &tl.samples {
+        let x = x_of(s.t_min);
+        pts_alt.push(pos2(x, y_of(s.alt_m, alt_lo, alt_hi)));
+        pts_v.push(pos2(x, y_of(s.v_term_v, v_lo, v_hi)));
+        pts_i.push(pos2(x, y_of(s.current_a, i_lo, i_hi)));
+        pts_t.push(pos2(x, y_of(s.winding_temp_c, temp_lo, temp_hi)));
+    }
+    painter.add(Shape::line(pts_alt, Stroke::new(2.0, tk.accent)));
+    painter.add(Shape::line(pts_v, Stroke::new(1.8, tk.success)));
+    painter.add(Shape::line(pts_i, Stroke::new(1.8, tk.warning)));
+    painter.add(Shape::line(pts_t, Stroke::new(1.8, tk.danger)));
+
+    // Etkileşimli imleç (hover crosshair) + anlık telemetri kartı.
+    if let Some(ptr) = resp.hover_pos()
+        && plot.x_range().contains(ptr.x)
+        && r.y_range().contains(ptr.y)
+    {
+        let t_hover = ((ptr.x - plot.left()) / plot.width()) as f64 * tl.total_min;
+        let best = tl
+            .samples
+            .iter()
+            .min_by(|a, b| {
+                (a.t_min - t_hover)
+                    .abs()
+                    .total_cmp(&(b.t_min - t_hover).abs())
+            })
+            .unwrap_or(&tl.samples[0]);
+
+        let cx = x_of(best.t_min);
+        painter.line_segment(
+            [pos2(cx, plot.top()), pos2(cx, plot.bottom())],
+            Stroke::new(1.0, tk.text_weak),
+        );
+
+        let markers = [
+            (y_of(best.alt_m, alt_lo, alt_hi), tk.accent),
+            (y_of(best.v_term_v, v_lo, v_hi), tk.success),
+            (y_of(best.current_a, i_lo, i_hi), tk.warning),
+            (y_of(best.winding_temp_c, temp_lo, temp_hi), tk.danger),
+        ];
+        for (my, col) in markers {
+            painter.circle_filled(pos2(cx, my), 3.5, col);
+            painter.circle_stroke(pos2(cx, my), 3.5, Stroke::new(1.0, tk.viewport_bg));
+        }
+
+        let leg_kind = res
+            .legs
+            .get(best.leg_idx)
+            .map_or(LegKind::Cruise, |l| l.kind);
+        let card_w = 186.0_f32.min(plot.width() - 12.0).max(120.0);
+        let card_h = 92.0_f32;
+        let card_x = if cx + 10.0 + card_w <= plot.right() {
+            cx + 10.0
+        } else {
+            (cx - 10.0 - card_w).max(plot.left() + 2.0)
+        };
+        let card_y = (plot.top() + 6.0).min(plot.bottom() - card_h - 4.0);
+        let card = Rect::from_min_size(pos2(card_x, card_y), vec2(card_w, card_h));
+
+        painter.rect_filled(card, theme::corner(theme::radius::S), tk.surface);
+        painter.rect_stroke(
+            card,
+            theme::corner(theme::radius::S),
+            Stroke::new(1.0, tk.border_strong),
+            StrokeKind::Inside,
+        );
+
+        let tx = card.left() + 8.0;
+        let mut ty = card.top() + 6.0;
+        let line_h = 15.5_f32;
+        painter.text(
+            pos2(tx, ty),
+            Align2::LEFT_TOP,
+            format!(
+                "t {} min · #{} {}",
+                fmt(best.t_min, 2),
+                best.leg_idx + 1,
+                kind_label(leg_kind)
+            ),
+            small.clone(),
+            tk.text,
+        );
+        ty += line_h + 2.0;
+
+        let rows = [
+            (tk.accent, format!("Alt: {} m", fmt(best.alt_m, 1))),
+            (
+                tk.success,
+                format!(
+                    "V_term: {} V  (SoC {}%)",
+                    fmt(best.v_term_v, 2),
+                    fmt(best.soc_pct, 0)
+                ),
+            ),
+            (tk.warning, format!("I: {} A", fmt(best.current_a, 1))),
+            (
+                tk.danger,
+                format!("T_wind: {} °C", fmt(best.winding_temp_c, 1)),
+            ),
+        ];
+        for (col, text) in rows {
+            painter.circle_filled(pos2(tx + 3.0, ty + 6.0), 2.5, col);
+            painter.text(
+                pos2(tx + 10.0, ty),
+                Align2::LEFT_TOP,
+                text,
+                small.clone(),
+                tk.text,
+            );
+            ty += line_h;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::calc::{Library, evaluate};
-    use crate::project::DroneType;
 
     #[test]
     fn sync_leg_defaults_updates_unedited_fields_and_preserves_custom() {
@@ -551,5 +1091,87 @@ mod tests {
         assert!((legs[1].airspeed_ms - (old_v + 3.0)).abs() < 1e-9);
         assert!((legs[3].airspeed_ms - (old_v + 5.0)).abs() < 1e-9);
         assert!((legs[2].drop_kg - (old_pay + 0.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mission_timeline_produces_finite_monotonic_samples_for_default_legs() {
+        let lib = Library::embedded();
+        for dt in [
+            DroneType::Multirotor,
+            DroneType::FixedWingConventional,
+            DroneType::VtolQuadplane,
+        ] {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            let m = evaluate(&p, &lib);
+            let veh = Vehicle::from_model(&p, &m);
+            let legs = default_legs(&veh);
+            let env = Env::default();
+            let res = simulate(&veh, &env, &legs, 0.0);
+            let tl = build_mission_timeline(&res, &legs, &env, &p, &m);
+
+            assert!(tl.samples.len() >= 2, "{dt:?}: expected timeline samples");
+            assert!(
+                tl.total_min.is_finite() && tl.total_min > 0.0,
+                "{dt:?}: total_min={}",
+                tl.total_min
+            );
+            let expected_spans = res.legs.iter().filter(|l| l.time_s > 0.0).count();
+            assert_eq!(tl.spans.len(), expected_spans, "{dt:?}: leg span count");
+
+            let mut max_alt = 0.0_f64;
+            for s in &tl.samples {
+                assert!(
+                    s.t_min.is_finite()
+                        && s.alt_m.is_finite()
+                        && s.v_term_v.is_finite()
+                        && s.current_a.is_finite()
+                        && s.winding_temp_c.is_finite()
+                        && s.soc_pct.is_finite(),
+                    "{dt:?}: non-finite sample {s:?}"
+                );
+                assert!(s.alt_m >= 0.0, "{dt:?}: negative alt {}", s.alt_m);
+                assert!(
+                    s.v_term_v > 0.0,
+                    "{dt:?}: non-positive V_term {}",
+                    s.v_term_v
+                );
+                assert!(
+                    s.current_a >= 0.0,
+                    "{dt:?}: negative current {}",
+                    s.current_a
+                );
+                assert!(
+                    (0.0..=100.0).contains(&s.soc_pct),
+                    "{dt:?}: SoC out of range {}",
+                    s.soc_pct
+                );
+                max_alt = max_alt.max(s.alt_m);
+            }
+            assert!(max_alt > 0.0, "{dt:?}: climb should raise altitude");
+            assert!(
+                tl.samples.last().unwrap().alt_m.abs() < 1e-9,
+                "{dt:?}: landing should return to ground"
+            );
+
+            for w in tl.samples.windows(2) {
+                assert!(
+                    w[1].t_min >= w[0].t_min,
+                    "{dt:?}: time not monotonic: {} -> {}",
+                    w[0].t_min,
+                    w[1].t_min
+                );
+                assert!(
+                    w[1].soc_pct <= w[0].soc_pct + 1e-9,
+                    "{dt:?}: SoC increased: {} -> {}",
+                    w[0].soc_pct,
+                    w[1].soc_pct
+                );
+            }
+            assert!(
+                tl.samples.last().unwrap().t_min > tl.samples.first().unwrap().t_min,
+                "{dt:?}: timeline duration should advance"
+            );
+        }
     }
 }

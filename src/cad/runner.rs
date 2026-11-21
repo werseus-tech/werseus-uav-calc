@@ -815,18 +815,18 @@ fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJ
     let _ = child.wait();
 }
 
-/// Sureci sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
+/// Sureci (ve Unix surec grubundaki tum alt/torun surecleri) sonlandirir; hatalar yutulur
+/// (surec zaten bitmis olabilir).
 #[cfg(not(windows))]
 fn kill_process_tree(child: &mut std::process::Child, _job: Option<&()>) {
-    // Surec kendi grubunun lideri olarak baslatildi (bkz. run_process_controlled): grubu
-    // oldurmek AppImage/venv sarmalayicisinin alt sureclerini de kapatir.
-    let _ = Command::new("kill")
-        .arg("-KILL")
-        .arg(format!("-{}", child.id()))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let pid = child.id();
+    if pid > 0 {
+        let _ = new_command("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -871,7 +871,7 @@ pub fn run_process_controlled(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
@@ -1439,6 +1439,30 @@ __WERSEUS_CAD_JSON_START__{
         assert!(
             took < Duration::from_secs(2),
             "sonlandirma cok uzun surdu: {took:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_process_group_terminates_grandchildren_on_cancel() {
+        use std::time::{Duration, Instant};
+
+        let cancel = CancelFlag::new();
+        let c2 = cancel.clone();
+        let h = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            c2.cancel();
+        });
+        let mut cmd = new_command("sh");
+        cmd.args(["-c", "sleep 30 & wait"]);
+        let t0 = Instant::now();
+        let end = run_process_controlled(cmd, Duration::from_secs(30), &cancel, |_| {});
+        h.join().unwrap();
+        assert!(matches!(end, ProcessEnd::Cancelled), "{end:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "unix process group kill took too long: {:?}",
+            t0.elapsed()
         );
     }
 }

@@ -47,9 +47,9 @@ pub mod space {
 
 /// Köşe yarıçapları (egui 0.37: `CornerRadius` alanları `u8`).
 pub mod radius {
-    pub const S: u8 = 4;
-    pub const M: u8 = 6;
-    pub const L: u8 = 10;
+    pub const S: u8 = 6;
+    pub const M: u8 = 9;
+    pub const L: u8 = 12;
 }
 
 /// Yazı boyutları (pt).
@@ -112,58 +112,62 @@ pub struct Tokens {
     pub viewport_grid_major: Color32,
 }
 
+/// Aero Carbon Studio (koyu tema): derin karbon-obsidyen zemin, katmanlı kokpit panelleri,
+/// soğuk çelik kenarlıklar ve elektrik gök-camgöbeği vurgu.
 pub const DARK: Tokens = Tokens {
     dark: true,
-    bg: Color32::from_rgb(21, 25, 31),
-    surface: Color32::from_rgb(28, 33, 41),
-    surface_alt: Color32::from_rgb(36, 42, 52),
-    extreme: Color32::from_rgb(14, 17, 21),
-    border: Color32::from_rgb(46, 54, 66),
-    border_strong: Color32::from_rgb(70, 82, 98),
-    text: Color32::from_rgb(230, 234, 240),
-    text_weak: Color32::from_rgb(154, 164, 178),
-    accent: Color32::from_rgb(92, 162, 255),
-    accent_fill: Color32::from_rgb(38, 102, 196),
-    on_accent: Color32::from_rgb(255, 255, 255),
-    accent_soft: Color32::from_rgb(30, 50, 80),
-    success: Color32::from_rgb(76, 190, 132),
-    warning: Color32::from_rgb(230, 172, 70),
-    danger: Color32::from_rgb(244, 112, 108),
-    info: Color32::from_rgb(132, 170, 222),
-    success_soft: Color32::from_rgb(24, 48, 38),
-    warning_soft: Color32::from_rgb(56, 44, 22),
-    danger_soft: Color32::from_rgb(60, 28, 30),
-    info_soft: Color32::from_rgb(28, 40, 58),
-    viewport_bg: Color32::from_rgb(30, 35, 43),
-    viewport_grid: Color32::from_rgb(44, 51, 62),
-    viewport_grid_major: Color32::from_rgb(60, 70, 85),
+    bg: Color32::from_rgb(11, 15, 23),
+    surface: Color32::from_rgb(17, 24, 39),
+    surface_alt: Color32::from_rgb(22, 32, 51),
+    extreme: Color32::from_rgb(7, 10, 16),
+    border: Color32::from_rgb(37, 53, 77),
+    border_strong: Color32::from_rgb(66, 90, 124),
+    text: Color32::from_rgb(241, 245, 249),
+    text_weak: Color32::from_rgb(148, 163, 184),
+    accent: Color32::from_rgb(56, 189, 248),
+    accent_fill: Color32::from_rgb(14, 165, 233),
+    on_accent: Color32::from_rgb(7, 12, 20),
+    accent_soft: Color32::from_rgb(14, 42, 68),
+    success: Color32::from_rgb(52, 211, 153),
+    warning: Color32::from_rgb(251, 191, 36),
+    danger: Color32::from_rgb(248, 113, 113),
+    info: Color32::from_rgb(125, 211, 252),
+    success_soft: Color32::from_rgb(12, 48, 38),
+    warning_soft: Color32::from_rgb(56, 42, 14),
+    danger_soft: Color32::from_rgb(62, 22, 28),
+    info_soft: Color32::from_rgb(16, 42, 64),
+    viewport_bg: Color32::from_rgb(13, 20, 32),
+    viewport_grid: Color32::from_rgb(26, 37, 56),
+    viewport_grid_major: Color32::from_rgb(41, 58, 84),
 };
 
+/// Aero Daylight Studio (açık tema): soğuk teknik çizim kağıdı zemini, saf beyaz kartlar,
+/// rafine arduvaz kenarlıklar ve derin havacılık kobaltı vurgu.
 pub const LIGHT: Tokens = Tokens {
     dark: false,
-    bg: Color32::from_rgb(244, 246, 249),
+    bg: Color32::from_rgb(242, 246, 251),
     surface: Color32::from_rgb(255, 255, 255),
-    surface_alt: Color32::from_rgb(236, 240, 245),
+    surface_alt: Color32::from_rgb(232, 239, 248),
     extreme: Color32::from_rgb(255, 255, 255),
-    border: Color32::from_rgb(212, 218, 227),
-    border_strong: Color32::from_rgb(160, 170, 184),
-    text: Color32::from_rgb(26, 34, 48),
-    text_weak: Color32::from_rgb(88, 99, 116),
-    accent: Color32::from_rgb(20, 94, 204),
-    accent_fill: Color32::from_rgb(20, 94, 204),
+    border: Color32::from_rgb(214, 224, 238),
+    border_strong: Color32::from_rgb(138, 154, 176),
+    text: Color32::from_rgb(15, 23, 42),
+    text_weak: Color32::from_rgb(71, 85, 105),
+    accent: Color32::from_rgb(3, 105, 161),
+    accent_fill: Color32::from_rgb(3, 105, 161),
     on_accent: Color32::from_rgb(255, 255, 255),
-    accent_soft: Color32::from_rgb(222, 234, 252),
-    success: Color32::from_rgb(25, 120, 74),
-    warning: Color32::from_rgb(146, 92, 0),
-    danger: Color32::from_rgb(190, 44, 40),
-    info: Color32::from_rgb(52, 98, 160),
-    success_soft: Color32::from_rgb(224, 243, 233),
-    warning_soft: Color32::from_rgb(252, 241, 220),
-    danger_soft: Color32::from_rgb(252, 228, 227),
-    info_soft: Color32::from_rgb(226, 236, 249),
-    viewport_bg: Color32::from_rgb(238, 241, 245),
-    viewport_grid: Color32::from_rgb(218, 223, 230),
-    viewport_grid_major: Color32::from_rgb(196, 203, 213),
+    accent_soft: Color32::from_rgb(224, 242, 254),
+    success: Color32::from_rgb(4, 120, 87),
+    warning: Color32::from_rgb(154, 82, 0),
+    danger: Color32::from_rgb(185, 28, 28),
+    info: Color32::from_rgb(29, 98, 168),
+    success_soft: Color32::from_rgb(220, 246, 236),
+    warning_soft: Color32::from_rgb(254, 243, 218),
+    danger_soft: Color32::from_rgb(254, 230, 230),
+    info_soft: Color32::from_rgb(224, 238, 252),
+    viewport_bg: Color32::from_rgb(235, 241, 248),
+    viewport_grid: Color32::from_rgb(212, 223, 236),
+    viewport_grid_major: Color32::from_rgb(184, 200, 220),
 };
 
 pub fn tokens_for(theme: Theme) -> &'static Tokens {
@@ -190,7 +194,7 @@ pub fn tokens_ctx(ctx: &egui::Context) -> &'static Tokens {
 pub fn build_style(base: &egui::Style, tk: &Tokens) -> egui::Style {
     let mut s = base.clone();
     s.spacing.item_spacing = egui::vec2(space::S, 5.0);
-    s.spacing.button_padding = egui::vec2(8.0, 3.0);
+    s.spacing.button_padding = egui::vec2(8.0, 4.0);
     s.spacing.window_margin = margin(space::M);
     s.spacing.menu_margin = margin(6.0);
     s.spacing.interact_size.y = 22.0;
@@ -223,6 +227,7 @@ pub fn build_style(base: &egui::Style, tk: &Tokens) -> egui::Style {
     v.hyperlink_color = tk.accent;
     v.warn_fg_color = tk.warning;
     v.error_fg_color = tk.danger;
+    v.striped = true;
     v.selection.bg_fill = tk.accent_soft;
     v.selection.stroke = Stroke::new(1.0, tk.accent);
 
@@ -248,12 +253,12 @@ pub fn build_style(base: &egui::Style, tk: &Tokens) -> egui::Style {
     w.active.bg_fill = tk.accent_soft;
     w.active.weak_bg_fill = tk.accent_soft;
     w.active.bg_stroke = Stroke::new(1.0, tk.accent);
-    w.active.fg_stroke = Stroke::new(2.0, tk.text);
+    w.active.fg_stroke = Stroke::new(1.5, tk.text);
     w.active.corner_radius = corner(radius::S);
 
     w.open.bg_fill = tk.surface_alt;
     w.open.weak_bg_fill = tk.surface_alt;
-    w.open.bg_stroke = Stroke::new(1.0, tk.border_strong);
+    w.open.bg_stroke = Stroke::new(1.0, tk.accent);
     w.open.fg_stroke = Stroke::new(1.0, tk.text);
     w.open.corner_radius = corner(radius::S);
 
@@ -383,5 +388,16 @@ mod tests {
         assert_eq!(margin(8.0), Margin::same(8));
         assert_eq!(margin(500.0), Margin::same(127));
         assert_eq!(margin(-3.0), Margin::same(0));
+    }
+
+    #[test]
+    fn studio_surfaces_and_radii_are_layered() {
+        assert_eq!(radius::S, 6);
+        assert_eq!(radius::M, 9);
+        assert_eq!(radius::L, 12);
+        for tk in [&DARK, &LIGHT] {
+            assert_ne!(tk.bg, tk.surface);
+            assert_ne!(tk.surface, tk.surface_alt);
+        }
     }
 }
