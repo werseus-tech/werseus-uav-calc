@@ -7,8 +7,9 @@
 //! malzeme listesi, formül kayıt defteri, kısıt diyagramı, pervane eğrileri) üretilir; yeni
 //! fizik yoktur.
 //!
-//! Bölüm düzeni iki şablondan biridir: TEKNOFEST tarzı teknik tasarım raporu ve SAE Aero Design
-//! raporu. İkisi de yalnız öğrenci takımlarına başlangıç iskeletidir; resmi biçim iddiası yoktur.
+//! Bölüm düzeni üç şablondan biridir: TEKNOFEST tarzı teknik tasarım raporu, SAE Aero Design
+//! raporu ve AUVSI SUAS tarzı teknik tasarım raporu. Hepsi yalnız öğrenci takımlarına başlangıç
+//! iskeletidir; resmi biçim iddiası yoktur (resmi kural numarası da yazılmaz).
 use crate::calc::{Model, constraint};
 use crate::competition::check::{RuleStatus, check};
 use crate::i18n::{Lang, t_lang, tf_lang};
@@ -25,15 +26,22 @@ pub enum ReportTemplate {
     Teknofest,
     /// SAE Aero Design raporu bölümleri.
     SaeAero,
+    /// AUVSI SUAS tarzı teknik tasarım raporu bölümleri (taslak; resmi biçim değildir).
+    Suas,
 }
 
 impl ReportTemplate {
-    pub const ALL: [ReportTemplate; 2] = [ReportTemplate::Teknofest, ReportTemplate::SaeAero];
+    pub const ALL: [ReportTemplate; 3] = [
+        ReportTemplate::Teknofest,
+        ReportTemplate::SaeAero,
+        ReportTemplate::Suas,
+    ];
 
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
             ReportTemplate::Teknofest => t_lang("rp.tpl.teknofest", lang),
             ReportTemplate::SaeAero => t_lang("rp.tpl.sae", lang),
+            ReportTemplate::Suas => t_lang("rp.tpl.suas", lang),
         }
     }
 
@@ -41,6 +49,7 @@ impl ReportTemplate {
         match self {
             ReportTemplate::Teknofest => "teknofest",
             ReportTemplate::SaeAero => "sae_aero",
+            ReportTemplate::Suas => "suas",
         }
     }
 }
@@ -997,6 +1006,24 @@ fn layout(tpl: ReportTemplate) -> Vec<(&'static str, &'static str, Vec<Block>)> 
             ("rp.sae.s10", "rp.sae.g10", vec![Bom]),
             ("rp.sae.s11", "rp.sae.g11", vec![Formulas]),
         ],
+        // Teknik tasarım raporunun genel akışı (sistem mühendisliği -> sistem tasarımı ->
+        // emniyet). Hesap motorunun kapsamadığı bölümler (otopilot, görüntüleme, emniyet) yalnız
+        // yönlendirme metniyle gelir.
+        ReportTemplate::Suas => vec![
+            ("rp.suas.s1", "rp.suas.g1", vec![Summary]),
+            ("rp.suas.s2", "rp.suas.g2", vec![Requirements, Rules]),
+            ("rp.suas.s3", "rp.suas.g3", vec![Constraint]),
+            ("rp.suas.s4", "rp.suas.g4", vec![Aero]),
+            ("rp.suas.s5", "rp.suas.g5", vec![Propulsion]),
+            ("rp.suas.s6", "rp.suas.g6", vec![Weight, Stability]),
+            ("rp.suas.s7", "rp.suas.g7", vec![Structure]),
+            ("rp.suas.s8", "rp.suas.g8", vec![Performance]),
+            ("rp.suas.s9", "rp.suas.g9", vec![]),
+            ("rp.suas.s10", "rp.suas.g10", vec![]),
+            ("rp.suas.s11", "rp.suas.g11", vec![]),
+            ("rp.suas.s12", "rp.suas.g12", vec![Bom]),
+            ("rp.suas.s13", "rp.suas.g13", vec![Formulas]),
+        ],
     }
 }
 
@@ -1189,11 +1216,15 @@ pub fn build(
         template: tpl,
         template_label: tpl.label(lang).to_string(),
         generator: format!("WerSeuS – UAV Calc v{}", env!("CARGO_PKG_VERSION")),
-        disclaimers: vec![
-            tl("rp.disclaimer_format"),
-            tl("rp.rules_disclaimer"),
-            tl("report.disclaimer_note"),
-        ],
+        disclaimers: {
+            let mut d = vec![tl("rp.disclaimer_format")];
+            if tpl == ReportTemplate::Suas {
+                d.push(tl("rp.suas.disclaimer"));
+            }
+            d.push(tl("rp.rules_disclaimer"));
+            d.push(tl("report.disclaimer_note"));
+            d
+        },
         key_results: key_results(p, m),
         competition_template: comp_name,
         rule_checks: rule_json,
@@ -1354,8 +1385,30 @@ fn safe_name(s: &str) -> String {
     }
 }
 
+/// `parent` altında `base` adlı yeni bir klasör açar. Aynı adda klasör varsa üzerine yazmaz;
+/// `base_2`, `base_3`, ... dener (ilk boş ad). Klasör atomik `create_dir` ile açıldığı için iki
+/// dışa aktarım aynı klasörü paylaşamaz.
+fn create_unique_dir(parent: &Path, base: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    for n in 1..10_000u32 {
+        let name = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}_{n}")
+        };
+        let dir = parent.join(name);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("no free folder name for {base}"))
+}
+
 /// Paketi `parent` altında yeni bir klasöre yazar ve klasörün yolunu döner. Klasör:
 /// `report.html`, `report.md`, `report.json`, `design_report_full.md`, `charts/*.svg`.
+/// Önceki bir dışa aktarımın klasörü asla ezilmez (bkz. [`create_unique_dir`]).
 pub fn write_package(
     parent: &Path,
     p: &Project,
@@ -1365,7 +1418,10 @@ pub fn write_package(
     bom_overrides: &std::collections::HashMap<String, f64>,
 ) -> Result<PathBuf, String> {
     let r = build(p, m, lang, tpl, bom_overrides);
-    let dir = parent.join(format!("{}_{}_report", safe_name(&p.name), tpl.slug()));
+    let dir = create_unique_dir(
+        parent,
+        &format!("{}_{}_report", safe_name(&p.name), tpl.slug()),
+    )?;
     let charts = dir.join("charts");
     std::fs::create_dir_all(&charts).map_err(|e| e.to_string())?;
     let w = |name: &Path, body: &str| std::fs::write(name, body).map_err(|e| e.to_string());
@@ -1472,6 +1528,78 @@ mod tests {
         );
         assert_ne!(a.sections[1].heading, b.sections[1].heading);
         assert_ne!(a.sections.len(), b.sections.len());
+        let c = build(&p, &m, Lang::Tr, ReportTemplate::Suas, &Default::default());
+        for other in [&a, &b] {
+            assert_ne!(c.sections[1].heading, other.sections[1].heading);
+            assert_ne!(c.sections.len(), other.sections.len());
+        }
+    }
+
+    #[test]
+    fn suas_template_is_marked_as_an_unofficial_draft() {
+        let p = Project::default();
+        let m = eval(&p);
+        for lang in [Lang::Tr, Lang::En] {
+            let r = build(&p, &m, lang, ReportTemplate::Suas, &Default::default());
+            let note = t_lang("rp.suas.disclaimer", lang);
+            assert!(r.disclaimers.iter().any(|d| d == note), "{lang:?}");
+            assert!(to_html(&r, lang).contains(&esc(note)), "{lang:?}");
+            assert!(to_markdown(&r, lang).contains(note), "{lang:?}");
+            // The label says "draft" in both languages.
+            let label = ReportTemplate::Suas.label(lang).to_lowercase();
+            assert!(
+                label.contains("draft") || label.contains("taslak"),
+                "{label}"
+            );
+            // Sections the calculator cannot fill still carry a writing guide.
+            assert!(r.sections.iter().all(|s| !s.guide.is_empty()));
+        }
+        // The other templates do not carry the SUAS note.
+        let tf = build(
+            &p,
+            &m,
+            Lang::En,
+            ReportTemplate::Teknofest,
+            &Default::default(),
+        );
+        let note = t_lang("rp.suas.disclaimer", Lang::En);
+        assert!(!tf.disclaimers.iter().any(|d| d == note));
+    }
+
+    #[test]
+    fn re_export_with_the_same_name_does_not_overwrite() {
+        let tmp = std::env::temp_dir().join(format!("wsr_pack_reexport_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let p = Project::default();
+        let m = eval(&p);
+        let write = || {
+            write_package(
+                &tmp,
+                &p,
+                &m,
+                Lang::En,
+                ReportTemplate::Suas,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let first = write();
+        // Mark the first export so we can see that it survives.
+        std::fs::write(first.join("team_notes.txt"), "keep me").unwrap();
+        let second = write();
+        let third = write();
+        let name = |d: &Path| d.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name(&second), format!("{}_2", name(&first)));
+        assert_eq!(name(&third), format!("{}_3", name(&first)));
+        assert_eq!(
+            std::fs::read_to_string(first.join("team_notes.txt")).unwrap(),
+            "keep me"
+        );
+        assert!(!second.join("team_notes.txt").exists());
+        for d in [&first, &second, &third] {
+            assert!(d.join("report.html").is_file());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
