@@ -66,11 +66,21 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Bileşen veritabanı güncelleme adresi yanlış dalı gösteriyordu.
 - Linux/macOS: hata raporlarında ev klasörü ve bilgisayar adı artık gizlenir; programı kaldır seçeneği program dosyasını da siler (klasörü yalnız boşsa); Windows Kimlik Bilgisi Yöneticisi seçeneği yalnız Windows'ta gösterilir.
 - Program çökerse hata raporu hiçbir durumda gizlenmemiş kişisel bilgiyle diske yazılmaz.
+- Multirotor CAD'inde motor yuvasının cıvata delikleri koldaki deliklerle 45° kaçıktı; yuva artık kolun deliklerine oturur.
+- Sihirbazda yalnız önceki adıma bakmak, tamamlanmış sonraki adımları "güncelleme gerekli" yapıyordu.
+- Basit modda menüden geri al / yinele, yinele geçmişini silebiliyordu.
+- Sabitlenmiş referans tasarım, yeni proje, dosya açma ve örnek yüklemede temizlenmiyordu.
+- Duyarlılık (tornado) grafiği kütüphane ve genel şablon pillerinde iç direnci değiştiriyordu; VTOL'da askı verimi (FM) çubuğu yoktu.
+- Genel şablon pillerinde şablonun iç direnci kullanılmıyordu.
+- Sabit kanatta rüzgârlı en iyi görev yarıçapı uçuş kalibrasyonunu yok sayıyordu; ısıl hesap kalibre seyir gücünü görmüyordu.
+- "Görevden başla" multirotorda faydalı yük satırının kütlesini güncellemiyordu (MTOW ile ağırlık merkezi farklı kütle kullanıyordu).
+- Rapor paketi grafiklerine geçersiz geometride "NaN" yazılabiliyordu.
+- Linux/macOS'ta CAD iptali yardımcı alt süreçleri de kapatır.
 
 ### Bilinen sınırlar
 - Batarya OCV eğrileri tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir; LiHV için yayımlanmış tablo kullanılmadı, LiPo eğrisi 4,35 V'a uzatıldı (varsayım). Yüksek akımda teslim edilen enerji birkaç % iyimser olabilir.
 - Pervane modeli yüksek ilerleme oranında (J ≈ hatve/çap ve üstü) itkiyi ve verimi ölçümden düşük verir (UIUC karşılaştırmasında bilinen açık).
-- Konturlu gövde katısında geniş geometrik toleranslar kalıyor; dışa aktarılan FCStd/STEP gövdesi başka CAD araçlarındaki boolean işlemlerinde sorun çıkarabilir. Çakışma denetimi bundan etkilenmez; yalnız bazı çakışmaların hacmi raporda 0 mm³ görünebilir.
+- Konturlu gövde katısında geniş geometrik toleranslar kalıyor; dışa aktarılan FCStd/STEP gövdesi başka CAD araçlarındaki boolean işlemlerinde sorun çıkarabilir. FreeCAD arka ucundaki çakışma denetimi bundan etkilenmez (yalnız bazı çakışmaların hacmi raporda 0 mm³ görünebilir). Hızlı CAD (build123d) arka ucunda ek örnekleme denetimi henüz yok; gövdeyle ilgili bazı çakışmalar orada kaçabilir. Kesin çakışma denetimi için FreeCAD arka ucunu kullanın.
 - 3D önizleme kanat başına tek kontrol yüzeyi çizer: kanatçık varken flap gösterilmez, tek taraflı yüzey iki yana aynalanır. CAD çıktısında ikisi de doğrudur.
 - Multirotor CAD çerçevesi örnek projelerde LW-PLA malzemesiyle hesaplandığı için programın çerçeve kütlesi tahmininin yaklaşık 0,42 katı çıkar; bu yüzden quad örneklerinde CAD kütlesini tasarıma aktarma kapalıdır.
 - Dihedral ve burulma proje alanı değildir, sabit varsayılandır (sabit kanat/VTOL +3° / −2°, uçan kanat +2° / −3°).

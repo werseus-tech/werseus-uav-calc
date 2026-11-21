@@ -520,7 +520,8 @@ void main() {
     }
     if (u_mode > 1.5) {
         // Süper elips uzaklığı: uçak izine yakın, kenarları yumuşak leke.
-        vec2 q = abs(v_uv);
+        // pow tabanı sıfır olmasın (bazı sürücülerde exp2(y*log2(0)) NaN verir).
+        vec2 q = max(abs(v_uv), vec2(1e-6));
         float d = pow(pow(q.x, 3.0) + pow(q.y, 3.0), 1.0 / 3.0);
         float a = 1.0 - smoothstep(0.35, 1.0, d);
         o_color = vec4(0.0, 0.0, 0.0, u_color.a * a * a);

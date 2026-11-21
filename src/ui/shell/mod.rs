@@ -339,7 +339,8 @@ impl App {
                 )
                 .clicked()
             {
-                self.undo();
+                self.pending_history = Some(true);
+                ui.ctx().request_repaint();
                 ui.close();
             }
             if ui
@@ -349,7 +350,8 @@ impl App {
                 )
                 .clicked()
             {
-                self.redo();
+                self.pending_history = Some(false);
+                ui.ctx().request_repaint();
                 ui.close();
             }
             ui.separator();

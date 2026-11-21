@@ -187,6 +187,12 @@ fn endurance_class(min: f64) -> EnduranceGoal {
 
 /// Başlangıç projesini üretir: örnek proje (yüklenemezse varsayılan + tür), faydalı yük,
 /// basit mod görev cevapları, gereksinimler ve (yarışmada) yarışma şablonu.
+/// Bileşen adı faydalı yük satırı mı? (örnek dosyalar TR adla, yeni projeler arayüz diliyle gelir.)
+fn is_payload_row(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("faydalı") || n.contains("faydali") || n.contains("payload")
+}
+
 pub fn build(inp: &StarterInput, name: &str) -> (Project, StarterPlan) {
     let plan = plan(inp);
     let mut p = crate::project::load_example(plan.example).unwrap_or_else(|_| {
@@ -204,6 +210,13 @@ pub fn build(inp: &StarterInput, name: &str) -> (Project, StarterPlan) {
         p.m_payload
     };
     p.m_payload = payload;
+    if p.drone_type == DroneType::Multirotor {
+        // Multirotorda kütle dağılımı/AG bileşen listesinden gelir: faydalı yük satırı da
+        // aynı değeri taşımalı (yoksa MTOW ile AG/rapor farklı kütle kullanır).
+        if let Some(c) = p.mr_components.iter_mut().find(|c| is_payload_row(&c.name)) {
+            c.mass = payload;
+        }
+    }
     let m = &mut p.simple.mission;
     m.goal = plan.goal;
     m.launch = plan.launch;
@@ -247,6 +260,26 @@ mod tests {
                 };
                 assert!(mtow.is_finite() && mtow > 0.0, "{kind:?} {vertical}");
             }
+        }
+    }
+
+    #[test]
+    fn multirotor_payload_row_follows_the_starter_payload() {
+        for (kind, kg) in [(MissionKind::Fpv, 0.05), (MissionKind::Delivery, 1.0)] {
+            let mut s = StarterInput::defaults_for(kind);
+            s.vertical = true;
+            s.payload_kg = kg;
+            s.endurance_min = 10.0;
+            let (p, _) = build(&s, "t");
+            if p.drone_type != DroneType::Multirotor {
+                continue;
+            }
+            let row = p
+                .mr_components
+                .iter()
+                .find(|c| is_payload_row(&c.name))
+                .expect("payload row");
+            assert!((row.mass - kg).abs() < 1e-12, "{kind:?}: {}", row.mass);
         }
     }
 

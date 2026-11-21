@@ -107,7 +107,13 @@ impl Mesh {
     pub fn drop_non_finite_triangles(&mut self) {
         let vc = self.positions.len();
         let bad: Vec<bool> = (0..vc)
-            .map(|i| !self.positions[i].iter().all(|v| v.is_finite()))
+            .map(|i| {
+                !self.positions[i].iter().all(|v| v.is_finite())
+                    || self
+                        .normals
+                        .get(i)
+                        .is_some_and(|n| !n.iter().all(|v| v.is_finite()))
+            })
             .collect();
         let mut new_indices = Vec::with_capacity(self.indices.len());
         for t in (0..self.indices.len()).step_by(3) {

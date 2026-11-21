@@ -28,7 +28,6 @@
 //! "Navigation", wind triangle).
 
 use super::Model;
-use super::performance;
 use crate::project::{DroneType, Project};
 
 /// Radius [m] of an out-and-back flight at airspeed `v_air` [m/s] for battery time `t_s` [s]
@@ -96,7 +95,7 @@ pub fn wind_radius(p: &Project, m: &Model) -> WindRadius {
         let steps = 200;
         for k in 0..=steps {
             let vk = v_lo + (v_hi - v_lo) * k as f64 / steps as f64;
-            let pt = performance::at_speed(vk, &m.perf_in);
+            let pt = m.fw_point_at_speed(vk);
             let r = out_and_back_radius(vk, pt.endurance_s, w, dir);
             if r.is_finite() && best.is_none_or(|(rb, _)| r > rb) {
                 best = Some((r, vk));

@@ -146,8 +146,8 @@ impl SensInput {
             Battery | Payload | HotelPower => true,
             Avionics | PropulsionMass | FuseTailMass | Span | WingArea | Cd0 | PropDiameter
             | PropPitch | PropEfficiency => wing,
-            MrPropDiameter => mr,
-            MrFrameMass | MrMotorMass | MrMiscMass | MrPropPitch | MrFlatPlate | FigureOfMerit => {
+            MrPropDiameter | FigureOfMerit => mr,
+            MrFrameMass | MrMotorMass | MrMiscMass | MrPropPitch | MrFlatPlate => {
                 dt == DroneType::Multirotor
             }
         }
@@ -247,6 +247,9 @@ fn scale_battery(p: &mut Project, base: &Model, factor: f64) -> bool {
     if !(c.capacity_ah > 0.0 && c.mass_g > 0.0) {
         return false;
     }
+    // Özel kopya, kaynaktaki hücrenin iç direncini korur (aksi halde yalnız kapasite/kütle
+    // değil direnç de değişir ve çubuk yanıltıcı olur).
+    let r_int_mohm = super::cell_r_int_ohm(p, c) * 1000.0;
     p.custom_cell = CustomCellData {
         name: c.name.clone(),
         chemistry: c.chemistry.clone(),
@@ -254,7 +257,7 @@ fn scale_battery(p: &mut Project, base: &Model, factor: f64) -> bool {
         capacity_ah: c.capacity_ah * factor,
         mass_g: c.mass_g * factor,
         max_cont_a: c.max_cont_a,
-        r_int_mohm: p.custom_cell.r_int_mohm,
+        r_int_mohm,
     };
     p.battery_source = BatterySourceKind::CustomCell;
     true
@@ -452,6 +455,30 @@ mod tests {
         );
         let f = bar(&s, SensInput::MrFrameMass);
         assert!(f.out_high < s.base);
+    }
+
+    #[test]
+    fn battery_scaling_keeps_the_cell_resistance() {
+        use crate::calc::custom_battery::GenericBatteryTemplate;
+        let lib = Library::embedded();
+        let mut lib_p = Project::default();
+        lib_p.battery_source = BatterySourceKind::Library;
+        let mut gen_p = Project::default();
+        gen_p.battery_source = BatterySourceKind::GenericTemplate;
+        gen_p.generic_cell = GenericBatteryTemplate::LiIonSemiSolid.default_cell();
+        for p in [lib_p, gen_p] {
+            let m = evaluate(&p, &lib);
+            let r0 = crate::calc::cell_r_int_ohm(&p, &m.cell);
+            let mut q = p.clone();
+            assert!(scale_battery(&mut q, &m, 1.0));
+            let m1 = evaluate(&q, &lib);
+            let r1 = crate::calc::cell_r_int_ohm(&q, &m1.cell);
+            assert!(
+                (r1 - r0).abs() < 1e-12,
+                "{:?}: {r0} -> {r1}",
+                p.battery_source
+            );
+        }
     }
 
     #[test]

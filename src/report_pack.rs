@@ -322,6 +322,8 @@ fn hbar_chart(title: &str, unit: &str, items: &[(String, f64)]) -> String {
         esc(title)
     );
     for (i, (name, v)) in items.iter().enumerate() {
+        // Geçersiz değer SVG'ye "NaN"/"inf" olarak yazılmasın: sıfır çubuk gösterilir.
+        let v = &if v.is_finite() { *v } else { 0.0 };
         let y = 36.0 + i as f64 * row;
         let bw = if v.is_finite() && *v > 0.0 {
             v / vmax * (w - l - 120.0)
@@ -1610,6 +1612,7 @@ mod tests {
             &[("x<y".into(), 1.0), ("nan".into(), f64::NAN)],
         );
         assert!(s.contains("a&lt;b &amp; &quot;c&quot;"));
+        assert!(!s.contains("NaN") && !s.contains("inf"), "{s}");
         let mut p = Project::default();
         p.s = 0.0;
         p.b = f64::NAN;

@@ -1226,7 +1226,9 @@ impl Layout {
                     push(&mut inst, &format!("MrArm_{k}"), PartId::MrArm, false, arm);
                 }
                 if has(PartId::MrMotorMount) {
-                    let pad = Frame::translation([arm_len - arm_w / 2.0, 0.0, arm_t]);
+                    // Kol motor deliklerini 45°'de (köşegen) açar; motor yuvası deliklerini 0°'de
+                    // üretir. Yuva 45° döndürülerek iki parçanın 4 deliği üst üste gelir.
+                    let pad = Frame::rot_z(45.0, [arm_len - arm_w / 2.0, 0.0, arm_t]);
                     push(
                         &mut inst,
                         &format!("MrMotorMount_{k}"),

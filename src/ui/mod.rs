@@ -157,6 +157,9 @@ pub struct App {
     prev_design_key: String,
     /// "Mevcut tasarımı sabitle" referansı (projeye yazılmaz).
     pub baseline: Option<baseline::Baseline>,
+    /// Menüden istenen geri al (`true`) / yinele (`false`); bir sonraki karenin başında, model
+    /// yeniden hesaplanmadan önce uygulanır (kare ortasında eski modelle çalışmasın).
+    pending_history: Option<bool>,
     /// Varyant menüsündeki ad kutusu.
     pub variant_name: String,
     /// "Ne en çok etkiler?" duyarlılık penceresi.
@@ -271,6 +274,7 @@ impl App {
             history: Default::default(),
             prev_design_key: String::new(),
             baseline: None,
+            pending_history: None,
             variant_name: String::new(),
             sens_state: Default::default(),
             starter_offer: !start_uninstall,
@@ -360,6 +364,7 @@ impl App {
             history: Default::default(),
             prev_design_key: String::new(),
             baseline: None,
+            pending_history: None,
             variant_name: String::new(),
             sens_state: Default::default(),
             starter_offer: false,
@@ -374,6 +379,8 @@ impl App {
         self.changes.reset();
         self.prev_design_key.clear();
         self.history.clear();
+        // Sabitlenmiş referans başka bir projeye aittir; yeni/açılan projede anlamsız fark gösterir.
+        self.baseline = None;
     }
 
     /// Bir anlık görüntüyü geri yükler; sihirbaz konumu ve arayüz seviyesi korunur.
@@ -445,7 +452,8 @@ impl App {
         };
         let key = history::design_key(&self.project);
         if key == self.prev_design_key {
-            return true;
+            // Yalnız görünüm alanları (sihirbaz adımı, arayüz seviyesi...) değişti: tasarım aynı.
+            return false;
         }
         let now = ctx.input(|i| i.time);
         // Süren etkileşim: basılı fare tuşunun basılma anı, yoksa odaktaki metin kutusu.
@@ -736,6 +744,11 @@ impl App {
             } else if redo {
                 self.redo();
             }
+        }
+        match self.pending_history.take() {
+            Some(true) => self.undo(),
+            Some(false) => self.redo(),
+            None => {}
         }
 
         self.project.sync_ui_level_fields();

@@ -818,6 +818,15 @@ fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJ
 /// Sureci sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
 #[cfg(not(windows))]
 fn kill_process_tree(child: &mut std::process::Child, _job: Option<&()>) {
+    // Surec kendi grubunun lideri olarak baslatildi (bkz. run_process_controlled): grubu
+    // oldurmek AppImage/venv sarmalayicisinin alt sureclerini de kapatir.
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(format!("-{}", child.id()))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -862,6 +871,11 @@ pub fn run_process_controlled(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return ProcessEnd::SpawnFailed(e.to_string()),
