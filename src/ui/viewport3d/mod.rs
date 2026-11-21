@@ -66,6 +66,8 @@ pub struct ViewportState {
     diagnostics: geom3d::Diagnostics3d,
     scene_version: u64,
     last_spec: Option<AircraftSpec>,
+    /// Teşhis katmanının spec dışındaki girdileri (MAC, statik pay); değişirse yeniden kurulur.
+    last_diag_key: Option<[u64; 2]>,
     last_type: Option<DroneType>,
     needs_fit: bool,
     grid: Arc<gl::GridData>,
@@ -92,6 +94,7 @@ impl Default for ViewportState {
             diagnostics: geom3d::Diagnostics3d::default(),
             scene_version: 0,
             last_spec: None,
+            last_diag_key: None,
             last_type: None,
             needs_fit: true,
             grid: Arc::new(gl::GridData::default()),
@@ -115,6 +118,7 @@ impl ViewportState {
     /// Proje değiştiyse sahneyi yeniden üretir. Tür değişince kamera yeniden sığdırılır.
     pub fn update_scene(&mut self, p: &Project, m: &Model) {
         let spec = geom3d::from_project(p, m, &self.opts);
+        let diag_key = [m.wing.mac.to_bits(), m.stab.sm.to_bits()];
         if self.last_spec.as_ref() != Some(&spec) {
             let scene = geom3d::build(&spec);
             self.diagnostics = geom3d::build_diagnostics(p, m, &spec, &scene);
@@ -123,6 +127,12 @@ impl ViewportState {
             self.scene = Arc::new(scene);
             self.scene_version = self.scene_version.wrapping_add(1);
             self.last_spec = Some(spec);
+            self.last_diag_key = Some(diag_key);
+        } else if self.last_diag_key != Some(diag_key) {
+            if let Some(spec) = self.last_spec.as_ref() {
+                self.diagnostics = geom3d::build_diagnostics(p, m, spec, &self.scene);
+            }
+            self.last_diag_key = Some(diag_key);
         }
         if self.last_type != Some(p.drone_type) {
             self.last_type = Some(p.drone_type);

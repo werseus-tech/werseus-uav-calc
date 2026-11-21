@@ -102,6 +102,7 @@ fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Op
                 f0: s.span_start as f32,
                 f1: s.span_end as f32,
                 gap: HINGE_GAP,
+                bevel_deg: s.hinge_bevel_deg as f32,
             });
         }
     }
@@ -1116,8 +1117,9 @@ pub fn build_diagnostics(
             if cg.is_finite() && np.is_finite() && m.wing.mac.is_finite() && m.wing.mac > 0.0 =>
         {
             let mac = m.wing.mac as f32;
-            if mac.is_finite() && mac > 1e-6 {
-                let static_margin_pct = ((cg.x - np.x) / mac) * 100.0;
+            // Statik pay hesap motorundan (`m.stab.sm`) gelir; ikinci bir kopya hesaplanmaz.
+            let static_margin_pct = (m.stab.sm * 100.0) as f32;
+            if mac.is_finite() && mac > 1e-6 && static_margin_pct.is_finite() {
                 let status = if static_margin_pct >= 5.0 {
                     StaticMarginStatus::Stable
                 } else if static_margin_pct >= 0.0 {
@@ -1823,16 +1825,16 @@ mod tests {
         p_fw.set_drone_type(DroneType::FixedWingConventional);
         let mut m_fw = eval(&p_fw);
         let spec_fw = from_project(&p_fw, &m_fw, &ViewOptions::default());
-        let mut sc_fw = build(&spec_fw);
-        let np = sc_fw.np.unwrap();
-        let mac = m_fw.wing.mac as f32;
-        sc_fw.cg = Some(np + Vec3::X * (0.02 * mac));
+        let sc_fw = build(&spec_fw);
+        // Band durumu hesap motorunun statik payından (`m.stab.sm`) gelir.
+        m_fw.stab.sm = 0.02;
         let d_marg = build_diagnostics(&p_fw, &m_fw, &spec_fw, &sc_fw);
         assert_eq!(
             d_marg.cg_np_band.unwrap().status,
             StaticMarginStatus::Marginal
         );
-        sc_fw.cg = Some(np - Vec3::X * (0.04 * mac));
+        assert!((d_marg.cg_np_band.unwrap().static_margin_pct - 2.0).abs() < 1e-4);
+        m_fw.stab.sm = -0.04;
         let d_unst = build_diagnostics(&p_fw, &m_fw, &spec_fw, &sc_fw);
         assert_eq!(
             d_unst.cg_np_band.unwrap().status,

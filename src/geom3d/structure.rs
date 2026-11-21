@@ -43,6 +43,10 @@ pub struct ControlSpec {
     pub f0: f32,
     pub f1: f32,
     pub gap: f32,
+    /// Menteşe pahı açısı [°] (`ControlSurfaceSpec::hinge_bevel_deg`, CAD ile aynı tanım:
+    /// pah yüzünün menteşe düşeyiyle yaptığı açı, x_pah = x_menteşe + t/2 · tan(açı)).
+    /// 0 (veya sonlu olmayan) ise pahsız düz menteşe yüzü.
+    pub bevel_deg: f32,
 }
 
 /// Taşıyıcı yüzeyin iç yapısı (yarı yüzey başına).
@@ -476,10 +480,16 @@ pub fn surface_parts_with_hinge(
                 let y_mid = 0.5 * (a_h[1] + b_h[1]);
                 let half_t = 0.5 * (a_h[1] - b_h[1]).abs();
                 let apex = [c.hinge_frac, y_mid];
-                let x_bevel = (c.hinge_frac + half_t)
+                let bevel_on = c.bevel_deg.is_finite() && c.bevel_deg > 0.5;
+                let tan_b = if bevel_on {
+                    c.bevel_deg.clamp(20.0, 60.0).to_radians().tan()
+                } else {
+                    0.0
+                };
+                let x_bevel = (c.hinge_frac + half_t * tan_b)
                     .min(0.5 * (c.hinge_frac + 1.0))
                     .min(0.96);
-                let aft_bev = if x_bevel > c.hinge_frac + 1e-4 {
+                let aft_bev = if bevel_on && x_bevel > c.hinge_frac + 1e-4 {
                     runs(&prof, &nrm, x_bevel, false)
                 } else {
                     Vec::new()
@@ -770,6 +780,7 @@ mod tests {
             f0: 0.5,
             f1: 0.95,
             gap: 0.004,
+            bevel_deg: 45.0,
         }
     }
 
@@ -851,6 +862,7 @@ mod tests {
             f0: 0.6,
             f1: 0.62,
             gap: 0.004,
+            bevel_deg: 45.0,
         };
         let parts = surface_parts(&wing_with(Some(bad), 4), PartKind::Wing);
         assert!(
@@ -901,6 +913,7 @@ mod tests {
             f0: 0.0,
             f1: 1.0,
             gap: 0.002,
+            bevel_deg: 45.0,
         };
         let mut s = wing_with(Some(full_ctl), 4);
         s.mirrored = false;
@@ -920,5 +933,29 @@ mod tests {
         for (k, m) in &parts {
             assert!(m.is_valid(), "{k:?}");
         }
+    }
+
+    #[test]
+    fn hinge_bevel_angle_follows_control_surface_setting() {
+        let ctl_for = |bevel_deg: f32| {
+            let c = ControlSpec { bevel_deg, ..ctl() };
+            let parts = surface_parts(&wing_with(Some(c), 4), PartKind::Wing);
+            parts
+                .into_iter()
+                .find(|(k, _)| *k == PartKind::Control)
+                .unwrap()
+                .1
+        };
+        let m30 = ctl_for(30.0);
+        let m45 = ctl_for(45.0);
+        let m60 = ctl_for(60.0);
+        let flat = ctl_for(0.0);
+        for m in [&m30, &m45, &m60, &flat] {
+            assert!(!m.is_empty() && m.is_valid());
+        }
+        // Pah açısı değişince kontrol yüzeyi geometrisi değişir; 0° düz menteşe yüzüdür.
+        assert_ne!(m30.positions, m60.positions);
+        assert_ne!(m45.positions, flat.positions);
+        assert_eq!(m45.positions, ctl_for(45.0).positions);
     }
 }
