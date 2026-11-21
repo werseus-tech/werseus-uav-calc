@@ -147,10 +147,9 @@ def surf_plug(sp):
     return Solid.make_loft([sec(z) for z in zs], ruled=True)
 
 
-def rev_xz(loop):
-    """Closed (x, r) polygon in the XZ plane revolved 360 deg about X."""
-    w = Wire.make_polygon([Vector(float(x), 0.0, float(r)) for x, r in loop], close=True)
-    return Solid.revolve(Face(w), 360, Axis.X)
+def fuse_wire(x, r, unit):
+    """Contoured fuselage cross-section wire in the YZ plane at axial station x."""
+    return Wire([Edge.make_spline([Vector(float(x), float(q[0]) * r, float(q[1]) * r) for q in unit])])
 
 
 # ---------------------------------------------------------------- part builders
@@ -167,23 +166,51 @@ def build_surface(sp):
     s = sp["spar"]
     if s:
         tools.append(cyl(s["r"], s["len"], s["start"], s["dir"]))
+    for co in sp.get("cutouts", []):
+        wa = Wire.make_polygon([Vector(float(p[0]), float(p[1]), float(p[2])) for p in placed(co["a"]["pl"], co["a"]["pts"])], close=True)
+        wb = Wire.make_polygon([Vector(float(p[0]), float(p[1]), float(p[2])) for p in placed(co["b"]["pl"], co["b"]["pts"])], close=True)
+        tools.append(Solid.make_loft([wa, wb], ruled=True))
+    for sv in sp.get("servo_pockets", []):
+        c, sn = math.cos(sv["yaw"]), math.sin(sv["yaw"])
+        tools.append(Solid.make_box(sv["lx"], sv["ly"], sv["lz"],
+                                    Plane(origin=(sv["ox"], sv["oy"], sv["oz"]), x_dir=(c, sn, 0), z_dir=(0, 0, 1))))
+    cc = sp.get("cable_channel")
+    if cc:
+        tools.append(cyl(cc["r"], cc["len"], cc["start"], cc["dir"]))
     return cut_all(shape, tools)
 
 
 def build_fuselage(sp):
-    shape = rev_xz(sp["outer"])
+    shape = Solid.make_loft([fuse_wire(s["x"], s["r"], s["unit"]) for s in sp["outer_stations"]], ruled=True)
     big = 4.0 * sp["r_max"]
     pad = sp["pad"]
     tools = []
     if pad:
         tools.append(box_min(pad["x0"], -big, -big, pad["x1"] - pad["x0"], 2 * big, big + pad["z"]))
-    if sp["inner"]:
-        void = rev_xz(sp["inner"])
-        vt = [rev_xz(f) for f in sp["formers"]]
+    if sp["inner_stations"]:
+        void = Solid.make_loft([fuse_wire(s["x"], s["r"], s["unit"]) for s in sp["inner_stations"]], ruled=True)
+        vt = []
+        for fm in sp["formers"]:
+            x0 = fm["x0"]
+            sq = Wire.make_polygon([Vector(x0, -big, -big), Vector(x0, big, -big), Vector(x0, big, big), Vector(x0, -big, big)], close=True)
+            hole = fuse_wire(x0, fm["r_hole"], fm["unit"])
+            vt.append(Solid.extrude(Face(sq, [hole]), Vector(fm["t"], 0, 0)))
         if pad:
             w = sp["wall"]
             vt.append(box_min(pad["x0"] - w, -big, -big, pad["x1"] - pad["x0"] + 2 * w, 2 * big, big + pad["z"] + w))
         tools.append(cut_all(void, vt))
+    ch = sp.get("canopy_hatch")
+    if ch:
+        hw = ch["half_width"]
+        x0, x1, zf = ch["x0"], ch["x1"], ch["z_floor"]
+        cr = min(ch["corner_r"], 0.45 * hw, 0.45 * (x1 - x0))
+        if cr >= 0.2:
+            pts = [(x0 + cr, -hw), (x1 - cr, -hw), (x1, -hw + cr), (x1, hw - cr),
+                   (x1 - cr, hw), (x0 + cr, hw), (x0, hw - cr), (x0, -hw + cr)]
+        else:
+            pts = [(x0, -hw), (x1, -hw), (x1, hw), (x0, hw)]
+        hw_wire = Wire.make_polygon([Vector(float(px), float(py), float(zf)) for px, py in pts], close=True)
+        tools.append(Solid.extrude(Face(hw_wire), Vector(0, 0, big - zf)))
     tools += [surf_plug(p) for p in sp["plugs"]]
     return cut_all(shape, tools)
 
@@ -234,12 +261,26 @@ def build_arm(sp):
 def build_plate(sp):
     t = sp["t"]
     shape = cyl(sp["r"], t, (0, 0, 0))
-    tools = [cyl(sp["center"] / 2, t + 4, (0, 0, -2))]
+    tools = []
+    if sp["center"] > 0:
+        tools.append(cyl(sp["center"] / 2, t + 4, (0, 0, -2)))
     for x, y in sp["fc_bolts"]:
         tools.append(cyl(1.6, t + 4, (x, y, -2)))
+    for x, y in sp["fc_20_bolts"]:
+        tools.append(cyl(1.1, t + 4, (x, y, -2)))
     for x, y in sp["arm_bolts"]:
         tools.append(cyl(sp["ch_bolt"] / 2, t + 4, (x, y, -2)))
+    for x, y in sp["standoff_bolts"]:
+        tools.append(cyl(1.6, t + 4, (x, y, -2)))
     return cut_all(shape, tools)
+
+
+def build_control_surface(sp):
+    def sec(s):
+        c, pl = s[0], s[1:]
+        pts = placed(pl, [(q[0] * c, q[1] * c) for q in sp["pts"]])
+        return Wire.make_polygon([Vector(float(p[0]), float(p[1]), float(p[2])) for p in pts], close=True)
+    return Solid.make_loft([sec(sp["a"]), sec(sp["b"])], ruled=True)
 
 
 def build_leg(sp):
@@ -254,14 +295,29 @@ def build_leg(sp):
 
 BUILDERS = {
     "surface": build_surface, "fuselage": build_fuselage, "clamp": build_clamp, "tube": build_tube,
-    "motor_mount": build_motor_mount, "arm": build_arm, "plate": build_plate, "leg": build_leg,
+    "motor_mount": build_motor_mount, "arm": build_arm, "plate": build_plate,
+    "control_surface": build_control_surface, "leg": build_leg,
 }
+
+
+def fuselage_dxf(ct, plane, sp):
+    """Contoured former cutter at station x, clipped above the gear pad floor."""
+    c = Solid.extrude(Face(fuse_wire(ct["x"] - 0.5, ct["r"], ct["unit"])), Vector(1.0, 0, 0))
+    pad = sp.get("pad") if sp else None
+    if pad:
+        w = sp["wall"]
+        big = 4.0 * sp["r_max"]
+        c = c.cut(box_min(pad["x0"] - w, -big, -big, pad["x1"] - pad["x0"] + 2 * w, 2 * big, big + pad["z"] + w))
+    fs = list(c.intersect(Face.make_rect(1e5, 1e5, plane)).faces())
+    return Compound(fs) if fs else None
 
 
 def dxf_cutter(pl, plane, sp):
     if sp and "inner" in pl:
         s = pl["inner"]
         return Face(bspline_wire(placed(s["pl"], s["poles"]), sp["knots"], sp["mults"]))
+    if sp and "contour" in pl:
+        return fuselage_dxf(pl["contour"], plane, sp)
     if "r" in pl:
         c = cyl(pl["r"], 1.0, (pl["o"][0] - 0.5, 0, 0), (1, 0, 0))
         pad = sp.get("pad") if sp else None

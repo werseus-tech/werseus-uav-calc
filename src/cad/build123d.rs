@@ -11,8 +11,11 @@
 //! is interpolated into code.
 
 use super::build123d_py::PY_LIB;
-use super::freecad::{PlugSpec, py_str_literal, sanitize_ident};
-use super::geom::{SurfaceGeom, dot, sub};
+use super::freecad::{PlugSpec, cutout_y_bounds, py_str_literal, sanitize_ident};
+use super::geom::{
+    FUSELAGE_STATION_FRACS, SurfaceGeom, dot, fuselage_cabin_blend, fuselage_contour_unit_points,
+    sub,
+};
 use super::layout::Layout;
 use super::outputs::{
     ASSEMBLY_NAME, AbortReason, CONTACT_TOL_MM, INTERF_MIN_DEPTH_MM, OutputsProgress,
@@ -25,7 +28,10 @@ use super::runner::{
     CadExecutionResult, CadLimits, CancelFlag, ProcessEnd, new_command, parse_cad_json_output,
     parse_stage_line, run_process_controlled,
 };
-use super::structure::INNER_SEGMENTS_PER_SIDE;
+use super::structure::{
+    CableChannelSpec, ControlCutoutSpec, INNER_SEGMENTS_PER_SIDE, SECTION_SEGMENTS_PER_SIDE,
+    ServoPocketSpec,
+};
 use crate::calc::Model;
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
@@ -289,11 +295,15 @@ fn plane(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Value {
 }
 
 /// Lifting-surface spec: outer ruled loft, one subtractive loft per bay (ribs remain between),
-/// spar channel; DXF sections at the root rib, every rib and the tip cap.
+/// spar channel, trailing-edge cutouts, underside servo pockets, cable channel; DXF sections at
+/// the root rib, every rib and the tip cap.
 fn surface_spec(
     g: &SurfaceGeom,
     st: &super::structure::SurfaceStructure,
     attitude: Option<(f64, f64)>,
+    cutouts: &[ControlCutoutSpec],
+    servo_pockets: &[ServoPocketSpec],
+    cable_channel: Option<&CableChannelSpec>,
 ) -> Value {
     let pl = |z: f64| {
         let s = section_place(g, z, attitude);
@@ -303,8 +313,11 @@ fn surface_spec(
     let (_, tip_pl) = pl(g.span);
     let c_min = g.chord_at(g.span - st.wall_mm).min(g.c_root).max(1e-6);
     let terms = if st.is_hollow() {
-        g.profile
-            .inner_terms(st.wall_mm / c_min, INNER_SEGMENTS_PER_SIDE)
+        g.profile.inner_terms_up_to(
+            st.wall_mm / c_min,
+            INNER_SEGMENTS_PER_SIDE,
+            st.max_inner_x_frac,
+        )
     } else {
         None
     };
@@ -350,6 +363,81 @@ fn surface_spec(
         let s0 = dot(sub(a.start, a.hole_start), a.dir);
         json!({"start": a.hole_start, "dir": a.dir, "len": s0 + a.length + 1.5, "r": a.od / 2.0})
     });
+    let cutouts_json: Vec<Value> = cutouts
+        .iter()
+        .filter(|c| {
+            c.z_a.is_finite() && c.z_b.is_finite() && c.x_h.is_finite() && c.z_b > c.z_a + 1.0
+        })
+        .map(|c| {
+            let x_h = c.x_h.clamp(0.30, 0.95);
+            let (y_lo, y_hi) = cutout_y_bounds(&g.profile, x_h);
+            let sec = |z: f64| {
+                let (chord, place) = pl(z);
+                json!({
+                    "pts": [
+                        [chord * x_h, chord * y_lo],
+                        [chord * 1.08, chord * y_lo],
+                        [chord * 1.08, chord * y_hi],
+                        [chord * x_h, chord * y_hi],
+                    ],
+                    "pl": place,
+                })
+            };
+            json!({"a": sec(c.z_a), "b": sec(c.z_b)})
+        })
+        .collect();
+    let servo_json: Vec<Value> = servo_pockets
+        .iter()
+        .filter(|sp| {
+            [
+                sp.x_center,
+                sp.z_center,
+                sp.len_x,
+                sp.width_z,
+                sp.depth_y,
+                sp.y_bottom,
+                sp.yaw_rad,
+                sp.bx,
+                sp.by,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+                && sp.len_x > 0.0
+                && sp.width_z > 0.0
+                && sp.depth_y > 0.0
+        })
+        .map(|sp| {
+            let (sy, cy) = sp.yaw_rad.sin_cos();
+            let x0_l = sp.x_center - 0.5 * sp.len_x;
+            let y0_l = sp.y_bottom;
+            json!({
+                "ox": sp.bx + x0_l * cy - y0_l * sy,
+                "oy": sp.by + x0_l * sy + y0_l * cy,
+                "oz": sp.z_center - 0.5 * sp.width_z,
+                "lx": sp.len_x,
+                "ly": sp.depth_y,
+                "lz": sp.width_z,
+                "yaw": sp.yaw_rad,
+            })
+        })
+        .collect();
+    let cable_json = cable_channel
+        .filter(|ch| {
+            ch.start.iter().all(|v| v.is_finite())
+                && ch.dir.iter().all(|v| v.is_finite())
+                && ch.length.is_finite()
+                && ch.dia_mm.is_finite()
+                && ch.length > 0.0
+                && ch.dia_mm > 0.0
+        })
+        .map(|ch| {
+            json!({
+                "start": ch.start,
+                "dir": ch.dir,
+                "len": ch.length,
+                "r": ch.dia_mm / 2.0,
+            })
+        });
     json!({
         "kind": "surface",
         "pts": g.profile.pts,
@@ -359,6 +447,9 @@ fn surface_spec(
         "knots": knots,
         "mults": mults,
         "spar": spar,
+        "cutouts": cutouts_json,
+        "servo_pockets": servo_json,
+        "cable_channel": cable_json,
         "dxf": dxf,
     })
 }
@@ -372,46 +463,109 @@ fn fuselage_spec(f: &super::freecad::FuselageCadParams) -> Value {
     let st = f.structure();
     let l = f.length_mm;
     let r_max = f.max_diameter_mm / 2.0;
-    let mut outer = vec![[0.0, 0.0]];
-    outer.extend(prof.pts.iter().copied());
-    outer.push([l, 0.0]);
-    let inner = (st.wall_mm > 0.0).then(|| {
-        let mut v = vec![[st.wall_mm, 0.0]];
-        v.extend(prof.inner(st.wall_mm));
-        v.push([l - st.wall_mm, 0.0]);
-        v
-    });
-    let h = st.former_t_mm / 2.0;
-    let stations: Vec<f64> = st
-        .former_stations_mm()
-        .into_iter()
-        .filter(|&x| prof.r_at(x) > st.wall_mm + 1e-3)
-        .collect();
-    let formers: Vec<[[f64; 2]; 4]> = stations
+
+    let outer_stations: Vec<Value> = FUSELAGE_STATION_FRACS
         .iter()
-        .map(|&x| {
-            let r_hole = (prof.r_at(x) - st.wall_mm - st.former_depth_mm).max(1e-3);
-            let big = 2.0 * r_max;
-            [[x - h, r_hole], [x + h, r_hole], [x + h, big], [x - h, big]]
+        .map(|&frac| {
+            let blend = fuselage_cabin_blend(frac, f.nose_ratio, f.tail_ratio);
+            let unit = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
+            let x = l * frac;
+            json!({"x": x, "r": prof.r_at(x), "unit": unit})
         })
         .collect();
-    let dxf: Vec<Value> = stations
+
+    let inner_stations: Vec<Value> = if st.wall_mm > 0.0 {
+        FUSELAGE_STATION_FRACS
+            .iter()
+            .enumerate()
+            .map(|(i, &frac)| {
+                let blend = fuselage_cabin_blend(frac, f.nose_ratio, f.tail_ratio);
+                let unit = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
+                let r_out = prof.r_at(l * frac);
+                let min_in = if r_out - st.wall_mm >= 2.5 { 2.5 } else { 0.5 };
+                let r_in = (r_out - st.wall_mm).max(min_in);
+                let x_in = if i == 0 {
+                    st.wall_mm
+                } else if i + 1 == FUSELAGE_STATION_FRACS.len() {
+                    l - st.wall_mm
+                } else {
+                    let rem = FUSELAGE_STATION_FRACS.len() - 1 - i;
+                    (l * frac).clamp(
+                        st.wall_mm + i as f64 * 0.5,
+                        l - st.wall_mm - rem as f64 * 0.5,
+                    )
+                };
+                json!({"x": x_in, "r": r_in, "unit": unit})
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let h = st.former_t_mm / 2.0;
+    let former_data: Vec<(f64, f64, f64, Vec<[f64; 2]>)> = st
+        .former_fracs
+        .iter()
+        .filter_map(|&frac| {
+            let x = frac * l;
+            let r_out = prof.r_at(x);
+            if r_out <= st.wall_mm + 1e-3 {
+                return None;
+            }
+            let min_hole = if r_out - st.wall_mm - st.former_depth_mm >= 1.5 {
+                1.5
+            } else {
+                0.25
+            };
+            let r_hole = (r_out - st.wall_mm - st.former_depth_mm).max(min_hole);
+            let r_in = (r_out - st.wall_mm).max(0.5);
+            let blend = fuselage_cabin_blend(frac, f.nose_ratio, f.tail_ratio);
+            let unit = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
+            Some((x, r_hole, r_in, unit))
+        })
+        .collect();
+
+    let formers: Vec<Value> = former_data
+        .iter()
+        .map(|(x, r_hole, _, unit)| {
+            json!({
+                "x0": x - h,
+                "t": st.former_t_mm,
+                "r_hole": r_hole,
+                "unit": unit,
+            })
+        })
+        .collect();
+
+    let dxf: Vec<Value> = former_data
         .into_iter()
-        .map(|x| {
+        .map(|(x, _, r_in, unit)| {
             let mut p = plane([x, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
-            p["r"] = json!(prof.r_at(x) - st.wall_mm);
+            p["contour"] = json!({"x": x, "r": r_in, "unit": unit});
             p
         })
         .collect();
+
+    let canopy_hatch = f.canopy_hatch.filter(|ch| ch.is_finite()).map(|ch| {
+        json!({
+            "x0": ch.x0,
+            "x1": ch.x1,
+            "half_width": ch.half_width,
+            "z_floor": ch.z_floor,
+            "corner_r": ch.corner_r,
+        })
+    });
+
     json!({
         "kind": "fuselage",
-        "outer": outer,
-        "inner": inner,
+        "outer_stations": outer_stations,
+        "inner_stations": inner_stations,
         "wall": st.wall_mm,
         "length": l,
         "r_max": r_max,
         "pad": f.pad,
         "formers": formers,
+        "canopy_hatch": canopy_hatch,
         "plugs": finite_plugs(&f.plugs),
         "dxf": dxf,
     })
@@ -450,11 +604,66 @@ fn spar_tube(p: &Project, lay: &Layout) -> TubeCadParams {
     })
 }
 
+fn plate_spec(m: &super::freecad::MultirotorPlateCadParams) -> Value {
+    let hl = m.hole_layout();
+    json!({
+        "kind": "plate",
+        "r": m.plate_radius_mm,
+        "t": m.thickness_mm,
+        "center": m.center_hole_dia_mm,
+        "ch_bolt": m.chassis_bolt_dia_mm,
+        "fc_bolts": hl.fc_bolts,
+        "fc_20_bolts": hl.fc_20_bolts,
+        "arm_bolts": hl.arm_bolts,
+        "standoff_bolts": hl.standoff_bolts,
+        "dxf": mid_plane(m.thickness_mm),
+    })
+}
+
+fn control_surface_spec(cs: &super::freecad::ControlSurfaceCadParams) -> Value {
+    let z0 = (cs.z_a_mm + cs.gap_z_mm).min(cs.z_b_mm - 1.0);
+    let z1 = (cs.z_b_mm - cs.gap_z_mm).max(z0 + 1.0);
+    let x_h = (1.0 - cs.chord_frac).clamp(0.40, 0.90);
+    let profile = super::geom::Profile::new(&cs.parent_profile)
+        .unwrap_or_else(|| cs.surface_geom.profile.clone());
+    let mut pts = super::geom::control_surface_profile(&profile, x_h, cs.hinge_bevel_deg, 16);
+    if let (Some(f), Some(l)) = (pts.first(), pts.last())
+        && pts.len() > 2
+        && (f[0] - l[0]).abs() < 1e-9
+        && (f[1] - l[1]).abs() < 1e-9
+    {
+        pts.pop();
+    }
+    let att = Some((cs.dihedral_deg, cs.twist_deg));
+    // [chord, bx, by, yaw, z]: the Python side splits off the chord and passes the rest to
+    // `placed`, which expects the section's span station as its fourth value.
+    let sec = |z: f64| {
+        let s = section_place(&cs.surface_geom, z, att);
+        [s[0], s[1], s[2], s[3], z]
+    };
+    json!({
+        "kind": "control_surface",
+        "pts": pts,
+        "a": sec(z0),
+        "b": sec(z1),
+        "dxf": [],
+    })
+}
+
 /// Part name (file stem source): identical to the FreeCAD path's part names.
 pub fn part_name(id: PartId, p: &Project, lay: &Layout) -> String {
     match id {
         PartId::Wing => lay.wing.name.clone(),
         PartId::WingSpar => spar_tube(p, lay).name,
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => lay
+            .control_surface(id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| format!("{}_{}", super::freecad::sanitize_ident(&p.name), id.key())),
         PartId::TailHorizontal => lay.tail_h.name.clone(),
         PartId::TailVertical => lay.tail_v.name.clone(),
         PartId::TailVTail => lay.vtail.name.clone(),
@@ -467,6 +676,8 @@ pub fn part_name(id: PartId, p: &Project, lay: &Layout) -> String {
         PartId::VtolBoom => lay.boom.name.clone(),
         PartId::MrArm => lay.mr_arm.name.clone(),
         PartId::MrPlate => lay.mr_plate.name.clone(),
+        PartId::MrPlateTop => lay.mr_plate_top.name.clone(),
+        PartId::MrStandoff => lay.mr_standoff.name.clone(),
         PartId::LandingGear => lay.leg.name.clone(),
     }
 }
@@ -483,14 +694,73 @@ pub fn part_spec(id: PartId, p: &Project, lay: &Layout) -> Value {
             &lay.wing.geom(),
             &lay.wing.structure(),
             Some((lay.wing.dihedral_deg, lay.wing.twist_deg)),
+            &lay.wing.cutouts,
+            &lay.wing.servo_pockets,
+            lay.wing.cable_channel.as_ref(),
         ),
-        PartId::TailHorizontal => surface_spec(&lay.tail_h.geom(), &lay.tail_h.structure(), None),
-        PartId::TailVertical => surface_spec(&lay.tail_v.geom(), &lay.tail_v.structure(), None),
-        PartId::TailVTail => surface_spec(&lay.vtail.geom(), &lay.vtail.structure(), None),
-        PartId::Winglet => surface_spec(&lay.winglet.geom(), &lay.winglet.structure(), None),
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => {
+            if let Some(cs) = lay.control_surface(id) {
+                control_surface_spec(cs)
+            } else {
+                let fallback = super::freecad::ControlSurfaceCadParams {
+                    name: part_name(id, p, lay),
+                    surface_geom: lay.wing.geom(),
+                    parent_span_mm: lay.wing.half_span_mm,
+                    z_a_mm: (lay.wing.half_span_mm * 0.5).max(10.0),
+                    z_b_mm: (lay.wing.half_span_mm * 0.9).max(40.0),
+                    gap_z_mm: 0.5,
+                    chord_frac: 0.25,
+                    hinge_bevel_deg: 45.0,
+                    sweep_le_deg: lay.wing.sweep_le_deg,
+                    dihedral_deg: lay.wing.dihedral_deg,
+                    twist_deg: lay.wing.twist_deg,
+                    mirrored_pair: id != PartId::Rudder,
+                    parent_profile: lay.wing.root_profile.clone(),
+                };
+                control_surface_spec(&fallback)
+            }
+        }
+        PartId::TailHorizontal => surface_spec(
+            &lay.tail_h.geom(),
+            &lay.tail_h.structure(),
+            None,
+            &lay.tail_h.cutouts,
+            &lay.tail_h.servo_pockets,
+            lay.tail_h.cable_channel.as_ref(),
+        ),
+        PartId::TailVertical => surface_spec(
+            &lay.tail_v.geom(),
+            &lay.tail_v.structure(),
+            None,
+            &lay.tail_v.cutouts,
+            &lay.tail_v.servo_pockets,
+            lay.tail_v.cable_channel.as_ref(),
+        ),
+        PartId::TailVTail => surface_spec(
+            &lay.vtail.geom(),
+            &lay.vtail.structure(),
+            None,
+            &lay.vtail.cutouts,
+            &lay.vtail.servo_pockets,
+            lay.vtail.cable_channel.as_ref(),
+        ),
+        PartId::Winglet => surface_spec(
+            &lay.winglet.geom(),
+            &lay.winglet.structure(),
+            None,
+            &lay.winglet.cutouts,
+            &lay.winglet.servo_pockets,
+            lay.winglet.cable_channel.as_ref(),
+        ),
         PartId::Fuselage => fuselage_spec(&lay.fuselage),
         PartId::WingSpar => tube_spec(&spar_tube(p, lay)),
         PartId::VtolBoom => tube_spec(&lay.boom),
+        PartId::MrStandoff => tube_spec(&lay.mr_standoff),
         PartId::MotorMount => motor_mount_spec(&lay.motor_mount),
         PartId::LiftMotorMount => motor_mount_spec(&lay.lift_mount),
         PartId::MrMotorMount => motor_mount_spec(&lay.mr_mount),
@@ -526,20 +796,8 @@ pub fn part_spec(id: PartId, p: &Project, lay: &Layout) -> Value {
                 "dxf": mid_plane(a.thickness_mm),
             })
         }
-        PartId::MrPlate => {
-            let m = &lay.mr_plate;
-            let hl = m.hole_layout();
-            json!({
-                "kind": "plate",
-                "r": m.plate_radius_mm,
-                "t": m.thickness_mm,
-                "center": m.center_hole_dia_mm,
-                "ch_bolt": m.chassis_bolt_dia_mm,
-                "fc_bolts": hl.fc_bolts,
-                "arm_bolts": hl.arm_bolts,
-                "dxf": mid_plane(m.thickness_mm),
-            })
-        }
+        PartId::MrPlate => plate_spec(&lay.mr_plate),
+        PartId::MrPlateTop => plate_spec(&lay.mr_plate_top),
         PartId::LandingGear => {
             let l = &lay.leg;
             json!({
@@ -1216,7 +1474,7 @@ mod tests {
 
     /// Nulls only where a value is optional; no NaN/inf can hide as null.
     fn assert_no_bad_nulls(v: &Value, key: &str, ctx: &str) {
-        const OPTIONAL: [&str; 7] = [
+        const OPTIONAL: [&str; 9] = [
             "spar",
             "saddle",
             "pad",
@@ -1224,6 +1482,8 @@ mod tests {
             "assembly",
             "mirror_axis",
             "slot",
+            "cable_channel",
+            "canopy_hatch",
         ];
         match v {
             Value::Null => assert!(OPTIONAL.contains(&key), "{ctx}: null at {key}"),
@@ -1290,6 +1550,18 @@ mod tests {
             assert!(d["inner"]["poles"].is_array() && d["inner"]["pl"].is_array());
         }
         assert!(wing["spar"].is_object());
+        assert_eq!(
+            wing["cutouts"].as_array().unwrap().len(),
+            lay.wing.cutouts.len()
+        );
+        assert_eq!(
+            wing["servo_pockets"].as_array().unwrap().len(),
+            lay.wing.servo_pockets.len()
+        );
+        assert_eq!(
+            wing["cable_channel"].is_object(),
+            lay.wing.cable_channel.is_some()
+        );
         let poles = wing["bays"][0]["a"]["poles"].as_array().unwrap();
         let knots = wing["knots"].as_array().unwrap().len();
         let mults: u64 = wing["mults"]
@@ -1304,7 +1576,12 @@ mod tests {
         let fuse = part_spec(PartId::Fuselage, &p, &lay);
         let fst = lay.fuselage.structure();
         let fprof = lay.fuselage.profile();
-        assert!(fuse["inner"].is_array());
+        assert_eq!(fuse["outer_stations"].as_array().unwrap().len(), 8);
+        assert_eq!(fuse["inner_stations"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            fuse["canopy_hatch"].is_object(),
+            lay.fuselage.canopy_hatch.is_some()
+        );
         assert_eq!(
             fuse["formers"].as_array().unwrap().len(),
             fst.former_fracs.len()
@@ -1315,7 +1592,10 @@ mod tests {
             .iter()
             .zip(fst.former_stations_mm())
         {
-            assert!((d["r"].as_f64().unwrap() - (fprof.r_at(x) - fst.wall_mm)).abs() < 1e-9);
+            assert!(
+                (d["contour"]["r"].as_f64().unwrap() - (fprof.r_at(x) - fst.wall_mm)).abs() < 1e-9
+            );
+            assert!(d["contour"]["unit"].is_array());
         }
         assert_eq!(
             fuse["plugs"].as_array().unwrap().len(),
@@ -1327,10 +1607,8 @@ mod tests {
         narrow.nose_r_mm = 2.0;
         narrow.tail_r_mm = 2.0;
         let nf = fuselage_spec(&narrow);
-        for loop_pts in nf["formers"].as_array().unwrap() {
-            for pt in loop_pts.as_array().unwrap() {
-                assert!(pt[1].as_f64().unwrap() >= 1e-3);
-            }
+        for fm in nf["formers"].as_array().unwrap() {
+            assert!(fm["r_hole"].as_f64().unwrap() >= 1e-3);
         }
         // Solid (wall 0) surface: no bays, one outer-mold DXF profile.
         let mut q = p.clone();
@@ -1405,11 +1683,25 @@ mod tests {
             let angles = crate::cad::freecad::mr_arm_angles(mp.layout, mp.arm_count);
             let plate_hl = crate::cad::geom::compute_plate_hole_layout(
                 mp.fc_mount_pattern_mm,
+                mp.fc_20_pattern_mm,
                 &angles,
                 mp.arm_hole_r_mm,
+                mp.standoff_r_mm,
+                &mp.standoff_angles_deg,
+                mp.is_top_plate,
             );
             assert_eq!(plate_spec["fc_bolts"], json!(plate_hl.fc_bolts), "{file}");
+            assert_eq!(
+                plate_spec["fc_20_bolts"],
+                json!(plate_hl.fc_20_bolts),
+                "{file}"
+            );
             assert_eq!(plate_spec["arm_bolts"], json!(plate_hl.arm_bolts), "{file}");
+            assert_eq!(
+                plate_spec["standoff_bolts"],
+                json!(plate_hl.standoff_bolts),
+                "{file}"
+            );
 
             for (id, mm) in [
                 (PartId::MotorMount, &layout.motor_mount),

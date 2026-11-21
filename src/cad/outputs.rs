@@ -33,6 +33,12 @@ pub const FREECAD_DOWNLOAD_URL: &str = "https://www.freecad.org/downloads.php";
 pub enum PartId {
     Wing,
     WingSpar,
+    Aileron,
+    Elevator,
+    Rudder,
+    Elevon,
+    Ruddervator,
+    Flap,
     TailHorizontal,
     TailVertical,
     TailVTail,
@@ -44,6 +50,8 @@ pub enum PartId {
     LiftMotorMount,
     MrArm,
     MrPlate,
+    MrPlateTop,
+    MrStandoff,
     MrMotorMount,
     LandingGear,
 }
@@ -54,6 +62,12 @@ impl PartId {
         match self {
             PartId::Wing => "wing",
             PartId::WingSpar => "wing_spar",
+            PartId::Aileron => "aileron",
+            PartId::Elevator => "elevator",
+            PartId::Rudder => "rudder",
+            PartId::Elevon => "elevon",
+            PartId::Ruddervator => "ruddervator",
+            PartId::Flap => "flap",
             PartId::TailHorizontal => "tail_h",
             PartId::TailVertical => "tail_v",
             PartId::TailVTail => "tail_vtail",
@@ -65,6 +79,8 @@ impl PartId {
             PartId::LiftMotorMount => "lift_motor_mount",
             PartId::MrArm => "mr_arm",
             PartId::MrPlate => "mr_plate",
+            PartId::MrPlateTop => "mr_plate_top",
+            PartId::MrStandoff => "mr_standoff",
             PartId::MrMotorMount => "mr_motor_mount",
             PartId::LandingGear => "landing_gear",
         }
@@ -76,6 +92,12 @@ impl PartId {
         match self {
             PartId::Wing => t("out.part.wing"),
             PartId::WingSpar => t("out.part.wing_spar"),
+            PartId::Aileron => t("cad.part_aileron"),
+            PartId::Elevator => t("cad.part_elevator"),
+            PartId::Rudder => t("cad.part_rudder"),
+            PartId::Elevon => t("cad.part_elevon"),
+            PartId::Ruddervator => t("cad.part_ruddervator"),
+            PartId::Flap => t("cad.part_flap"),
             PartId::TailHorizontal => t("out.part.tail_h"),
             PartId::TailVertical => t("out.part.tail_v"),
             PartId::TailVTail => t("out.part.tail_vtail"),
@@ -87,6 +109,8 @@ impl PartId {
             PartId::LiftMotorMount => t("out.part.lift_motor_mount"),
             PartId::MrArm => t("out.part.mr_arm"),
             PartId::MrPlate => t("out.part.mr_plate"),
+            PartId::MrPlateTop => t("cad.part_mr_plate_top"),
+            PartId::MrStandoff => t("cad.part_mr_standoff"),
             PartId::MrMotorMount => t("out.part.mr_motor_mount"),
             PartId::LandingGear => t("out.part.landing_gear"),
         }
@@ -96,6 +120,12 @@ impl PartId {
     fn main_object(self, part_name: &str) -> String {
         match self {
             PartId::Wing => "WingSolid".into(),
+            PartId::Aileron
+            | PartId::Elevator
+            | PartId::Rudder
+            | PartId::Elevon
+            | PartId::Ruddervator
+            | PartId::Flap => "ControlSurfaceSolid".into(),
             PartId::TailHorizontal | PartId::TailVertical | PartId::TailVTail | PartId::Winglet => {
                 "TailSolid".into()
             }
@@ -106,7 +136,10 @@ impl PartId {
 
     /// Karbon boru mu (kütle karbon yoğunluğuyla)?
     pub fn is_tube(self) -> bool {
-        matches!(self, PartId::WingSpar | PartId::VtolBoom)
+        matches!(
+            self,
+            PartId::WingSpar | PartId::VtolBoom | PartId::MrStandoff
+        )
     }
 }
 
@@ -117,20 +150,23 @@ pub fn mirror_object_name(main: &str) -> String {
 
 /// Drone türüne göre sunulan parçalar (sıralı).
 pub fn available_parts(p: &Project) -> Vec<PartId> {
+    let controls = super::layout::active_control_surfaces_for_project(p);
+    let mut cs_ids: Vec<PartId> = controls.iter().map(|c| c.part_id).collect();
     match p.drone_type {
         DroneType::Multirotor => vec![
             PartId::MrPlate,
+            PartId::MrPlateTop,
             PartId::MrArm,
+            PartId::MrStandoff,
             PartId::MrMotorMount,
             PartId::LandingGear,
         ],
-        DroneType::FlyingWing => vec![
-            PartId::Wing,
-            PartId::WingSpar,
-            PartId::Winglet,
-            PartId::Fuselage,
-            PartId::MotorMount,
-        ],
+        DroneType::FlyingWing => {
+            let mut v = vec![PartId::Wing, PartId::WingSpar];
+            v.append(&mut cs_ids);
+            v.extend([PartId::Winglet, PartId::Fuselage, PartId::MotorMount]);
+            v
+        }
         dt => {
             let tail = match p.tail_kind {
                 TailKind::VTail => vec![PartId::TailVTail],
@@ -139,6 +175,7 @@ pub fn available_parts(p: &Project) -> Vec<PartId> {
             };
             let mut v = vec![PartId::Wing, PartId::WingSpar];
             v.extend(tail);
+            v.append(&mut cs_ids);
             v.extend([PartId::Fuselage, PartId::MotorMount]);
             if dt == DroneType::VtolQuadplane {
                 v.extend([
@@ -188,9 +225,20 @@ impl Selection {
 pub fn part_quantity(id: PartId, p: &Project) -> u32 {
     match id {
         PartId::Wing | PartId::TailHorizontal | PartId::TailVTail | PartId::Winglet => 2,
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => super::layout::active_control_surfaces_for_project(p)
+            .into_iter()
+            .find(|c| c.part_id == id)
+            .map(|c| c.qty())
+            .unwrap_or(0),
         PartId::WingSpar | PartId::VtolBoom | PartId::BoomWingClamp => 2,
         PartId::LiftMotorMount => 4,
         PartId::MrArm | PartId::MrMotorMount => p.mr_arm_count.max(1),
+        PartId::MrStandoff => p.mr_arm_count.max(3),
         PartId::LandingGear => 2,
         _ => 1,
     }
@@ -592,6 +640,42 @@ fn plan_part_with(id: PartId, p: &Project, lay: &Layout, out_dir: &Path) -> Part
             lay.mr_plate.name.clone(),
             generate_multirotor_plate_script(&lay.mr_plate, &opts),
         ),
+        PartId::MrPlateTop => (
+            lay.mr_plate_top.name.clone(),
+            generate_multirotor_plate_script(&lay.mr_plate_top, &opts),
+        ),
+        PartId::MrStandoff => (
+            lay.mr_standoff.name.clone(),
+            generate_tube_script(&lay.mr_standoff, &opts),
+        ),
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => {
+            let cs = lay.control_surface(id).cloned().unwrap_or_else(|| {
+                super::freecad::ControlSurfaceCadParams {
+                    name: format!("{}_{}", sanitize_ident(&p.name), id.key()),
+                    surface_geom: lay.wing.geom(),
+                    parent_span_mm: lay.wing.half_span_mm,
+                    z_a_mm: (lay.wing.half_span_mm * 0.5).max(10.0),
+                    z_b_mm: (lay.wing.half_span_mm * 0.9).max(40.0),
+                    gap_z_mm: 0.5,
+                    chord_frac: 0.25,
+                    hinge_bevel_deg: 45.0,
+                    sweep_le_deg: lay.wing.sweep_le_deg,
+                    dihedral_deg: lay.wing.dihedral_deg,
+                    twist_deg: lay.wing.twist_deg,
+                    mirrored_pair: id != PartId::Rudder,
+                    parent_profile: lay.wing.root_profile.clone(),
+                }
+            });
+            (
+                cs.name.clone(),
+                super::freecad::generate_control_surface_script(&cs, &opts),
+            )
+        }
         PartId::LandingGear => (
             lay.leg.name.clone(),
             generate_landing_leg_script(&lay.leg, &opts),
@@ -1340,7 +1424,9 @@ pub fn mass_check(p: &Project, m: &Model, results: &[PartResult]) -> MassCheck {
         let rho = part_material(r.id, p).1;
         let kg = mass_g_from_volume(r.volume_mm3, rho).unwrap_or(0.0) / 1000.0 * r.qty as f64;
         match r.id {
-            PartId::Wing | PartId::WingSpar => wing += kg,
+            PartId::Wing | PartId::WingSpar | PartId::Aileron | PartId::Elevon | PartId::Flap => {
+                wing += kg
+            }
             _ => other += kg,
         }
     }
@@ -2217,11 +2303,12 @@ mod tests {
     #[test]
     fn multirotor_mass_goes_to_frame() {
         let (mut p, m) = fx(DroneType::Multirotor);
-        let rho = p.rho_mat;
+        let n_parts = available_parts(&p).len() as f64;
         let res: Vec<PartResult> = fake_results(&p, &m, 1.0)
             .into_iter()
             .map(|mut r| {
-                r.volume_mm3 = p.mr_m_frame / (r.qty as f64 * 4.0) / (1e-9 * rho);
+                let rho = part_material(r.id, &p).1;
+                r.volume_mm3 = p.mr_m_frame / (r.qty as f64 * n_parts) / (1e-9 * rho);
                 r
             })
             .collect();
@@ -2232,6 +2319,78 @@ mod tests {
         apply_mass_to_project(&mut p, &mc).unwrap();
         assert!((p.mr_m_frame - mc.cad_other_kg).abs() < 1e-12);
         assert_eq!(p.m_fuse_tail, before_ft);
+    }
+
+    #[test]
+    fn available_parts_and_qty_follow_control_surfaces_and_mr_stack() {
+        let (mut p, _) = fx(DroneType::FixedWingConventional);
+        let parts = available_parts(&p);
+        assert!(parts.contains(&PartId::Aileron));
+        assert!(parts.contains(&PartId::Elevator));
+        assert!(parts.contains(&PartId::Rudder));
+        assert!(!parts.contains(&PartId::Elevon));
+        assert_eq!(part_quantity(PartId::Aileron, &p), 2);
+        assert_eq!(part_quantity(PartId::Rudder, &p), 1);
+
+        // Single-side custom aileron produces quantity 1
+        p.control_surfaces = vec![crate::control_surface::ControlSurfaceSpec {
+            kind: crate::control_surface::ControlSurfaceKind::Aileron,
+            side: crate::control_surface::ControlSurfaceSide::Left,
+            chord_frac: 0.25,
+            span_start: 0.50,
+            span_end: 0.90,
+            hinge_bevel_deg: 45.0,
+            max_deflection_deg: 20.0,
+        }];
+        let custom_parts = available_parts(&p);
+        assert!(custom_parts.contains(&PartId::Aileron));
+        assert_eq!(part_quantity(PartId::Aileron, &p), 1);
+
+        let (mp, _) = fx(DroneType::Multirotor);
+        let mparts = available_parts(&mp);
+        assert!(mparts.contains(&PartId::MrPlate));
+        assert!(mparts.contains(&PartId::MrPlateTop));
+        assert!(mparts.contains(&PartId::MrStandoff));
+        assert_eq!(part_quantity(PartId::MrPlateTop, &mp), 1);
+        assert_eq!(
+            part_quantity(PartId::MrStandoff, &mp),
+            mp.mr_arm_count.max(3)
+        );
+        assert!(PartId::MrStandoff.is_tube());
+    }
+
+    #[test]
+    fn control_surface_mass_check_routes_wing_vs_tail_surfaces() {
+        let (p, m) = fx(DroneType::FixedWingConventional);
+        let dir = std::env::temp_dir().join("werseus_cs_mass");
+        let aileron = plan_part(PartId::Aileron, &p, &m, &dir);
+        let rudder = plan_part(PartId::Rudder, &p, &m, &dir);
+        let vol = 10_000.0;
+        let expected_aileron_kg =
+            vol * 1e-9 * part_material(PartId::Aileron, &p).1 * aileron.qty as f64;
+        let expected_rudder_kg =
+            vol * 1e-9 * part_material(PartId::Rudder, &p).1 * rudder.qty as f64;
+        let res = vec![
+            PartResult {
+                id: PartId::Aileron,
+                stem: aileron.stem,
+                main_object: aileron.main_object,
+                qty: aileron.qty,
+                volume_mm3: vol,
+                fcstd_file: String::new(),
+            },
+            PartResult {
+                id: PartId::Rudder,
+                stem: rudder.stem,
+                main_object: rudder.main_object,
+                qty: rudder.qty,
+                volume_mm3: vol,
+                fcstd_file: String::new(),
+            },
+        ];
+        let mc = mass_check(&p, &m, &res);
+        assert!((mc.cad_wing_kg - expected_aileron_kg).abs() < 1e-12);
+        assert!((mc.cad_other_kg - expected_rudder_kg).abs() < 1e-12);
     }
 
     // ---- İptal / zaman aşımı / ilerleme (FreeCAD yerine zararsız sahte süreç) ----

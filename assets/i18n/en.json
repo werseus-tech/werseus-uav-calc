@@ -5320,8 +5320,16 @@
   "cal.tab_flightlog_title": "Model calibration from flight log",
   "view3d.diag_toggle": "Diagnostics",
   "view3d.diag_thrust": "Thrust vectors",
-  "view3d.diag_clearance": "Prop clearance (10%)",
+  "view3d.diag_clearance": "Prop clearance (10% / 15 mm)",
   "view3d.diag_clearance_warn": "Tight clearance: {0} mm",
   "view3d.diag_cg_np": "CG–NP margin (5–15%)",
-  "view3d.mat_canopy": "Canopy glass"
+  "view3d.mat_canopy": "Canopy glass",
+  "cad.part_aileron": "Aileron",
+  "cad.part_elevator": "Elevator",
+  "cad.part_elevon": "Elevon",
+  "cad.part_flap": "Flap",
+  "cad.part_mr_plate_top": "Top center plate",
+  "cad.part_mr_standoff": "Standoff spacer",
+  "cad.part_rudder": "Rudder",
+  "cad.part_ruddervator": "Ruddervator"
 }
