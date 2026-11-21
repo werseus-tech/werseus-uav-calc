@@ -1138,10 +1138,10 @@ fn blind_spots_fixed_wing() {
             Probe {
                 name: "kabuk-kabuk: kanat 20 mm kok yonune (sol x sag ust uste)",
                 shifts: &[("Wing_L", false, [0.0, 20.0, 0.0])],
-                interf: &[("Wing_L", "Wing_R")],
+                // Dihedralli kanatta yuvaya giren dış kesit 20·tan(3°) ≈ 1 mm daha yüksektir:
+                // üst kabuk yuvanın tavanına girer (gerçek girişim), kanat oturmamış sayılmaz.
+                interf: &[("Wing_L", "Wing_R"), ("Fuselage", "Wing_L")],
                 clean: &[],
-                // Dihedralli kanat içeri kayınca alt yüzeyi yuva kenarına değmeye devam eder
-                // (temas kalır); asıl beklenen sol x sağ çakışmasıdır.
                 unseated: &[],
             },
             Probe {
@@ -1152,13 +1152,21 @@ fn blind_spots_fixed_wing() {
                 unseated: &[],
             },
             Probe {
-                // Daralan kanat dışarı kayınca yuvadaki kesit kanadın daha geniş kesitine denk
-                // gelir (kama). Dihedral ve burulma eklendikten sonra bu kayma 3 mm ve 8 mm'de
-                // gövde ile çakışma olarak yakalanmıyor (ölçüldü); nedeni açık, beklenti şimdilik
-                // yalnız gözlem (PROBE satırı) olarak tutuluyor.
+                // Daralan kanat dışarı kayınca yuvadaki kesit kanadın daha geniş ve (dihedral
+                // nedeniyle) 3·tan(3°) ≈ 0.16 mm daha alçak kesitine denk gelir: kama = gerçek
+                // girişim. Gövde B-rep'inde şişmiş tolerans varken OCC "ON" döndürür; örnekleme
+                // bunu üçgen ağıyla çözmezse bu durum kaçar.
                 name: "kabuk-kabuk: kanat 3 mm disari (yuva ekseninde, kama)",
                 shifts: &[("Wing_L", false, [0.0, -3.0, 0.0])],
-                interf: &[],
+                interf: &[("Fuselage", "Wing_L")],
+                clean: &[],
+                unseated: &[],
+            },
+            Probe {
+                // Yuvaya dik kayma: alt kabuk 0.5 mm yuva tabanına girer.
+                name: "kabuk-kabuk: kanat 0.5 mm asagi (yuva tabanina)",
+                shifts: &[("Wing_L", false, [0.0, 0.0, -0.5])],
+                interf: &[("Fuselage", "Wing_L")],
                 clean: &[],
                 unseated: &[],
             },

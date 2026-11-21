@@ -1190,6 +1190,9 @@ except Exception as e:
 /// `isInside` + `distToShape` ile yapılır: bir nokta HEM A'nın HEM B'nin malzemesi içindeyse
 /// ve iki yüzeye de `depth_min`'den uzaksa gerçek girişim kanıtıdır. Örnekleme derinlikleri
 /// `depth_min`'den büyük başladığı için çakışık yüzeylerde böyle nokta oluşmaz.
+/// Örnekler, bölgedeki üçgen merkezlerine ek olarak diğer parçanın yüzeyine yakın bantta
+/// (yuva, delik, temas) yoğunlaştırılır; OCC'nin "ON" sonucu (şişmiş B-rep toleransı) üçgen
+/// ağı paritesiyle çözülür, böylece toleransı bozuk bir gövdede de yuvadaki ince girişim kaçmaz.
 const PY_PROBE: &str = r#"
 import numpy as np
 PROBE_DEPTHS = [0.08, 0.2, 0.5, 1.5, 5.0]
@@ -1247,24 +1250,100 @@ def _inside_mesh(Q, tri):
         res[i] = (np.count_nonzero(hit & (xh > q[0])) % 2) == 1
     return res
 
-def _probe_from(src, src_key, shapes, keys, region, thr):
-    """src yuzeyinden ice orneklenen noktalar; hem sa hem sb icinde ve derinde olanlar kanittir."""
-    sa, sb = shapes
+PROBE_NEAR_N = 400
+PROBE_NEAR_H = 1.5
+_SMP = {}
+
+def _samples(shape, key):
+    # Yuzeyde alanla orantili, tohumu sabit ornek noktalari (uzun ince ucgenler de kapsanir):
+    # (noktalar, birim normaller). Ucgen agirlik merkezi tek basina yetmez; duz (ruled) loftta
+    # bir ucgen bolgenin disina tasabilir.
+    if key in _SMP:
+        return _SMP[key]
+    a, b, c = _tris(shape, key)
+    out = (np.zeros((0, 3)), np.zeros((0, 3)))
+    if len(a):
+        nrm = np.cross(b - a, c - a)
+        ln = np.linalg.norm(nrm, axis=1)
+        ok = ln > 1e-12
+        a, b, c, nrm, ln = a[ok], b[ok], c[ok], nrm[ok], ln[ok]
+        if len(a):
+            cnt = np.clip(np.ceil(0.5 * ln / (PROBE_NEAR_H * PROBE_NEAR_H)), 1, 4000).astype(int)
+            idx = np.repeat(np.arange(len(a)), cnt)
+            rng = np.random.default_rng(20261121)
+            u = rng.random(len(idx)); v = rng.random(len(idx))
+            fl = u + v > 1.0
+            u[fl] = 1.0 - u[fl]; v[fl] = 1.0 - v[fl]
+            P = a[idx] + u[:, None] * (b[idx] - a[idx]) + v[:, None] * (c[idx] - a[idx])
+            out = (P, (nrm / ln[:, None])[idx])
+    _SMP[key] = out
+    return out
+
+def _in_box(P, region):
+    lo = np.array([region.XMin, region.YMin, region.ZMin]); hi = np.array([region.XMax, region.YMax, region.ZMax])
+    return np.all(P >= lo, axis=1) & np.all(P <= hi, axis=1)
+
+def _near(P, Q, h):
+    # P noktalarindan Q kumesine yaklasik h..2h icinde olanlar (voksel ozeti, vektorel).
+    m = np.zeros(len(P), dtype=bool)
+    if len(P) == 0 or len(Q) == 0:
+        return m
+    o = np.minimum(P.min(axis=0), Q.min(axis=0)) - 2.0 * h
+    def key(I):
+        return (I[:, 0] * 2097152 + I[:, 1]) * 2097152 + I[:, 2]
+    qk = np.unique(key(np.floor((Q - o) / h).astype(np.int64)))
+    pi = np.floor((P - o) / h).astype(np.int64)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                m |= np.isin(key(pi + np.array([dx, dy, dz], dtype=np.int64)), qk)
+    return m
+
+def _probe_points(src, src_key, other, other_key, region):
+    """Ornek noktalar: bolgedeki ucgen merkezlerinden esit aralikli PROBE_N tane, arti diger
+    parcanin yuzeyine yakin (temas/yuva/delik bandi) yogun orneklerden PROBE_NEAR_N tane.
+    Ince kabuk-kabuk girisimleri yalniz bu yakinlik bandinda olusur."""
     a, b, c = _tris(src, src_key)
     if len(a) == 0:
-        return 0, 0, 0.0
+        return np.zeros((0, 3)), np.zeros((0, 3))
     cen = (a + b + c) / 3.0
     nrm = np.cross(b - a, c - a)
     ln = np.linalg.norm(nrm, axis=1)
-    lo = np.array([region.XMin, region.YMin, region.ZMin]); hi = np.array([region.XMax, region.YMax, region.ZMax])
-    sel = (ln > 1e-12) & np.all(cen >= lo, axis=1) & np.all(cen <= hi, axis=1)
+    sel = (ln > 1e-12) & _in_box(cen, region)
     cen = cen[sel]; nrm = nrm[sel] / ln[sel][:, None]
-    if len(cen) == 0:
-        return 0, 0, 0.0
     if len(cen) > PROBE_N:
         idx = np.linspace(0, len(cen) - 1, PROBE_N).astype(int)
         cen = cen[idx]; nrm = nrm[idx]
-    src_tri = (a, b, c)
+    P, N = _samples(src, src_key)
+    Q, _n = _samples(other, other_key)
+    ps = _in_box(P, region); qs = _in_box(Q, region)
+    P = P[ps]; N = N[ps]
+    m = _near(P, Q[qs], PROBE_NEAR_H)
+    P = P[m]; N = N[m]
+    if len(P) > PROBE_NEAR_N:
+        idx = np.linspace(0, len(P) - 1, PROBE_NEAR_N).astype(int)
+        P = P[idx]; N = N[idx]
+    return np.vstack([cen, P]), np.vstack([nrm, N])
+
+def _occ_inside(sh, v, tri):
+    # OCC siniflandiricisi IN derse guvenilir. ON ise yuzeyden uzakta da donebilir: boolean
+    # sonrasi sisirilmis kose/kenar toleransi (lofted kabukta onlarca mm) o bolgedeki her noktayi
+    # ON yapar. Bu durumda karar ucgen agindaki parite ile verilir; cagiran ayrica kesin sinira
+    # uzakligi (distToShape > depth_min) ister, sapma (0.05) bu esigi asmaz.
+    if sh.isInside(v, 1e-7, False):
+        return True
+    if not sh.isInside(v, 1e-7, True):
+        return False
+    return bool(_inside_mesh(np.array([[v.x, v.y, v.z]]), tri)[0])
+
+def _probe_from(src, src_key, shapes, keys, region, thr):
+    """src yuzeyinden ice orneklenen noktalar; hem sa hem sb icinde ve derinde olanlar kanittir."""
+    sa, sb = shapes
+    other, other_key = (sb, keys[1]) if src_key == keys[0] else (sa, keys[0])
+    cen, nrm = _probe_points(src, src_key, other, other_key, region)
+    if len(cen) == 0:
+        return 0, 0, 0.0
+    src_tri = _tris(src, src_key)
     e0 = PROBE_DEPTHS[0]
     sgn = np.where(_inside_mesh(cen - nrm * e0, src_tri), -1.0, 1.0)
     tri_ab = [_tris(sh, k) for sh, k in zip(shapes, keys)]
@@ -1282,7 +1361,7 @@ def _probe_from(src, src_key, shapes, keys, region, thr):
     hits = 0; dmax = 0.0
     for e, q in cands[:PROBE_CONFIRM]:
         v = FreeCAD.Vector(float(q[0]), float(q[1]), float(q[2]))
-        if sa.isInside(v, 1e-7, False) and sb.isInside(v, 1e-7, False):
+        if _occ_inside(sa, v, tri_ab[0]) and _occ_inside(sb, v, tri_ab[1]):
             pv = Part.Vertex(v)
             d = min(_bnd(sa).distToShape(pv)[0], _bnd(sb).distToShape(pv)[0])
             dmax = max(dmax, d)
@@ -1318,7 +1397,7 @@ def _probe_common_exact(cf, sa, sb, thr):
                 v = FreeCAD.Vector(float(q[0]), float(q[1]), float(q[2]))
                 if not cf.isInside(v, 1e-7, False):
                     continue
-                if sa.isInside(v, 1e-7, False) and sb.isInside(v, 1e-7, False):
+                if _occ_inside(sa, v, _tris(sa, id(sa))) and _occ_inside(sb, v, _tris(sb, id(sb))):
                     pv = Part.Vertex(v)
                     d = min(_bnd(sa).distToShape(pv)[0], _bnd(sb).distToShape(pv)[0])
                     dmax = max(dmax, d)
