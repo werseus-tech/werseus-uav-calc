@@ -384,52 +384,56 @@ mod tests {
         }
     }
 
-    /// Per-frame cost of the change check on a large project, old path (pretty JSON + string
-    /// compare every frame) versus the tracker on an idle frame. Prints the numbers; run with
-    /// `cargo test --release --lib frame_change_check_cost -- --ignored --nocapture`.
+    /// Per-frame cost of the change check, old path (pretty JSON + string compare every frame)
+    /// versus the tracker, on an example and on a large project (the example with eight saved
+    /// design variants). Prints the numbers; run with
+    /// `cargo test --lib frame_change_check_cost -- --ignored --nocapture` (ideally with
+    /// `CARGO_PROFILE_DEV_OPT_LEVEL=3`; the release test build does not compile the egui debug
+    /// tests).
     #[test]
     #[ignore]
     fn frame_change_check_cost() {
         use std::time::Instant;
-        let mut p = crate::project::load_example("vtol_quadplane.json").unwrap();
-        let small_len = p.to_json().unwrap().len();
-        // A "large" project: the example with eight saved design variants.
-        for i in 0..8 {
-            p.b += 0.01;
-            p.save_variant(&format!("v{i}")).unwrap();
-        }
-        let json_len = p.to_json().unwrap().len();
         let n = 2000;
-        let mut prev = p.to_json().unwrap();
-        let t0 = Instant::now();
-        let mut same = 0usize;
-        for _ in 0..n {
-            let cur = p.to_json().unwrap_or_default();
-            same += usize::from(cur == prev);
-            prev = cur;
+        let per_frame = |t: Instant| t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let mut p = crate::project::load_example("vtol_quadplane.json").unwrap();
+        for size in ["example", "large"] {
+            if size == "large" {
+                for i in 0..8 {
+                    p.b += 0.01;
+                    p.save_variant(&format!("v{i}")).unwrap();
+                }
+            }
+            let json_len = p.to_json().unwrap().len();
+            let mut prev = p.to_json().unwrap();
+            let mut same = 0usize;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                let cur = p.to_json().unwrap_or_default();
+                same += usize::from(cur == prev);
+                prev = cur;
+            }
+            let old_us = per_frame(t0);
+            let mut t = ChangeTracker::default();
+            t.observe(&p);
+            let t1 = Instant::now();
+            for _ in 0..n {
+                same += usize::from(t.observe(&p) == Observed::Unchanged);
+            }
+            let idle_us = per_frame(t1);
+            assert_eq!(same, 2 * n);
+            // A frame right after an edit: fingerprint + one full JSON for the undo snapshot.
+            let t2 = Instant::now();
+            for i in 0..n {
+                p.b += if i % 2 == 0 { 1e-6 } else { -1e-6 };
+                std::hint::black_box(t.observe(&p));
+            }
+            let edit_us = per_frame(t2);
+            eprintln!(
+                "{size} ({json_len} B JSON): old {old_us:.1} us/frame; new idle frame {idle_us:.1} us ({:.0}x less), new edit frame {edit_us:.1} us",
+                old_us / idle_us
+            );
         }
-        let old_us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
-        let mut t = ChangeTracker::default();
-        t.observe(&p);
-        let t1 = Instant::now();
-        for _ in 0..n {
-            same += usize::from(t.observe(&p) == Observed::Unchanged);
-        }
-        let new_us = t1.elapsed().as_secs_f64() * 1e6 / n as f64;
-        assert_eq!(same, 2 * n);
-        // Same frame, after an edit: fingerprint + one full JSON for the next undo snapshot.
-        let t2 = Instant::now();
-        for i in 0..n {
-            p.b += if i % 2 == 0 { 1e-6 } else { -1e-6 };
-            std::hint::black_box(t.observe(&p));
-        }
-        let edit_us = t2.elapsed().as_secs_f64() * 1e6 / n as f64;
-        eprintln!("edit frame (fingerprint + snapshot): {edit_us:.1} us/frame");
-        eprintln!(
-            "example JSON {small_len} B, large project JSON {json_len} B: old {old_us:.1} us/frame, \
-             new {new_us:.1} us/frame ({:.1}x)",
-            old_us / new_us
-        );
     }
 
     #[test]

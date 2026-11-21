@@ -17,10 +17,60 @@ use std::hash::Hasher;
 /// `value`'nun parmak izi. Serileştirme hata verirse (ör. dizgi olmayan harita anahtarı
 /// `serde_json`'da da hata olurdu) `0` döner.
 pub fn fingerprint<T: Serialize + ?Sized>(value: &T) -> u64 {
-    let mut h = HashSer(std::collections::hash_map::DefaultHasher::new());
+    let mut h = HashSer(WordHasher::default());
     match value.serialize(&mut h) {
         Ok(()) => h.0.finish(),
         Err(_) => 0,
+    }
+}
+
+/// Sözcük (8 bayt) adımlı hızlı karma: `h = (rotl(h, 5) ^ w) * K`. Saldırıya dayanıklı değildir
+/// (gerekmez; yalnız değişiklik algılama), ama her adım `h` üzerinde bire bir olduğu için tek bir
+/// sözcüğü değişen girdi her zaman farklı sonuç verir. Uzun dizgilerde (kayıtlı varyantların
+/// JSON metni) SipHash'ten birkaç kat hızlıdır.
+#[derive(Default)]
+struct WordHasher(u64);
+
+const K: u64 = 0x517c_c1b7_2722_0a95;
+
+impl WordHasher {
+    #[inline]
+    fn add(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(K);
+    }
+}
+
+impl Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(c);
+            self.add(u64::from_le_bytes(w));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut w = [0u8; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            // The remainder length is mixed in so "a" padded with zero bytes and "a" differ.
+            self.add(u64::from_le_bytes(w) ^ ((rest.len() as u64) << 59));
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+    fn finish(&self) -> u64 {
+        // Final avalanche (SplitMix64 finaliser) so nearby states spread over all bits.
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
     }
 }
 
@@ -357,6 +407,28 @@ mod tests {
 
     /// Fingerprints are equal exactly when the JSON texts are equal, over a set of variants
     /// that each change one thing (including near-miss strings and -0.0).
+    #[test]
+    fn word_hasher_sees_every_byte() {
+        let h = |b: &[u8]| {
+            let mut w = WordHasher::default();
+            w.write(b);
+            w.finish()
+        };
+        let base: Vec<u8> = (0..37u8).collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(seen.insert(h(&base)));
+        for i in 0..base.len() {
+            let mut b = base.clone();
+            b[i] ^= 1;
+            assert!(seen.insert(h(&b)), "flip at {i}");
+        }
+        // Trailing zero bytes and truncation change the result too.
+        assert!(seen.insert(h(&base[..36])));
+        let mut longer = base.clone();
+        longer.push(0);
+        assert!(seen.insert(h(&longer)));
+    }
+
     #[test]
     fn agrees_with_json_equality() {
         let base = sample();
