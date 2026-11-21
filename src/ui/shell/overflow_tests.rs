@@ -123,6 +123,8 @@ fn overflows(panel: Rect, m: &Measured) -> Vec<String> {
 
 fn app_for(dt: DroneType, ctx: &egui::Context) -> App {
     let mut app = App::new_headless(ctx, dt);
+    // egui only has `Style::debug` with debug assertions.
+    #[cfg(debug_assertions)]
     ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = true);
     let n = wizard::steps_for(dt).len();
     app.project.step_states = vec![WizardStepState::Completed; n];
