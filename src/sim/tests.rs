@@ -1225,3 +1225,94 @@ fn stabilized_full_pull_and_roll_does_not_loop() {
         }
     }
 }
+
+/// Her kanatlı tip, AG önde ya da geride, pistte tekerlekleri üzerinde durur (eskiden uçan
+/// kanadın uzun ayaklı, kısa açıklıklı takımı AG öndeyken burnunun üstüne devriliyordu).
+#[test]
+fn every_wing_type_sits_on_the_runway_for_any_cg() {
+    for dt in [
+        DroneType::FixedWingConventional,
+        DroneType::FixedWingVTail,
+        DroneType::FlyingWing,
+        DroneType::VtolQuadplane,
+    ] {
+        for dx in [-0.10_f64, -0.06, -0.03, 0.0, 0.03] {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            for c in p.components.iter_mut() {
+                c.x += dx;
+            }
+            let m = crate::calc::evaluate(&p, &Library::embedded());
+            for mode in [ControlMode::Stabilized, ControlMode::Manual] {
+                let mut sim = sim_for_project_with(
+                    &p,
+                    &m,
+                    StartPosition::Ground,
+                    TakeoffMode::Runway,
+                    EnvironmentKind::Runway,
+                );
+                sim.mode = mode;
+                run(&mut sim, 3.0);
+                let tag = format!("{dt:?} dx {dx} sm {:.3} {mode:?}", m.stab.sm);
+                assert_eq!(sim.status, FlightStatus::OnGround, "{tag}");
+                assert!(
+                    sim.telemetry.pitch.abs() < 0.15 && sim.telemetry.roll.abs() < 0.1,
+                    "{tag}: pitch {} roll {}",
+                    sim.telemetry.pitch,
+                    sim.telemetry.roll
+                );
+            }
+        }
+    }
+}
+
+/// Tutunma sonrası, kumandalar ortadayken uçak kendi kendine sürekli yuvarlanan bir
+/// otorotasyona kilitlenmez; burun düşer ve birkaç saniyede normal hücum açısına döner.
+#[test]
+fn stalled_flat_fall_recovers_with_neutral_controls() {
+    let mut fw = Project::default();
+    fw.set_drone_type(DroneType::FlyingWing);
+    for c in fw.components.iter_mut() {
+        c.x -= 0.06;
+    }
+    let fw_m = crate::calc::evaluate(&fw, &Library::embedded());
+    let mut cases = vec![("forward-cg wing", fw, fw_m)];
+    for (label, s) in [
+        ("fw sample", Sample::FlyingWing),
+        ("fixed sample", Sample::FixedWing),
+    ] {
+        let (p, m) = project(s);
+        cases.push((label, p, m));
+    }
+    for (name, p, m) in &cases {
+        for roll_deg in [38.0_f64, -38.0] {
+            let mut sim = sim_for_project_with(
+                p,
+                m,
+                StartPosition::Air,
+                TakeoffMode::Runway,
+                EnvironmentKind::OpenField,
+            );
+            sim.mode = ControlMode::Manual;
+            sim.input.throttle = 0.76;
+            sim.state.pos.z -= 200.0;
+            let hd = 131_f64.to_radians();
+            sim.state.vel = V3::new(2.9 * hd.cos(), 2.9 * hd.sin(), 6.5);
+            sim.state.w = V3::ZERO;
+            sim.state.q = Quat::from_euler(roll_deg.to_radians(), 20_f64.to_radians(), hd);
+            run(&mut sim, 4.0);
+            let t = sim.telemetry;
+            assert!(!sim.is_crashed(), "{name} {roll_deg}: {:?}", sim.status);
+            assert!(
+                t.alpha.abs() < 0.2,
+                "{name} {roll_deg}: still stalled, alpha {}",
+                t.alpha
+            );
+            assert!(
+                sim.state.w.x.abs() < 1.0,
+                "{name} {roll_deg}: still rolling {:?}",
+                sim.state.w
+            );
+        }
+    }
+}

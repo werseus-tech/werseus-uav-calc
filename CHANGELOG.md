@@ -88,6 +88,9 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - "Bana batarya öner" en hafif paketi seçtiği için batarya payı kırmızıya (ör. %9) düşebiliyordu; artık payı yeşil banda (%25-45) yakın paket seçilir ve batarya denge payını veren konuma yerleştirilir. Basit modda görünmeyen "Bataryayı en uygun yere koy" düğmesi batarya bölümüne de eklendi.
 - "Sabit iniş takımı" seçimi yalnız sürüklemeye ekleniyor, 3D görünümde tekerlek çizilmiyordu; artık sabit kanat, uçan kanat ve VTOL'da görünür.
 - Burun altındaki kamera gimbali 3D görünümde her zaman çiziliyordu; artık yalnız "Kamera gimbali" seçiliyken görünür.
+- Simülatör: ağırlık merkezi öne alınmış uçan kanat pistte başlatılınca burnunun üstüne devriliyordu; ağırlık merkezi geride olan klasik kanat ise kuyruğuna oturuyordu. Tekerlekler artık ağırlık merkezine ve ayak boyuna göre yerleşiyor, tüm kanatlı tipler pistte düz duruyor.
+- Simülatör: tutunma kaybından sonra uçak, kumandalar ortadayken de sürekli yuvarlanan bir dönüşe kilitlenip yere kadar düşebiliyordu; artık burnu düşüp birkaç saniyede toparlanıyor.
+- Simülatör: pistin orta şeridi ve beyaz çizgileri uzakta asfaltla titreşip kayıyordu; katmanlar ayrıştırıldı.
 - Simülatörde dengeli modda tam geri + tam yana levye, uçağı tutunmaya ve sürekli taklaya sokabiliyordu: hücum açısı koruması, dönüşte doğru yatış hızı hesabı, uçan kanatta elevonlarda yatışa öncelik ve dümensiz gövdelerde daha dar yatış/yunuslama sınırı eklendi.
 
 ### Bilinen sınırlar

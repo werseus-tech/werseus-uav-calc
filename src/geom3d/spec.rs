@@ -533,15 +533,15 @@ fn fixed_wing(
     };
     if want_wheels {
         let r_prop = pos_or(p.d_prop, 0.02, 0.25) * 0.5;
+        let x_cg = (x_root_le as f64 - m.stab.cg_nose.x) as f32;
         if flying {
-            let x_cg = (x_root_le as f64 - m.stab.cg_nose.x) as f32;
             add_flying_wing_gear(&mut spec, c_r, b, r_prop, x_cg);
         } else {
             add_fixed_wing_gear(
                 &mut spec,
                 (x_root_le, l_fuse, d_fuse),
                 -d_fuse * 0.22,
-                c_r,
+                (c_r, x_cg),
                 r_prop,
                 opt.wheels_override.is_some(),
             );
@@ -783,16 +783,17 @@ pub fn check_pusher_clearance(spec: &AircraftSpec) -> Option<PusherClearance3d> 
 
 /// Üç tekerlekli sabit iniş takımı: iki ana ayak (kanat altı) + burun ayağı. Ayak boyu,
 /// ön pervane ucunun yerden yüksekliğini koruyacak kadardır; projede veri yoktur, görseldir.
-/// `fuse` = (burun x, uzunluk, çap).
+/// `fuse` = (burun x, uzunluk, çap); `wing` = (kök veteri, AG x'i; kanat kökü datumunda).
 fn add_fixed_wing_gear(
     spec: &mut AircraftSpec,
     fuse: (f32, f32, f32),
     z_axis: f32,
-    c_r: f32,
+    wing: (f32, f32),
     r_prop: f32,
     force: bool,
 ) {
     let (x_root_le, l_fuse, d_fuse) = fuse;
+    let (c_r, x_cg) = wing;
     // Gövde çapına göre makul tekerlek (eskiden 0,4·d ile gövdeye göre iri görünüyordu).
     let wheel_r = (d_fuse * 0.3).clamp(0.012, 0.04);
     let top_z = z_axis - d_fuse * 0.4;
@@ -806,7 +807,14 @@ fn add_fixed_wing_gear(
     }
     let strut_r = (d_fuse * 0.04).clamp(0.003, 0.007);
     let track = (d_fuse * 1.1).clamp(0.05, 0.25);
-    let x_main = -c_r * 0.55;
+    // Ana tekerlekler AG'nin arkasında (ayak boyuna göre pay): AG geride olan bir tasarım
+    // pistte kuyruğunun üstüne oturmaz. AG bilinmiyorsa eski yer (kök veterinin %55'i).
+    let h_gear = top_z - hub_z + wheel_r;
+    let x_main = if x_cg.is_finite() {
+        (x_cg.clamp(-1.2 * c_r, 0.3 * c_r) - (0.12 * c_r).max(0.25 * h_gear)).min(-0.55 * c_r)
+    } else {
+        -c_r * 0.55
+    };
     for side in [1.0_f32, -1.0] {
         spec.rods.push((
             PartKind::Gear,
@@ -848,14 +856,20 @@ fn add_flying_wing_gear(spec: &mut AircraftSpec, c_r: f32, b: f32, r_prop: f32, 
         return;
     }
     let cg = if x_cg.is_finite() {
-        x_cg.clamp(-0.8 * c_r, -0.1 * c_r)
+        x_cg.clamp(-0.8 * c_r, 0.05 * c_r)
     } else {
         -0.35 * c_r
     };
     let strut_r = (c_r * 0.018).clamp(0.003, 0.006);
     let track = (b * 0.11).clamp(0.08, 0.24);
-    let x_main = cg - (c_r * 0.22).max(0.04);
-    let x_nose = (cg + (c_r * 0.42).max(0.10)).min(-0.01);
+    // Ayaklar uzun (pervane açıklığı), bu yüzden tekerlek açıklığı ayak boyuna göre de
+    // seçilir: burun tekerleği AG'nin yeterince önünde, ana tekerlekler arkasında kalır;
+    // yoksa öne yerleşmiş AG'li (kararlı) kanat pistte burnunun üstüne devrilir.
+    let h_gear = top_z - hub_z + wheel_r;
+    let x_main = cg - (c_r * 0.22).max(0.04).max(0.3 * h_gear);
+    let x_nose = cg + (c_r * 0.42).max(0.10).max(0.5 * h_gear);
+    // Burun ayağı kanat kökünün önüne taşarsa öne eğik bağlanır (üst ucu hücum kenarının altında).
+    let x_nose_top = x_nose.min(-0.01);
     for side in [1.0_f32, -1.0] {
         spec.rods.push((
             PartKind::Gear,
@@ -874,7 +888,7 @@ fn add_flying_wing_gear(spec: &mut AircraftSpec, c_r: f32, b: f32, r_prop: f32, 
     spec.rods.push((
         PartKind::Gear,
         RodSpec {
-            a: Vec3::new(x_nose, 0.0, top_z),
+            a: Vec3::new(x_nose_top, 0.0, top_z),
             b: Vec3::new(x_nose, 0.0, hub_z),
             radius: strut_r,
         },

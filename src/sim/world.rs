@@ -972,13 +972,24 @@ impl Sim {
     }
 
     fn contact_stiffness(&self) -> (f64, f64) {
-        let n_support = self
+        // Load-bearing contacts: the wheels when there are any (belly skids above them carry
+        // nothing and would make the gear springs too soft), otherwise skids.
+        let wheels = self
             .params
             .contacts
             .iter()
-            .filter(|c| !matches!(c.kind, ContactKind::Structure))
-            .count()
-            .max(3) as f64;
+            .filter(|c| matches!(c.kind, ContactKind::Wheel { .. }))
+            .count();
+        let n_support = if wheels > 0 {
+            wheels
+        } else {
+            self.params
+                .contacts
+                .iter()
+                .filter(|c| !matches!(c.kind, ContactKind::Structure))
+                .count()
+        }
+        .max(3) as f64;
         let k = self.mass * G / (GEAR_DEFLECTION * n_support);
         let c = 2.0 * 0.6 * (k * self.mass / n_support).sqrt();
         (k, c)

@@ -480,7 +480,10 @@ impl ChaseView {
             }
         };
         let view = Mat4::look_at(eye, target, up);
-        let proj = Mat4::perspective(fov_rad, aspect, 0.08, 3000.0);
+        // Yakın düzlem 0,25 m: 24 bit derinlikte pist katmanları (asfalt / orta şerit / boya,
+        // santimetre arayla) birkaç yüz metreye kadar ayrışır; 0,08 m'de uzaktaki çizgiler
+        // asfaltla titreşip kayıyordu.
+        let proj = Mat4::perspective(fov_rad, aspect, 0.25, 3000.0);
         let world_vp_mat = proj * view;
         let vp = world_vp_mat * model;
 

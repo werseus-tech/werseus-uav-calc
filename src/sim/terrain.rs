@@ -656,42 +656,44 @@ fn build_runway(m: &mut WorldMesh, cx: f64, cy: f64, shade: f32) {
     let asphalt_pad = scale_col([0.23, 0.24, 0.26, 1.0], shade);
     let marking = scale_col([0.84, 0.85, 0.80, 1.0], shade);
 
-    // Main runway (-20..240 m N, -7.5..7.5 m E), darker worn centre and side apron.
+    // Main runway (-20..240 m N, -7.5..7.5 m E), darker worn centre and side apron. Layers sit
+    // >= 1 cm apart (asphalt 0.02, centre / pad paint 0.03, markings 0.05 m) so the depth
+    // buffer keeps them apart far down the runway.
     m.push_ned_rect(-20.0, 240.0, -7.5, 7.5, 0.02, asphalt);
-    m.push_ned_rect(-18.0, 238.0, -2.4, 2.4, 0.023, asphalt_center);
+    m.push_ned_rect(-18.0, 238.0, -2.4, 2.4, 0.03, asphalt_center);
     m.push_ned_rect(-20.0, 15.0, 7.5, 22.0, 0.018, asphalt_pad);
     m.push_ned_rect(
         -4.0,
         2.0,
         7.5,
         16.0,
-        0.024,
+        0.03,
         scale_col([0.78, 0.72, 0.36, 1.0], shade),
     );
 
     // Edge lines.
-    m.push_ned_rect(-18.0, 238.0, -7.25, -6.95, 0.035, marking);
-    m.push_ned_rect(-18.0, 238.0, 6.95, 7.25, 0.035, marking);
+    m.push_ned_rect(-18.0, 238.0, -7.25, -6.95, 0.05, marking);
+    m.push_ned_rect(-18.0, 238.0, 6.95, 7.25, 0.05, marking);
 
     // Threshold piano-key markings at both ends.
     for x0 in [-16.0_f64, 228.0_f64] {
         for k in 0..4 {
             let y_off = 1.4 + k as f64 * 1.45;
-            m.push_ned_rect(x0, x0 + 8.0, y_off, y_off + 0.75, 0.036, marking);
-            m.push_ned_rect(x0, x0 + 8.0, -(y_off + 0.75), -y_off, 0.036, marking);
+            m.push_ned_rect(x0, x0 + 8.0, y_off, y_off + 0.75, 0.05, marking);
+            m.push_ned_rect(x0, x0 + 8.0, -(y_off + 0.75), -y_off, 0.05, marking);
         }
     }
 
     // Touchdown aiming-point blocks.
     for x0 in [16.0_f64, 194.0_f64] {
-        m.push_ned_rect(x0, x0 + 10.0, 2.6, 3.8, 0.036, marking);
-        m.push_ned_rect(x0, x0 + 10.0, -3.8, -2.6, 0.036, marking);
+        m.push_ned_rect(x0, x0 + 10.0, 2.6, 3.8, 0.05, marking);
+        m.push_ned_rect(x0, x0 + 10.0, -3.8, -2.6, 0.05, marking);
     }
 
     // Dashed centreline along y = 0.
     let mut x = -4.0;
     while x < 220.0 {
-        m.push_ned_rect(x, (x + 6.0).min(222.0), -0.18, 0.18, 0.036, marking);
+        m.push_ned_rect(x, (x + 6.0).min(222.0), -0.18, 0.18, 0.05, marking);
         x += 12.0;
     }
 }
@@ -778,10 +780,10 @@ fn build_city(m: &mut WorldMesh, cx: f64, cy: f64, shade: f32) {
         }
     }
     m.push_ned_rect(-20.0, 210.0, -7.0, 7.0, 0.025, asphalt);
-    m.push_ned_rect(-18.0, 208.0, -2.2, 2.2, 0.028, asphalt_center);
+    m.push_ned_rect(-18.0, 208.0, -2.2, 2.2, 0.035, asphalt_center);
     let mut x = -12.0;
     while x < 204.0 {
-        m.push_ned_rect(x, x + 6.0, -0.15, 0.15, 0.038, lane);
+        m.push_ned_rect(x, x + 6.0, -0.15, 0.15, 0.05, lane);
         x += 12.0;
     }
 

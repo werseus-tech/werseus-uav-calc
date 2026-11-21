@@ -188,7 +188,7 @@ pub fn wing_forces(wa: &WingAero, v: V3, w: V3, s: Surfaces, rho: f64) -> AeroOu
         * chordwise
         + wa.cmq * qh;
     let cll = wa.clb * sb
-        + wa.clp * ph * (1.0 - 1.5 * sigma)
+        + wa.clp * ph * (1.0 - 0.8 * sigma)
         + 0.25 * cl * rh
         + wa.clda * da * (0.4 + 0.6 * attached)
         + wa.cl_dr * dr;
