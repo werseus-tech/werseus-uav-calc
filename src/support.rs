@@ -947,18 +947,44 @@ pub fn url_encode(s: &str) -> String {
 }
 
 fn current_timestamp_str() -> String {
-    // Hafif yerel zaman damgası
-    let now = std::time::SystemTime::now();
-    let dur = now
+    let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = dur.as_secs();
-    // Yaklaşık UTC formatı (harici chrono crate'i olmadan)
-    let s = secs % 60;
-    let m = (secs / 60) % 60;
-    let h = (secs / 3600) % 24;
-    let days = secs / 86400;
-    format!("EpochDay-{:04} {:02}:{:02}:{:02} UTC", days, h, m, s)
+        .unwrap_or_default()
+        .as_secs();
+    format_utc_timestamp(secs)
+}
+
+/// `YYYY-MM-DD HH:MM:SS UTC` for seconds since the Unix epoch (no external date crate).
+pub fn format_utc_timestamp(secs: u64) -> String {
+    let (y, mo, d) = civil_from_days((secs / 86_400) as i64);
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} UTC")
+}
+
+/// `YYYY-MM-DD` (UTC) for today.
+pub fn today_utc_date_str() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Converts days since 1970-01-01 into a proleptic Gregorian `(year, month, day)`.
+/// Pure integer arithmetic (H. Hinnant's `civil_from_days`), valid for negative days too.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
 }
 
 static TIMESTAMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -975,6 +1001,32 @@ fn current_timestamp_compact() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Zaman damgası gerçek tarih yazar; şubat sonu ve artık gün dahil (eskiden xlsx'teki bozuk
+    /// kopya bu günlerde taşıyordu, hata raporu ise yalnız "EpochDay-N" yazıyordu).
+    #[test]
+    fn utc_timestamp_is_a_real_calendar_date() {
+        let day = |y: i64, m: u32, d: u32| {
+            (0..30_000_i64)
+                .find(|&k| civil_from_days(k) == (y, m, d))
+                .unwrap() as u64
+                * 86_400
+        };
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(
+            format_utc_timestamp(day(2026, 2, 28) + 3661),
+            "2026-02-28 01:01:01 UTC"
+        );
+        assert_eq!(
+            format_utc_timestamp(day(2028, 2, 29) + 86_399),
+            "2028-02-29 23:59:59 UTC"
+        );
+        assert_eq!(
+            format_utc_timestamp(day(2028, 3, 1)),
+            "2028-03-01 00:00:00 UTC"
+        );
+        assert_eq!(today_utc_date_str().len(), 10);
+    }
 
     /// `reports_dir` geçersiz kılması süreç geneli olduğundan, kullanan testler seri çalışır ve
     /// gerçek Documents\WerSeuS\reports klasörüne asla yazılmaz.

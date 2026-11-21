@@ -204,8 +204,17 @@ impl WinCredStore {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// advapi32 kimlik bilgisi fonksiyonları; DLL bir kez yüklenir ve adresler süreç boyunca
+    /// önbellekte kalır (eskiden her okuma/yazmada yeniden `LoadLibraryA` çağrılıyordu).
     #[cfg(windows)]
     fn get_advapi_fns() -> Option<(CredReadWFn, CredWriteWFn, CredDeleteWFn, CredFreeFn)> {
+        type Fns = (CredReadWFn, CredWriteWFn, CredDeleteWFn, CredFreeFn);
+        static FNS: std::sync::OnceLock<Option<Fns>> = std::sync::OnceLock::new();
+        *FNS.get_or_init(Self::load_advapi_fns)
+    }
+
+    #[cfg(windows)]
+    fn load_advapi_fns() -> Option<(CredReadWFn, CredWriteWFn, CredDeleteWFn, CredFreeFn)> {
         use std::ffi::CString;
         unsafe {
             unsafe extern "system" {

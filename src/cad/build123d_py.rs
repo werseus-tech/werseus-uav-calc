@@ -597,6 +597,7 @@ def _probe_common_exact(cf, wa, wb, keys, thr):
     a, b, c = _tris(cf, None, 0.02)
     if len(a) == 0:
         return 0, 0.0
+    tri_cf = (a, b, c)
     cen = (a + b + c) / 3.0
     nrm = np.cross(b - a, c - a)
     ln = np.linalg.norm(nrm, axis=1)
@@ -614,7 +615,8 @@ def _probe_common_exact(cf, wa, wb, keys, thr):
             for sg in (-1.0, 1.0):
                 q = q0 + n * (sg * e)
                 pt = gp_Pnt(float(q[0]), float(q[1]), float(q[2]))
-                if _occ_state(cf, pt, 1e-7) != TopAbs_IN:
+                # ON (sınırda) sonucu da ağ paritesiyle çözülür, `_occ_inside` gibi.
+                if not _occ_inside(cf, q, tri_cf):
                     continue
                 if _occ_inside(wa, q, tri_a) and _occ_inside(wb, q, tri_b):
                     d = min(_dist_to_bnd(_bnd(wa, keys[0]), pt), _dist_to_bnd(_bnd(wb, keys[1]), pt))

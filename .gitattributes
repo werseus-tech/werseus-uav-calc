@@ -1,4 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# All text files are stored and checked out with LF (Windows Git used to warn
+# "LF will be replaced by CRLF" on every diff; WSL/Linux builds see the same bytes).
+* text=auto eol=lf
+# Windows batch files need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# Binary assets
+*.png binary
+*.ico binary
+*.jpg binary
+*.ttf binary
+*.otf binary
+*.xlsx binary
+*.stl binary
+*.step binary
 # Line ending normalization for data and asset JSON files
 data/*.json text eol=lf
 assets/*.json text eol=lf

@@ -876,7 +876,10 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.strong(format!("{}:", t("about_source_label")));
-                        ui.weak(t("about_source_not_yet"));
+                        ui.hyperlink_to(
+                            t("about_source_repo"),
+                            crate::ui::settings_page::PROJECT_URL,
+                        );
                     });
                     ui.horizontal(|ui| {
                         ui.strong(format!("{}:", t("about_third_party_label")));

@@ -34,6 +34,14 @@ tempfile = "3"
 [build-dependencies]
 winresource = "0.1"
 
+# Debug/test builds: line tables only (readable backtraces, much smaller target/ and faster
+# linking) and lightly optimised dependencies (the simulator and solver tests run faster).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = "thin"

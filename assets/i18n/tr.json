@@ -4,7 +4,7 @@
   "about_license_label": "Lisans",
   "about_license_text": "AGPL-3.0-or-later. Açık kaynak standartlarında ücretsizdir.",
   "about_source_label": "Kaynak Kod",
-  "about_source_not_yet": "Resmi GitHub deposu: https://github.com/werseus-tech/werseus-uav-calc",
+  "about_source_repo": "Resmi GitHub deposu",
   "about_third_party_label": "Üçüncü Taraf Lisansları",
   "about_third_party_text": "Tüm açık kaynak kütüphane bildirimleri ve lisansları THIRD-PARTY-NOTICES.md dosyasında yer almaktadır.",
   "about_version_label": "Sürüm",

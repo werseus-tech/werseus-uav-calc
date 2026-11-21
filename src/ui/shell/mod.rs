@@ -963,11 +963,13 @@ impl App {
                         }
 
                         lbl(ui, "ui.sandbox.dihedral");
-                        let mut dih = p.wing_dihedral_deg.unwrap_or(0.0);
+                        // 3D, CAD ve hesapla aynı değer: girilmemişse tipin varsayılanı, aralık
+                        // da `effective_dihedral_deg`'in kırptığı [-15, 15]°.
+                        let mut dih = p.effective_dihedral_deg();
                         if ui
                             .add(
                                 egui::DragValue::new(&mut dih)
-                                    .range(-10.0..=20.0)
+                                    .range(-15.0..=15.0)
                                     .speed(0.25)
                                     .fixed_decimals(1)
                                     .suffix("°"),

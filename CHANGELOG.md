@@ -91,6 +91,12 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Simülatör: ağırlık merkezi öne alınmış uçan kanat pistte başlatılınca burnunun üstüne devriliyordu; ağırlık merkezi geride olan klasik kanat ise kuyruğuna oturuyordu. Tekerlekler artık ağırlık merkezine ve ayak boyuna göre yerleşiyor, tüm kanatlı tipler pistte düz duruyor.
 - Simülatör: tutunma kaybından sonra uçak, kumandalar ortadayken de sürekli yuvarlanan bir dönüşe kilitlenip yere kadar düşebiliyordu; artık burnu düşüp birkaç saniyede toparlanıyor.
 - Simülatör: pistin orta şeridi ve beyaz çizgileri uzakta asfaltla titreşip kayıyordu; katmanlar ayrıştırıldı.
+- Excel dışa aktarımında tarih formülü bozuktu (her yıl şubat sonunda yanlış tarih, hata ayıklama derlemesinde çökme); tarih hesabı tek ortak fonksiyonda toplandı. Hata raporundaki zaman damgası da artık gerçek tarih yazıyor.
+- "Ne Olursa?" şeridi dihedral'i 0° gösteriyordu (3D ve CAD tipin varsayılanını çiziyordu); artık aynı değeri ve [-15°, 15°] aralığını kullanıyor.
+- İngilizce metinlerde yüzde işareti sayının önündeydi ("%3"); "3%" biçimine çevrildi.
+- Hakkında penceresindeki GitHub adresi tıklanabilir bağlantı oldu.
+- build123d çakışma yoklaması sınırda kalan noktaları da çözüyor.
+- Geliştirme: tüm metin dosyaları LF satır sonuyla tutuluyor; hata ayıklama derlemeleri daha küçük ve testler daha hızlı.
 - Simülatörde dengeli modda tam geri + tam yana levye, uçağı tutunmaya ve sürekli taklaya sokabiliyordu: hücum açısı koruması, dönüşte doğru yatış hızı hesabı, uçan kanatta elevonlarda yatışa öncelik ve dümensiz gövdelerde daha dar yatış/yunuslama sınırı eklendi.
 
 ### Bilinen sınırlar

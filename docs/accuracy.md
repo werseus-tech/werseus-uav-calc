@@ -29,9 +29,9 @@ literal, the AWG diameter formula, the copper resistivity literal or the thrust-
 reappears outside `src/physics/`. Its allowlist is limited to Excel formula text and a few
 UI unit conversions and display strings.
 
-## Battery model (unreleased, after 0.0.3)
+## Battery model (new in 0.0.3)
 
-**What changed.** Until 0.0.3 the calculations used the nominal pack energy
+**What changed.** Before 0.0.3 the calculations used the nominal pack energy
 (`nominal voltage × capacity × DoD`) at one fixed voltage, and the simulator used a straight
 line from 0.88 to 1.14 × nominal (a full pack came out about 14 % above nominal). Now the pack
 follows the rested OCV curve of its cell chemistry, and flight times integrate a constant-power
