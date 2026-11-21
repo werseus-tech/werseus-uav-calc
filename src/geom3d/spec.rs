@@ -284,7 +284,10 @@ fn fixed_wing(
             controls_for(&effective_ctls, wing_ctl_kinds),
         )
     };
-    let mut spec = AircraftSpec::default();
+    let mut spec = AircraftSpec {
+        gimbal: p.aero_simple.externals.gimbal,
+        ..Default::default()
+    };
     spec.surfaces.push((
         PartKind::Wing,
         SurfaceSpec {
@@ -1521,6 +1524,28 @@ mod tests {
             assert!(on.part(PartKind::Wheel).is_some(), "{dt:?}");
             let off = scene_with_gear(dt, false);
             assert!(off.part(PartKind::Wheel).is_none(), "{dt:?}");
+        }
+    }
+
+    /// Burun altı gimbal kutusu yalnız "Kamera gimbali" işaretliyken çizilir.
+    #[test]
+    fn gimbal_checkbox_controls_preview_turret() {
+        for dt in [DroneType::FixedWingConventional, DroneType::VtolQuadplane] {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            p.aero_simple.externals.gimbal = false;
+            let m = eval(&p);
+            let off = from_project(&p, &m, &ViewOptions::default());
+            assert!(!off.gimbal, "{dt:?}");
+            p.aero_simple.externals.gimbal = true;
+            let m = eval(&p);
+            let on = from_project(&p, &m, &ViewOptions::default());
+            assert!(on.gimbal, "{dt:?}");
+            let n = |s: &crate::geom3d::Scene| {
+                s.part(PartKind::Body)
+                    .map_or(0, |b| b.mesh.triangle_count())
+            };
+            assert!(n(&build(&on)) > n(&build(&off)), "{dt:?}");
         }
     }
 

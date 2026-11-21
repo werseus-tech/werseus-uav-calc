@@ -87,6 +87,7 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Linux/macOS'ta CAD iptali yardımcı alt süreçleri de kapatır.
 - "Bana batarya öner" en hafif paketi seçtiği için batarya payı kırmızıya (ör. %9) düşebiliyordu; artık payı yeşil banda (%25-45) yakın paket seçilir ve batarya denge payını veren konuma yerleştirilir. Basit modda görünmeyen "Bataryayı en uygun yere koy" düğmesi batarya bölümüne de eklendi.
 - "Sabit iniş takımı" seçimi yalnız sürüklemeye ekleniyor, 3D görünümde tekerlek çizilmiyordu; artık sabit kanat, uçan kanat ve VTOL'da görünür.
+- Burun altındaki kamera gimbali 3D görünümde her zaman çiziliyordu; artık yalnız "Kamera gimbali" seçiliyken görünür.
 - Simülatörde dengeli modda tam geri + tam yana levye, uçağı tutunmaya ve sürekli taklaya sokabiliyordu: hücum açısı koruması, dönüşte doğru yatış hızı hesabı, uçan kanatta elevonlarda yatışa öncelik ve dümensiz gövdelerde daha dar yatış/yunuslama sınırı eklendi.
 
 ### Bilinen sınırlar

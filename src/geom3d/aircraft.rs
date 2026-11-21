@@ -103,6 +103,8 @@ pub struct AircraftSpec {
     pub bays: Vec<(Vec3, Vec3)>,
     pub cg: Option<Vec3>,
     pub np: Option<Vec3>,
+    /// Burun altı kamera gimbali çizilsin mi (Aerodinamik adımındaki "Kamera gimbali").
+    pub gimbal: bool,
 }
 
 /// Parça türü: renk/malzeme ve görünürlük düğmeleri buna göre seçilir.
@@ -701,7 +703,7 @@ pub fn build(spec: &AircraftSpec) -> Scene {
         let mut canopy = Mesh::new();
         push_fuselage_canopy(&mut canopy, f);
 
-        // Under-nose EO/IR gimbal turret (keeping ground clearance above wheels/skids).
+        // Under-nose EO/IR gimbal turret, only when the project carries one (keeping ground clearance above wheels/skids).
         let zc = if f.z_axis.is_finite() { f.z_axis } else { 0.0 };
         let r_f = fuselage_radius_at(f, f.x_nose - 0.24 * f.length);
         let z_belly = zc - 0.92 * r_f;
@@ -716,7 +718,7 @@ pub fn build(spec: &AircraftSpec) -> Scene {
         } else {
             (f.diameter * 0.65).clamp(0.03, 0.12)
         };
-        if max_drop > 0.018 {
+        if spec.gimbal && max_drop > 0.018 {
             let mut m_gimbal = Mesh::new();
             push_gimbal_turret(&mut m_gimbal, &mut canopy, f, max_drop);
             add(PartKind::Body, &m_gimbal);
