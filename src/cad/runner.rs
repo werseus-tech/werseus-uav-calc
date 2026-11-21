@@ -821,8 +821,10 @@ fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJ
 fn kill_process_tree(child: &mut std::process::Child, _job: Option<&()>) {
     let pid = child.id();
     if pid > 0 {
+        // "--" zorunlu: procps-ng kill onsuz "-<pgid>" degerini surec grubu olarak
+        // ayristirmiyor ve sinyal kullanicinin tum sureclerine gidiyordu.
         let _ = new_command("kill")
-            .args(["-9", &format!("-{pid}")])
+            .args(["-9", "--", &format!("-{pid}")])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
