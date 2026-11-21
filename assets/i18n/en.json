@@ -1301,6 +1301,7 @@
   "report.v_cruise": "Cruise Speed (V_cruise)",
   "report.v_stall": "Stall Speed (V_stall)",
   "schematic_cg": "CG",
+  "schematic_ctrl_surfaces": "Control surfaces",
   "schematic_diag": "Diagonal",
   "schematic_front": "NOSE",
   "schematic_mac": "MAC",

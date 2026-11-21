@@ -1301,6 +1301,7 @@
   "report.v_cruise": "Seyir Hızı (Cruise Speed)",
   "report.v_stall": "Tutunma Kaybı Hızı (Stall Speed)",
   "schematic_cg": "AG",
+  "schematic_ctrl_surfaces": "Kontrol yüzeyleri",
   "schematic_diag": "Diyagonal",
   "schematic_front": "ÖN",
   "schematic_mac": "MAC",

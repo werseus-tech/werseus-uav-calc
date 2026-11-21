@@ -1078,3 +1078,105 @@ fn battery_follows_the_chemistry_ocv_curve() {
     let e_ocv = pack.ocv_energy_wh(sim.soc(), 1.0);
     assert!((sim.energy_used_wh / e_ocv - 1.0).abs() < 1e-3);
 }
+
+/// Projects with the default control surfaces (an empty list or the defaults written out) fly
+/// with exactly the control derivatives the simulator was calibrated with.
+#[test]
+fn default_control_surfaces_keep_the_calibrated_derivatives() {
+    use crate::calc::control_authority::{SurfaceScale, surface_scale};
+    for s in [
+        Sample::FixedWing,
+        Sample::VTail,
+        Sample::FlyingWing,
+        Sample::Vtol,
+    ] {
+        let (p, m) = project(s);
+        assert_eq!(surface_scale(&p), SurfaceScale::default(), "{s:?}");
+        let base = vehicle::VehicleParams::from_project(&p, &m).wing.unwrap();
+        let mut q = p.clone();
+        q.control_surfaces = q.effective_control_surfaces();
+        assert_eq!(surface_scale(&q), SurfaceScale::default(), "{s:?}");
+        let w = vehicle::VehicleParams::from_project(&q, &m).wing.unwrap();
+        let d = |w: &vehicle::WingAero| [w.clda, w.cm_de, w.cl_de, w.cn_dr, w.cy_dr, w.cl_dr];
+        assert_eq!(d(&base), d(&w), "{s:?}");
+    }
+    let (quad, _) = project(Sample::Quad);
+    assert_eq!(surface_scale(&quad), SurfaceScale::default());
+}
+
+/// Bigger or smaller surfaces change the simulator's control power by the same factor as the
+/// control-authority estimate (roll helix angle, elevator power), and the aero model's moments
+/// follow.
+#[test]
+fn control_surface_size_scales_the_simulator_like_the_authority_estimate() {
+    use crate::calc::control_authority::{control_authority, flap_effectiveness};
+    use crate::control_surface::ControlSurfaceKind as K;
+    let close = |a: f64, b: f64, what: &str| {
+        assert!((a / b - 1.0).abs() < 1e-9, "{what}: {a} vs {b}");
+    };
+    let (p, m) = project(Sample::FixedWing);
+    let base_w = vehicle::VehicleParams::from_project(&p, &m).wing.unwrap();
+    let base_a = control_authority(&p, &m);
+    let mut q = p.clone();
+    q.control_surfaces = q.effective_control_surfaces();
+    for s in &mut q.control_surfaces {
+        match s.kind {
+            K::Aileron => {
+                s.chord_frac = 0.35;
+                s.span_start = 0.4;
+            }
+            K::Elevator => s.chord_frac = 0.2,
+            K::Rudder => s.chord_frac = 0.5,
+            _ => {}
+        }
+    }
+    let w = vehicle::VehicleParams::from_project(&q, &m).wing.unwrap();
+    let a = control_authority(&q, &m);
+    // Roll damping is unchanged, so the roll power ratio is the pb/2V ratio.
+    assert_eq!(w.clp, base_w.clp);
+    close(
+        w.clda / base_w.clda,
+        a.pb2v.unwrap() / base_a.pb2v.unwrap(),
+        "roll",
+    );
+    assert!(w.clda > 1.2 * base_w.clda);
+    close(
+        w.cm_de / base_w.cm_de,
+        a.cm_delta_e.unwrap() / base_a.cm_delta_e.unwrap(),
+        "pitch",
+    );
+    close(
+        w.cl_de / base_w.cl_de,
+        w.cm_de / base_w.cm_de,
+        "elevator lift",
+    );
+    assert!(w.cm_de < base_w.cm_de);
+    close(
+        w.cn_dr / base_w.cn_dr,
+        flap_effectiveness(0.5) / flap_effectiveness(0.35),
+        "yaw",
+    );
+    close(
+        w.cl_dr / base_w.cl_dr,
+        w.cn_dr / base_w.cn_dr,
+        "rudder roll",
+    );
+    // The other derivatives are untouched.
+    assert_eq!(
+        (w.cma, w.cmq, w.clb, w.cnb, w.cnr),
+        (base_w.cma, base_w.cmq, base_w.clb, base_w.cnb, base_w.cnr)
+    );
+    // Full right aileron at the trimmed cruise point rolls harder with the bigger ailerons.
+    let v = V3::new(18.0, 0.0, 18.0 * (w.alpha_w_trim - w.i_w).tan());
+    let right = aero::Surfaces {
+        aileron: 1.0,
+        ..Default::default()
+    };
+    let roll = |w: &vehicle::WingAero| aero::wing_forces(w, v, V3::ZERO, right, 1.2).moment.x;
+    assert!(
+        roll(&w) > 1.2 * roll(&base_w),
+        "{} vs {}",
+        roll(&w),
+        roll(&base_w)
+    );
+}
