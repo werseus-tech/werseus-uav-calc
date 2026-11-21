@@ -30,14 +30,6 @@ impl Default for SensState {
     }
 }
 
-/// Proje JSON'unun karması (sonucun eskiyip eskimediğini anlamak için).
-pub fn json_hash(json: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    json.hash(&mut h);
-    h.finish()
-}
-
 pub fn input_label(i: SensInput) -> &'static str {
     match i {
         SensInput::Battery => t("sens.in.battery"),
@@ -78,7 +70,7 @@ fn unit_label(o: SensOutput) -> &'static str {
     }
 }
 
-/// Pencereyi çizer. `cur_hash`: mevcut proje JSON'unun karması.
+/// Pencereyi çizer. `cur_hash`: mevcut projenin parmak izi (`Project::fingerprint`).
 pub fn window(ctx: &egui::Context, st: &mut SensState, p: &Project, lib: &Library, cur_hash: u64) {
     if !st.open {
         return;

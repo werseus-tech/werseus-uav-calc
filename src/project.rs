@@ -802,6 +802,14 @@ impl Project {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 
+    /// Kaydedilen içeriğin 64 bit parmak izi ([`crate::fingerprint`]): `to_json` ile aynı
+    /// alanları görür ve aynı JSON'u üreten iki proje için aynıdır, ama metin üretmez (sayı
+    /// biçimlendirme, kaçış, bellek ayırma yok). Kare başı "proje değişti mi?" sorusu için tam
+    /// serileştirmeden çok daha ucuzdur.
+    pub fn fingerprint(&self) -> u64 {
+        crate::fingerprint::fingerprint(self)
+    }
+
     pub fn from_json(s: &str) -> Result<Project, String> {
         let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
         let has_ui_level = serde_json::from_str::<serde_json::Value>(s)

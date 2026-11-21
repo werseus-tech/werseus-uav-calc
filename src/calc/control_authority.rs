@@ -155,6 +155,90 @@ pub fn control_authority(p: &Project, m: &Model) -> ControlAuthority {
     out
 }
 
+/// Relative roll power of one aileron / elevon spec: the strip-theory `Cl_da` integral on a
+/// unit wing ([`cl_delta_a`] with unit area, span, root chord and lift slope) times the flap
+/// effectiveness and the full deflection.
+fn roll_power(a: &ControlSurfaceSpec, lambda: f64) -> f64 {
+    flap_effectiveness(a.chord_frac)
+        * cl_delta_a(1.0, 1.0, 1.0, 1.0, 1.0, lambda, a.span_start, a.span_end)
+        * a.max_deflection_deg.to_radians()
+}
+
+/// Relative power of a tail (or elevon pitch) surface: flap effectiveness times the share of
+/// the span it covers (the `tau_e f_e` factor of `Cm_de`) times the full deflection.
+fn tail_power(e: &ControlSurfaceSpec) -> f64 {
+    flap_effectiveness(e.chord_frac)
+        * (e.span_end - e.span_start)
+        * e.max_deflection_deg.to_radians()
+}
+
+/// How strong the project's control surfaces are compared with the textbook defaults of the
+/// same platform ([`crate::control_surface::defaults_for_project`]), per axis. `1.0` means
+/// "same as the default surfaces", so a model calibrated for the default layout (the 6-DOF
+/// simulator) can scale its control derivatives without re-deriving any physics.
+///
+/// Uses the same formulas as [`control_authority`]: roll by the strip-theory aileron integral,
+/// pitch and yaw by `tau * span share`; each also scales with the maximum deflection. When the
+/// project lists no valid surface for an axis (or the platform's defaults have none, e.g. no
+/// rudder on a flying wing) that axis stays at `1.0`, i.e. the model keeps its built-in
+/// estimate instead of losing the axis. Results are clamped to `[0.05, 5]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceScale {
+    pub roll: f64,
+    pub pitch: f64,
+    pub yaw: f64,
+}
+
+impl Default for SurfaceScale {
+    fn default() -> Self {
+        Self {
+            roll: 1.0,
+            pitch: 1.0,
+            yaw: 1.0,
+        }
+    }
+}
+
+pub fn surface_scale(p: &Project) -> SurfaceScale {
+    if !p.drone_type.has_wing() {
+        return SurfaceScale::default();
+    }
+    let lambda = p.taper.clamp(0.0, 1.0);
+    let specs = p.effective_control_surfaces();
+    let defaults = crate::control_surface::defaults_for_project(p);
+    let ratio = |kinds: &[ControlSurfaceKind], power: &dyn Fn(&ControlSurfaceSpec) -> f64| match (
+        pick(&specs, kinds),
+        pick(&defaults, kinds),
+    ) {
+        (Some(a), Some(d)) => {
+            let (pa, pd) = (power(&a), power(&d));
+            let r = pa / pd;
+            if r.is_finite() && pd > 0.0 {
+                r.clamp(0.05, 5.0)
+            } else {
+                1.0
+            }
+        }
+        _ => 1.0,
+    };
+    use ControlSurfaceKind as K;
+    let tail_kind = if p.drone_type == crate::project::DroneType::FlyingWing {
+        TailKind::FlyingWing
+    } else {
+        p.tail_kind
+    };
+    let (pitch_kinds, yaw_kinds): (&[K], &[K]) = match tail_kind {
+        TailKind::Conventional => (&[K::Elevator], &[K::Rudder]),
+        TailKind::VTail => (&[K::Ruddervator], &[K::Ruddervator]),
+        TailKind::FlyingWing => (&[K::Elevon], &[]),
+    };
+    SurfaceScale {
+        roll: ratio(&[K::Aileron, K::Elevon], &|a| roll_power(a, lambda)),
+        pitch: ratio(pitch_kinds, &tail_power),
+        yaw: ratio(yaw_kinds, &tail_power),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

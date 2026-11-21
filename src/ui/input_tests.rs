@@ -12,6 +12,8 @@ use egui::{Event, Id, Key, Modifiers, Rect, pos2, vec2};
 /// Başsız uygulama + alan keşfi için egui'nin widget bilgisini açar.
 fn new_app(ctx: &egui::Context) -> App {
     let app = App::new_headless(ctx, DroneType::Multirotor);
+    // egui only has `Style::debug` with debug assertions.
+    #[cfg(debug_assertions)]
     ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = true);
     app
 }

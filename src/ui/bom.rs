@@ -45,7 +45,7 @@ impl Default for BomUiState {
 
 fn cache_key(p: &Project) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    p.to_json().unwrap_or_default().hash(&mut h);
+    p.fingerprint().hash(&mut h);
     (crate::i18n::current_lang() as u8).hash(&mut h);
     h.finish()
 }

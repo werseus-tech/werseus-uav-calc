@@ -47,7 +47,9 @@ pub fn default_takeoff_for(p: &Project) -> TakeoffMode {
 /// Maximum control-surface deflection [rad] (20 deg, typical RC setup).
 pub const DELTA_MAX: f64 = 0.349;
 /// Flap effectiveness tau for the surface chord ratios drawn by the 3D view
-/// (aileron ~28 % chord, elevator ~38 %, rudder ~40 %, elevon ~25 %).
+/// (aileron ~28 % chord, elevator ~38 %, rudder ~40 %, elevon ~25 %). These calibrate the
+/// control derivatives for the platform's default control surfaces; the project's own surfaces
+/// scale them through [`crate::calc::control_authority::surface_scale`].
 const TAU_AILERON: f64 = 0.45;
 const TAU_ELEVATOR: f64 = 0.55;
 const TAU_RUDDER: f64 = 0.58;
@@ -765,6 +767,12 @@ fn wing_aero(p: &Project, m: &Model, rho: f64, mass: f64) -> WingAero {
             eta_h * (s_v / s) * cla_v * TAU_RUDDER,
         )
     };
+    // The project's control surfaces (chord fraction, span, travel) relative to the defaults
+    // these derivatives were calibrated for: 1.0 for a project with default surfaces.
+    let scale = crate::calc::control_authority::surface_scale(p);
+    let (cm_de, cl_de) = (cm_de * scale.pitch, cl_de * scale.pitch);
+    let clda = clda * scale.roll;
+    let (cn_dr, cy_dr) = (cn_dr * scale.yaw, cy_dr * scale.yaw);
     let cl_dr = -cy_dr * (z_v / b);
 
     // Trim: design cruise CL at the design speed, cruise body AoA 0.5 deg.

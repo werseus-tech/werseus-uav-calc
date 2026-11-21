@@ -5,6 +5,7 @@
 use crate::calc::Model;
 use crate::calc::geometry::TailKind;
 use crate::calc::multirotor::MultirotorLayout;
+use crate::control_surface::{ControlSurfaceKind, ControlSurfaceSide, ControlSurfaceSpec};
 use crate::i18n::t;
 use crate::project::{DroneType, Project};
 use crate::ui::panel_kit::tinted_frame;
@@ -109,6 +110,127 @@ impl Viewport {
     fn to_screen_vec(&self, dx_w: f64, dy_w: f64) -> Vec2 {
         Vec2::new((dy_w as f32) * self.scale, -(dx_w as f32) * self.scale)
     }
+}
+
+// ============================================================================
+// KONTROL YÜZEYLERİ (Project::effective_control_surfaces)
+// ============================================================================
+
+/// Firar kenarlı bir yarı yüzeyin (sağ taraf) üstten görünüş planformu, dünya koordinatlarında
+/// [m]. Açıklık oranı, kontrol yüzeyi verisindeki gibi simetri düzleminden (0) uca (1) ölçülür;
+/// hücum kenarı ve veter bu aralıkta doğrusal değişir.
+#[derive(Clone, Copy, Debug)]
+struct HalfPlanform {
+    /// Simetri düzlemindeki hücum kenarı x'i.
+    x_le_root: f64,
+    /// Uçtaki hücum kenarı x'i.
+    x_le_tip: f64,
+    c_root: f64,
+    c_tip: f64,
+    /// Uç y'si (yarı açıklık).
+    half_span: f64,
+    /// Çizimin başladığı en küçük y (ör. gövde kenarı); yüzey bunun içine taşmaz.
+    y_min: f64,
+}
+
+impl HalfPlanform {
+    /// Açıklık oranı `eta`'da (y, hücum kenarı x, yerel veter).
+    fn station(&self, eta: f64) -> (f64, f64, f64) {
+        let y = (eta.clamp(0.0, 1.0) * self.half_span).max(self.y_min);
+        let f = if self.half_span > 0.0 {
+            (y / self.half_span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x_le = self.x_le_root + (self.x_le_tip - self.x_le_root) * f;
+        let c = self.c_root + (self.c_tip - self.c_root) * f;
+        (y, x_le, c)
+    }
+
+    /// Firar kenarındaki bir kontrol yüzeyinin dörtgeni (menteşe iç, menteşe dış, firar dış,
+    /// firar iç); `sign` = +1 sağ, -1 sol taraf.
+    fn te_surface(&self, s: &ControlSurfaceSpec, sign: f64) -> [(f64, f64); 4] {
+        let corner = |eta: f64| {
+            let (y, x_le, c) = self.station(eta);
+            let x_te = x_le - c;
+            (x_te + s.chord_frac * c, x_te, y * sign)
+        };
+        let (h1, t1, y1) = corner(s.span_start);
+        let (h2, t2, y2) = corner(s.span_end);
+        [(h1, y1), (h2, y2), (t2, y2), (t1, y1)]
+    }
+}
+
+/// Bir spec'in çizileceği taraflar: sol/sağ tek taraf, orta yüzey iki taraf (aynalı).
+fn sides(s: &ControlSurfaceSpec) -> &'static [f64] {
+    match s.side {
+        ControlSurfaceSide::Left => &[-1.0],
+        ControlSurfaceSide::Right => &[1.0],
+        ControlSurfaceSide::Center => &[-1.0, 1.0],
+    }
+}
+
+/// `kinds` türündeki geçerli yüzeyleri planform üzerine çizer; çizilen yüzey sayısını döner.
+fn draw_te_surfaces(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    specs: &[ControlSurfaceSpec],
+    kinds: &[ControlSurfaceKind],
+    pl: &HalfPlanform,
+) -> usize {
+    let tk = tk_of(painter);
+    let mut n = 0;
+    for s in specs
+        .iter()
+        .filter(|s| kinds.contains(&s.kind) && s.validate().is_ok())
+    {
+        // Flap kaldırma artırıcıdır, kontrol yüzeyinden ayrı renkte.
+        let color = if s.kind == ControlSurfaceKind::Flap {
+            tk.info
+        } else {
+            tk.warning
+        };
+        for &sign in sides(s) {
+            let pts = pl
+                .te_surface(s, sign)
+                .iter()
+                .map(|&(x, y)| vp.to_screen(x, y))
+                .collect();
+            painter.add(PathShape::convex_polygon(
+                pts,
+                color.gamma_multiply(0.35),
+                Stroke::new(1.0, color),
+            ));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Kontrol yüzeyi göstergesi (sol alt köşe); yalnız en az bir yüzey çizildiyse.
+fn draw_surface_legend(painter: &egui::Painter, rect: Rect, drawn: usize) {
+    if drawn == 0 {
+        return;
+    }
+    let tk = tk_of(painter);
+    let sw = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, rect.bottom() - 18.0),
+        Vec2::new(12.0, 8.0),
+    );
+    painter.rect_filled(sw, 0.0, tk.warning.gamma_multiply(0.35));
+    painter.rect_stroke(
+        sw,
+        0.0,
+        Stroke::new(1.0, tk.warning),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(sw.right() + 6.0, sw.center().y),
+        egui::Align2::LEFT_CENTER,
+        t("schematic_ctrl_surfaces"),
+        FontId::proportional(10.0),
+        tk.warning,
+    );
 }
 
 // ============================================================================
@@ -395,6 +517,25 @@ fn draw_fixed_wing(
     painter.add(PathShape::convex_polygon(r_wing, wing_fill, wing_stroke));
     painter.add(PathShape::convex_polygon(l_wing, wing_fill, wing_stroke));
 
+    // 3. Kontrol yüzeyleri (kanat: kanatçık / elevon / flap)
+    let specs = p.effective_control_surfaces();
+    let wing_pl = HalfPlanform {
+        x_le_root: 0.0,
+        x_le_tip: -x_le_tip,
+        c_root: c_r,
+        c_tip: c_t,
+        half_span: half_b,
+        y_min: d_fuse * 0.5,
+    };
+    use ControlSurfaceKind as K;
+    let mut drawn = draw_te_surfaces(
+        painter,
+        &vp,
+        &specs,
+        &[K::Aileron, K::Elevon, K::Flap],
+        &wing_pl,
+    );
+
     // 4. MAC Çizgisi (Mean Aerodynamic Chord)
     let y_mac = m.wing.y_mac;
     let x_mac_le = -m.wing.x_le_mac;
@@ -448,11 +589,32 @@ fn draw_fixed_wing(
             painter.add(PathShape::convex_polygon(h_pts, tail_fill, tail_stroke));
 
             // Dikey stabilize merkezi omurga
-            let fin_pts = [
-                vp.to_screen(tail_x + 0.05, 0.0),
-                vp.to_screen(tail_x - c_h - 0.02, 0.0),
-            ];
+            let fin_le = tail_x + 0.05;
+            let fin_te = tail_x - c_h - 0.02;
+            let fin_pts = [vp.to_screen(fin_le, 0.0), vp.to_screen(fin_te, 0.0)];
             painter.line_segment([fin_pts[0], fin_pts[1]], Stroke::new(3.0, tk.info));
+
+            // İrtifa dümeni (yatay kuyruk firarı) ve istikamet dümeni (omurganın arka kısmı)
+            let h_pl = HalfPlanform {
+                x_le_root: tail_x,
+                x_le_tip: tail_x,
+                c_root: c_h,
+                c_tip: c_h,
+                half_span: half_bh,
+                y_min: 0.0,
+            };
+            drawn += draw_te_surfaces(painter, &vp, &specs, &[K::Elevator], &h_pl);
+            for r in specs
+                .iter()
+                .filter(|s| s.kind == K::Rudder && s.validate().is_ok())
+            {
+                let hinge = fin_te + r.chord_frac * (fin_le - fin_te);
+                painter.line_segment(
+                    [vp.to_screen(hinge, 0.0), vp.to_screen(fin_te, 0.0)],
+                    Stroke::new(4.0, tk.warning),
+                );
+                drawn += 1;
+            }
         }
         TailKind::VTail => {
             let b_v_proj = (p.s_vtail * 3.5).sqrt().max(0.22) * p.gamma_v_deg.to_radians().cos();
@@ -480,6 +642,17 @@ fn draw_fixed_wing(
             ];
             painter.add(PathShape::convex_polygon(r_vtail, tail_fill, tail_stroke));
             painter.add(PathShape::convex_polygon(l_vtail, tail_fill, tail_stroke));
+
+            // Ruddervatorlar (V-kuyruk panellerinin üstten izdüşümü üzerinde)
+            let v_pl = HalfPlanform {
+                x_le_root: tail_x,
+                x_le_tip: tail_x - 0.06,
+                c_root: c_vt,
+                c_tip: c_vt,
+                half_span: half_bv,
+                y_min: 0.0,
+            };
+            drawn += draw_te_surfaces(painter, &vp, &specs, &[K::Ruddervator], &v_pl);
         }
         TailKind::FlyingWing => {}
     }
@@ -573,6 +746,8 @@ fn draw_fixed_wing(
         &format!("c_r = {:.0} mm", c_r * 1000.0),
         tk.success,
     );
+
+    draw_surface_legend(painter, rect, drawn);
 }
 
 // ============================================================================
@@ -619,26 +794,26 @@ fn draw_flying_wing(painter: &egui::Painter, rect: Rect, p: &Project, m: &Model)
         Stroke::new(1.5, tk.accent),
     ));
 
-    // Elevonlar (Firar kenarında outer %70)
-    let el_in_y = half_b * 0.30;
-    let el_in_te = -(x_le_tip * 0.30) - (c_r + (c_t - c_r) * 0.30);
-    let el_chord = 0.035;
-
-    let el_r = vec![
-        vp.to_screen(el_in_te, el_in_y),
-        vp.to_screen(-x_le_tip - c_t, half_b),
-        vp.to_screen(-x_le_tip - c_t + el_chord, half_b),
-        vp.to_screen(el_in_te + el_chord, el_in_y),
-    ];
-    let el_l = vec![
-        vp.to_screen(el_in_te, -el_in_y),
-        vp.to_screen(-x_le_tip - c_t, -half_b),
-        vp.to_screen(-x_le_tip - c_t + el_chord, -half_b),
-        vp.to_screen(el_in_te + el_chord, -el_in_y),
-    ];
-    let el_stroke = Stroke::new(1.0, tk.warning);
-    painter.add(PathShape::convex_polygon(el_r, body_fill(tk), el_stroke));
-    painter.add(PathShape::convex_polygon(el_l, body_fill(tk), el_stroke));
+    // Kontrol yüzeyleri: elevonlar (ve varsa kanatçık / flap) projenin yüzey verisinden
+    let fw_pl = HalfPlanform {
+        x_le_root: 0.0,
+        x_le_tip: -x_le_tip,
+        c_root: c_r,
+        c_tip: c_t,
+        half_span: half_b,
+        y_min: 0.0,
+    };
+    let drawn = draw_te_surfaces(
+        painter,
+        &vp,
+        &p.effective_control_surfaces(),
+        &[
+            ControlSurfaceKind::Elevon,
+            ControlSurfaceKind::Aileron,
+            ControlSurfaceKind::Flap,
+        ],
+        &fw_pl,
+    );
 
     // Kanat ucu winglet'leri
     let winglet_len = c_t * 1.1;
@@ -686,6 +861,8 @@ fn draw_flying_wing(painter: &egui::Painter, rect: Rect, p: &Project, m: &Model)
         &format!("b = {:.0} mm", b * 1000.0),
         tk.info,
     );
+
+    draw_surface_legend(painter, rect, drawn);
 }
 
 // ============================================================================
@@ -787,4 +964,74 @@ fn draw_np_marker(painter: &egui::Painter, pos: Pos2) {
         FontId::proportional(10.0),
         tk.accent,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wing() -> HalfPlanform {
+        HalfPlanform {
+            x_le_root: 0.0,
+            x_le_tip: -0.1,
+            c_root: 0.3,
+            c_tip: 0.15,
+            half_span: 0.8,
+            y_min: 0.05,
+        }
+    }
+
+    /// Every corner of a surface lies on the planform: the trailing-edge corners on the
+    /// trailing edge, the hinge corners `chord_frac` of the local chord ahead of it.
+    #[test]
+    fn surface_quads_sit_on_the_trailing_edge_of_the_planform() {
+        let pl = wing();
+        let mut p = crate::project::Project::default();
+        p.set_drone_type(crate::project::DroneType::FlyingWing);
+        let mut specs = p.effective_control_surfaces();
+        p.set_drone_type(crate::project::DroneType::FixedWingConventional);
+        specs.extend(p.effective_control_surfaces());
+        assert!(!specs.is_empty());
+        for s in &specs {
+            for &sign in sides(s) {
+                let q = pl.te_surface(s, sign);
+                for (k, &(x, y)) in q.iter().enumerate() {
+                    assert!(y * sign >= pl.y_min - 1e-12 && y.abs() <= pl.half_span + 1e-12);
+                    let (_, x_le, c) = pl.station(y.abs() / pl.half_span);
+                    let x_te = x_le - c;
+                    let want = if k < 2 { x_te + s.chord_frac * c } else { x_te };
+                    assert!((x - want).abs() < 1e-9, "{s:?} corner {k}: {x} vs {want}");
+                    assert!(x <= x_le && x >= x_te - 1e-12);
+                }
+                // Span order: inboard corner first.
+                assert!(q[0].1.abs() <= q[1].1.abs());
+            }
+        }
+    }
+
+    #[test]
+    fn sides_follow_the_spec() {
+        use crate::control_surface::ControlSurfaceSpec as S;
+        let mut s = S {
+            side: ControlSurfaceSide::Left,
+            ..S::default()
+        };
+        assert_eq!(sides(&s), &[-1.0]);
+        s.side = ControlSurfaceSide::Right;
+        assert_eq!(sides(&s), &[1.0]);
+        s.side = ControlSurfaceSide::Center;
+        assert_eq!(sides(&s).len(), 2);
+        // A left aileron is drawn on the left (negative y) half.
+        let q = wing().te_surface(
+            &S {
+                side: ControlSurfaceSide::Left,
+                span_start: 0.5,
+                span_end: 0.9,
+                ..S::default()
+            },
+            -1.0,
+        );
+        assert!(q.iter().all(|&(_, y)| y < 0.0));
+        assert!((q[1].1 + 0.9 * 0.8).abs() < 1e-12);
+    }
 }

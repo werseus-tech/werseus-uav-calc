@@ -2,8 +2,8 @@
 //! Proje düzenlemeleri için geri al / yinele (Ctrl+Z / Ctrl+Y).
 //!
 //! Anlık görüntü tabanlıdır: her kayıt projenin bir JSON kopyasıdır (`Project::to_json`). Kare
-//! döngüsü zaten her karede projeyi serileştirdiği için ek iş yalnızca değişiklik olan karelerde
-//! yapılır. Sürekli düzenlemeler (kaydırıcıyı sürüklemek, bir sayıyı yazmak) tek adımda
+//! döngüsü projeyi her karede serileştirmez: [`ChangeTracker`] önce ucuz bir parmak izine bakar,
+//! tam JSON'u yalnız değişiklik olan karelerde üretir. Sürekli düzenlemeler (kaydırıcıyı sürüklemek, bir sayıyı yazmak) tek adımda
 //! birleştirilir: etkileşim sürerken ya da son değişiklikten bu yana `window` saniye geçmeden
 //! gelen değişiklik yeni adım açmaz. Yığın `cap` kayıtla sınırlıdır; proje açılınca temizlenir.
 use std::collections::VecDeque;
@@ -110,6 +110,70 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.last_edit = None;
+    }
+}
+
+/// Kare başı değişiklik gözlemcisinin sonucu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Observed {
+    /// İlk gözlem (açılış, proje yükleme, geçmiş sıfırlama): karşılaştırılacak önceki durum yok.
+    First,
+    /// Proje bir önceki gözlemden beri değişmedi.
+    Unchanged,
+    /// Proje değişti; `before` bir önceki gözlemdeki JSON anlık görüntüsüdür.
+    Changed { before: String },
+}
+
+/// Projenin kare başında değişip değişmediğini ucuz bir parmak iziyle
+/// ([`crate::project::Project::fingerprint`]) anlar. Tam JSON serileştirmesi yalnız proje
+/// gerçekten değiştiğinde (ya da ilk gözlemde) yapılır; böylece boşta geçen karelerde metin
+/// üretilmez ama geri al yığını yine bir önceki durumun tam anlık görüntüsünü alır.
+#[derive(Clone, Debug, Default)]
+pub struct ChangeTracker {
+    json: String,
+    hash: u64,
+}
+
+impl ChangeTracker {
+    /// Projeyi gözlemler; değiştiyse önceki anlık görüntüyü döndürür ve yenisini saklar.
+    pub fn observe(&mut self, p: &crate::project::Project) -> Observed {
+        let hash = p.fingerprint();
+        if self.json.is_empty() {
+            self.sync_with(p, hash);
+            return Observed::First;
+        }
+        if hash == self.hash {
+            return Observed::Unchanged;
+        }
+        let before = std::mem::take(&mut self.json);
+        self.sync_with(p, hash);
+        Observed::Changed { before }
+    }
+
+    /// Projenin şu anki halini "görüldü" sayar (ör. geri alınan anlık görüntü yüklendiğinde).
+    pub fn sync(&mut self, p: &crate::project::Project) {
+        self.sync_with(p, p.fingerprint());
+    }
+
+    fn sync_with(&mut self, p: &crate::project::Project, hash: u64) {
+        self.json = p.to_json().unwrap_or_default();
+        self.hash = hash;
+    }
+
+    /// Bir sonraki gözlemi yeniden "ilk" yapar (yeni proje, proje açma).
+    pub fn reset(&mut self) {
+        self.json.clear();
+        self.hash = 0;
+    }
+
+    /// Son gözlenen durumun parmak izi (sonuç önbelleklerinin eskiyip eskimediği için).
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
+
+    /// Son gözlenen durumun JSON anlık görüntüsü (boşsa henüz gözlem yok).
+    pub fn json(&self) -> &str {
+        &self.json
     }
 }
 
@@ -224,6 +288,152 @@ mod tests {
         h.record(s("c"), 5.0, None);
         h.clear();
         assert!(!h.can_undo() && !h.can_redo());
+    }
+
+    /// The old frame loop compared full JSON strings; the tracker must flag exactly the same
+    /// frames (changed / unchanged) and hand back the same "before" snapshot.
+    #[test]
+    fn tracker_flags_the_same_frames_as_full_json_comparison() {
+        use crate::project::{DroneType, Project};
+        let mut p = Project::default();
+        let mut t = ChangeTracker::default();
+        assert_eq!(t.observe(&p), Observed::First);
+        assert_eq!(t.json(), p.to_json().unwrap());
+        let mut prev_json = p.to_json().unwrap();
+        // A scripted run of edits, view-only changes and idle frames.
+        let edits: Vec<fn(&mut Project)> = vec![
+            |_| {},
+            |p| p.b += 0.1,
+            |_| {},
+            |p| p.wizard_step = 2,
+            |p| p.name = "renamed".into(),
+            |p| p.b -= 0.1,
+            |p| p.m_payload = 0.35,
+            |p| p.m_payload = 0.35,
+            |p| p.set_drone_type(DroneType::FlyingWing),
+            |p| p.control_surfaces = p.effective_control_surfaces(),
+            |p| p.control_surfaces[0].chord_frac = 0.3,
+            |p| p.v_cr = -0.0,
+            |p| p.v_cr = 0.0,
+            |_| {},
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            edit(&mut p);
+            let cur_json = p.to_json().unwrap();
+            let got = t.observe(&p);
+            if cur_json == prev_json {
+                assert_eq!(got, Observed::Unchanged, "step {i}");
+            } else {
+                assert_eq!(
+                    got,
+                    Observed::Changed {
+                        before: prev_json.clone()
+                    },
+                    "step {i}"
+                );
+            }
+            assert_eq!(t.json(), cur_json, "step {i}");
+            prev_json = cur_json;
+        }
+    }
+
+    #[test]
+    fn tracker_sync_and_reset() {
+        let mut p = crate::project::Project::default();
+        let mut t = ChangeTracker::default();
+        assert_eq!(t.observe(&p), Observed::First);
+        // An undo restores a snapshot and syncs: the next frame is not a new edit.
+        p.b += 0.2;
+        t.sync(&p);
+        assert_eq!(t.observe(&p), Observed::Unchanged);
+        assert_eq!(t.hash(), p.fingerprint());
+        // Opening a project resets: the next observation is a first one, not an edit.
+        t.reset();
+        p.b += 0.2;
+        assert_eq!(t.observe(&p), Observed::First);
+        assert_eq!(t.observe(&p), Observed::Unchanged);
+    }
+
+    #[test]
+    fn fingerprint_follows_saved_content_only() {
+        let a = crate::project::Project::default();
+        let mut b = a.clone();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        b.s += 1e-9;
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        // Every example: the fingerprint agrees with JSON equality, both for two independent
+        // loads of the same file and for a save/load round trip (which may normalise fields).
+        for f in [
+            "fixed_wing_2kg_1600mm.json",
+            "flying_wing_1200mm.json",
+            "hexa_550_x.json",
+            "quad_250_x.json",
+            "quad_275_x.json",
+            "vtol_quadplane.json",
+        ] {
+            let p = crate::project::load_example(f).unwrap();
+            let again = crate::project::load_example(f).unwrap();
+            assert_eq!(p.to_json().unwrap(), again.to_json().unwrap(), "{f}");
+            assert_eq!(p.fingerprint(), again.fingerprint(), "{f}");
+            let q = crate::project::Project::from_json(&p.to_json().unwrap()).unwrap();
+            assert_eq!(
+                p.to_json().unwrap() == q.to_json().unwrap(),
+                p.fingerprint() == q.fingerprint(),
+                "{f}"
+            );
+        }
+    }
+
+    /// Per-frame cost of the change check, old path (pretty JSON + string compare every frame)
+    /// versus the tracker, on an example and on a large project (the example with eight saved
+    /// design variants). Prints the numbers; run with
+    /// `cargo test --lib frame_change_check_cost -- --ignored --nocapture` (ideally with
+    /// `CARGO_PROFILE_DEV_OPT_LEVEL=3`; the release test build does not compile the egui debug
+    /// tests).
+    #[test]
+    #[ignore]
+    fn frame_change_check_cost() {
+        use std::time::Instant;
+        let n = 2000;
+        let per_frame = |t: Instant| t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let mut p = crate::project::load_example("vtol_quadplane.json").unwrap();
+        for size in ["example", "large"] {
+            if size == "large" {
+                for i in 0..8 {
+                    p.b += 0.01;
+                    p.save_variant(&format!("v{i}")).unwrap();
+                }
+            }
+            let json_len = p.to_json().unwrap().len();
+            let mut prev = p.to_json().unwrap();
+            let mut same = 0usize;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                let cur = p.to_json().unwrap_or_default();
+                same += usize::from(cur == prev);
+                prev = cur;
+            }
+            let old_us = per_frame(t0);
+            let mut t = ChangeTracker::default();
+            t.observe(&p);
+            let t1 = Instant::now();
+            for _ in 0..n {
+                same += usize::from(t.observe(&p) == Observed::Unchanged);
+            }
+            let idle_us = per_frame(t1);
+            assert_eq!(same, 2 * n);
+            // A frame right after an edit: fingerprint + one full JSON for the undo snapshot.
+            let t2 = Instant::now();
+            for i in 0..n {
+                p.b += if i % 2 == 0 { 1e-6 } else { -1e-6 };
+                std::hint::black_box(t.observe(&p));
+            }
+            let edit_us = per_frame(t2);
+            eprintln!(
+                "{size} ({json_len} B JSON): old {old_us:.1} us/frame; new idle frame {idle_us:.1} us ({:.0}x less), new edit frame {edit_us:.1} us",
+                old_us / idle_us
+            );
+        }
     }
 
     #[test]
