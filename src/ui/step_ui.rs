@@ -92,7 +92,8 @@ pub fn intro(ui: &mut Ui, title: &str, what_why: &str, help: Option<&str>) {
             .color(tk.text_weak),
     )
     .id_salt(("step_about", title))
-    .default_open(true)
+    // Kapalı başlar: adımın soruları/girdileri hemen görünsün; açıklama isteyene bir tık uzakta.
+    .default_open(false)
     .show(ui, |ui| {
         // `widgets::step_intro` ile aynı içerik; başlık da sarılır (dar sol panelde taşmaz).
         egui::Frame::new()

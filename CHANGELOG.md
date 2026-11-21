@@ -44,6 +44,7 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - **Rüzgâr görünümü**: 3D görünümde rüzgârla akan çizgiler ve rüzgâr tulumu (arazinin arkasında kalanlar gizlenir); göstergede yön, hız ve hamle uyarısı.
 
 ### Changed
+- **Daha sade arayüz:** Basit / Gelişmiş / Uzman seçimi tek açılır menü; 3D görünümün iki satırlık düğmeleri tek satıra indi (görünür: görünüm türü ve Sığdır; kamera, katmanlar, görünüş, ışık ve kaplama "Görünüm" menüsünde; canlandırma, döndürme, Ne Olursa? ve görünümü gizle "…" menüsünde). Tasarım adımları merkezdeki başlıkta tek blok: tıklanınca tüm adımlar listelenir; sol adım listesi varsayılan olarak kapalı ("Adımlar" düğmesiyle açılır). Adım girdileri artık 3D görünümün altında geniş alanda; "Bu adım hakkında" açıklaması kapalı başlar. Sağ analiz paneli "Analiz" düğmesiyle kayarak açılıp kapanır.
 - **Batarya gerilimi artık hücre kimyasının açık devre gerilimi (OCV) eğrisini izler** (LiPo, LiHV, Li-ion NMC, LiFePO4): `V = OCV(SoC) − I·R0`. Uçuş süreleri, eğri üzerinde sabit güçle boşalma ve paket iç direnci kaybıyla hesaplanır. Bu tek kaynak hesaplar, itki eğrileri, görev enerjisi, güç sistemi, uçuş kaydı pil kapasitesi tahmini ve simülatör tarafından kullanılır (simülatördeki doğrusal 0,88–1,14 × anma modeli kaldırıldı). **Sonuçlar değişir**: örnek projelerde (Li-ion P42A) uçuş süreleri %4–7 artar (ör. quad_250_x askı 20,62 → 21,49 dk, fixed_wing_2kg_1600mm seyir 80,49 → 85,14 dk); ayrıntılar ve kaynaklar `docs/accuracy.md` içinde. Eğriler tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir.
 - Güç sistemi sekmesi artık hesaplarla aynı paket iç direncini kullanır (önceden kimyaya göre ayrı bir kestirim vardı).
 - Excel dışa aktarımında uçuş süresi formülüne batarya teslim katsayısı (`k_bat`) eklendi.
@@ -84,6 +85,9 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - "Görevden başla" multirotorda faydalı yük satırının kütlesini güncellemiyordu (MTOW ile ağırlık merkezi farklı kütle kullanıyordu).
 - Rapor paketi grafiklerine geçersiz geometride "NaN" yazılabiliyordu.
 - Linux/macOS'ta CAD iptali yardımcı alt süreçleri de kapatır.
+- "Bana batarya öner" en hafif paketi seçtiği için batarya payı kırmızıya (ör. %9) düşebiliyordu; artık payı yeşil banda (%25-45) yakın paket seçilir ve batarya denge payını veren konuma yerleştirilir. Basit modda görünmeyen "Bataryayı en uygun yere koy" düğmesi batarya bölümüne de eklendi.
+- "Sabit iniş takımı" seçimi yalnız sürüklemeye ekleniyor, 3D görünümde tekerlek çizilmiyordu; artık sabit kanat, uçan kanat ve VTOL'da görünür.
+- Simülatörde dengeli modda tam geri + tam yana levye, uçağı tutunmaya ve sürekli taklaya sokabiliyordu: hücum açısı koruması, dönüşte doğru yatış hızı hesabı, uçan kanatta elevonlarda yatışa öncelik ve dümensiz gövdelerde daha dar yatış/yunuslama sınırı eklendi.
 
 ### Bilinen sınırlar
 - Batarya OCV eğrileri tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir; LiHV için yayımlanmış tablo kullanılmadı, LiPo eğrisi 4,35 V'a uzatıldı (varsayım). Yüksek akımda teslim edilen enerji birkaç % iyimser olabilir.

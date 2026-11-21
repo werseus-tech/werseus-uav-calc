@@ -329,10 +329,24 @@ impl Autopilot {
         let v_d = v.max(3.0);
 
         // --- Commands
-        let mut phi_cmd = deadband(inp.roll) * FW_MAX_BANK;
+        // Dümensiz (uçan kanat) gövdede yön kararlılığı zayıf: dik dönüşte yan kayma büyüyüp
+        // yalpa salınımına giriyor. Dengeli modda yatış ve yunuslama sınırı daha dar tutulur.
+        let rudderless = wa.cn_dr <= 1e-4;
+        let (max_bank, max_pitch) = if rudderless {
+            (0.52, 0.30) // 30° / 17°
+        } else {
+            (FW_MAX_BANK, FW_MAX_PITCH)
+        };
+        let mut phi_cmd = deadband(inp.roll) * max_bank;
         let airborne = !c.on_ground && c.agl > 0.5;
         let pitch_stick = deadband(inp.pitch);
         let gamma_from = |vz: f64| (vz / v).clamp(-0.5, 0.5).asin();
+        // Tutunma koruması: kanat hücum açısını tutunma açısının ~%85'inin altında tut. Hedef
+        // yunuslama "tırmanma açısı + hücum açısı" ile kurulurken ham hücum açısı kullanılırsa
+        // tutunma sonrası büyüyen açı burnu daha da kaldırıp kendini besleyen taklaya yol açıyordu.
+        let alpha_safe = 0.85 * wa.alpha_stall.max(0.1);
+        let alpha_w = c.alpha + wa.i_w;
+        let alpha_c = c.alpha.clamp(-0.2, alpha_safe - wa.i_w);
         let mut theta_cmd = if c.failsafe {
             phi_cmd = 0.0;
             self.fw_alt_hold = None;
@@ -340,27 +354,42 @@ impl Autopilot {
                 0.07
             } else {
                 let gamma = (-0.08 + 0.02 * (c.airspeed - 1.4 * vs)).clamp(-0.4, 0.05);
-                gamma + c.alpha
+                gamma + alpha_c
             }
         } else if vtol && c.phase == VtolPhase::BackTransition {
             self.fw_alt_hold.get_or_insert(c.agl);
             let h = self.fw_alt_hold.unwrap_or(c.agl);
-            gamma_from((0.5 * (h - c.agl)).clamp(-2.0, 2.0)) + c.alpha
+            gamma_from((0.5 * (h - c.agl)).clamp(-2.0, 2.0)) + alpha_c
         } else if pitch_stick == 0.0 && airborne && c.airspeed > 1.1 * vs {
             let h = *self.fw_alt_hold.get_or_insert(c.agl);
             let vz_des = (0.5 * (h - c.agl)).clamp(-3.0, 3.0);
-            gamma_from(vz_des) + c.alpha
+            gamma_from(vz_des) + alpha_c
         } else {
             self.fw_alt_hold = None;
-            pitch_stick * FW_MAX_PITCH
+            pitch_stick * max_pitch
         };
-        theta_cmd = theta_cmd.clamp(-FW_MAX_PITCH, FW_MAX_PITCH);
+        theta_cmd = theta_cmd.clamp(-max_pitch, max_pitch);
+        if airborne && alpha_w.is_finite() {
+            // Hücum açısı sınırını aşmayacak en büyük yunuslama; aşıldıysa kanatları da düzle.
+            theta_cmd = theta_cmd
+                .min(theta + (alpha_safe - alpha_w))
+                .max(-max_pitch);
+            if alpha_w > alpha_safe {
+                let k = ((alpha_w - alpha_safe) / (0.15 * wa.alpha_stall.max(0.1))).clamp(0.0, 1.0);
+                phi_cmd *= 1.0 - k;
+            }
+        }
         if vtol && c.phase == VtolPhase::BackTransition {
             phi_cmd = 0.0;
         }
 
         // --- Roll (dynamic inversion of the roll axis)
-        let p_des = (3.5 * (phi_cmd - phi)).clamp(-2.5, 2.5);
+        // İstenen yatış açısı değişimi gövde yuvarlanma hızına çevrilir:
+        // phi_dot = p + (q sin(phi) + r cos(phi)) tan(theta). Tırmanan dönüşte ikinci terim yatışı
+        // kendiliğinden artırıyor, düzeltilmezse yatış sınırı aşılıp tutunmaya gidiliyordu.
+        let phi_dot_des = (3.5 * (phi_cmd - phi)).clamp(-2.5, 2.5);
+        let coupling = (w.y * phi.sin() + w.z * phi.cos()) * theta.tan().clamp(-3.0, 3.0);
+        let p_des = (phi_dot_des - coupling).clamp(-3.0, 3.0);
         let ph = w.x * wa.b / (2.0 * v_d);
         let cl_cmd = i.ixx * 8.0 * (p_des - w.x) / (qs * wa.b) - wa.clp * ph;
         let aileron = cl_cmd / (wa.clda.max(1e-4) * DELTA_MAX);
@@ -411,6 +440,17 @@ impl Autopilot {
         } else {
             0.0
         };
+        // Elevonlu uçan kanatta yunuslama ve yatış aynı yüzeyi paylaşır: tam geri levyede
+        // yüzeyler yunuslamaya doyup yatışa pay kalmıyor, yatış sınırı aşılıp tutunmalı vrilleye
+        // giriliyordu. Yatışa öncelik ver (yunuslamaya en az %20 pay bırakarak).
+        let (elevator, aileron) =
+            if wa.mixing == super::vehicle::Mixing::Elevon && aileron.is_finite() {
+                let a = aileron.clamp(-0.8, 0.8);
+                let room = 1.0 - a.abs();
+                (elevator.clamp(-room, room), a)
+            } else {
+                (elevator, aileron)
+            };
         Surfaces {
             elevator,
             aileron,

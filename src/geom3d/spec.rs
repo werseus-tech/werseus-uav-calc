@@ -525,7 +525,8 @@ fn fixed_wing(
 
     let want_wheels = match opt.wheels_override {
         Some(w) => w,
-        None => !flying && !vtol,
+        // Önizleme: Aerodinamik adımındaki "Sabit iniş takımı" seçimi (sürüklemeye de eklenen).
+        None => p.aero_simple.externals.gear,
     };
     if want_wheels {
         let r_prop = pos_or(p.d_prop, 0.02, 0.25) * 0.5;
@@ -1498,12 +1499,36 @@ mod tests {
         assert!(b.z - a.z > 0.05 * s.c_root);
     }
 
+    fn scene_with_gear(dt: DroneType, gear: bool) -> crate::geom3d::Scene {
+        let mut p = Project::default();
+        p.set_drone_type(dt);
+        p.aero_simple.externals.gear = gear;
+        let m = eval(&p);
+        build(&from_project(&p, &m, &ViewOptions::default()))
+    }
+
+    /// Önizlemede iniş takımı Aerodinamik adımındaki "Sabit iniş takımı" seçimini izler
+    /// (eskiden seçim yalnız sürüklemeye ekleniyor, 3D'de hiç görünmüyordu).
+    #[test]
+    fn gear_checkbox_controls_preview_wheels() {
+        for dt in [
+            DroneType::FixedWingConventional,
+            DroneType::FlyingWing,
+            DroneType::VtolQuadplane,
+        ] {
+            let on = scene_with_gear(dt, true);
+            assert!(on.part(PartKind::Wheel).is_some(), "{dt:?}");
+            let off = scene_with_gear(dt, false);
+            assert!(off.part(PartKind::Wheel).is_none(), "{dt:?}");
+        }
+    }
+
     #[test]
     fn gear_follows_vehicle_type() {
-        let (_, conv) = scene_of(DroneType::FixedWingConventional);
+        let conv = scene_with_gear(DroneType::FixedWingConventional, true);
         assert!(conv.part(PartKind::Gear).is_some());
         assert!(conv.part(PartKind::Wheel).is_some());
-        let (_, fw) = scene_of(DroneType::FlyingWing);
+        let fw = scene_with_gear(DroneType::FlyingWing, false);
         assert!(fw.part(PartKind::Gear).is_none());
         let (_, mr) = scene_of(DroneType::Multirotor);
         assert!(mr.part(PartKind::Gear).is_some());

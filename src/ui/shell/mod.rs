@@ -47,7 +47,7 @@ pub struct ShellState {
     /// Son açılan sekme (fazı otomatik açmak için).
     pub last_tab: Option<Tab>,
     /// Son karede sol/sağ panelin dış dikdörtgeni (taşma testleri ve hata ayıklama için).
-    /// `left_inputs`: sol paneldeki adım girdileri kutusu.
+    /// `center_inputs`: merkezdeki adım girdileri alanı.
     pub panel_rects: PanelRects,
 }
 
@@ -56,7 +56,7 @@ pub struct ShellState {
 pub struct PanelRects {
     pub left: Option<egui::Rect>,
     pub right: Option<egui::Rect>,
-    pub left_inputs: Option<egui::Rect>,
+    pub center_inputs: Option<egui::Rect>,
     /// Çalışma alanı başlığındaki "İleri" düğmesi.
     pub next_button: Option<egui::Rect>,
 }
@@ -301,28 +301,46 @@ impl App {
                     self.help_menu(ui);
                 }
                 ui.separator();
+                // Mod seçimi tek açılır menü (üç ayrı düğme yerine).
                 let mut level = self.project.ui_level;
-                if components::segmented(
-                    ui,
-                    &mut level,
-                    &[
-                        (
-                            UiLevel::Simple,
-                            t("ui.level.simple"),
-                            t("ui.level.simple_tip"),
-                        ),
-                        (
-                            UiLevel::Advanced,
-                            t("ui.level.advanced"),
-                            t("ui.level.advanced_tip"),
-                        ),
-                        (
-                            UiLevel::Expert,
-                            t("ui.level.expert"),
-                            t("ui.level.expert_tip"),
-                        ),
-                    ],
-                ) {
+                let levels = [
+                    (
+                        UiLevel::Simple,
+                        t("ui.level.simple"),
+                        t("ui.level.simple_tip"),
+                    ),
+                    (
+                        UiLevel::Advanced,
+                        t("ui.level.advanced"),
+                        t("ui.level.advanced_tip"),
+                    ),
+                    (
+                        UiLevel::Expert,
+                        t("ui.level.expert"),
+                        t("ui.level.expert_tip"),
+                    ),
+                ];
+                let current = levels
+                    .iter()
+                    .find(|(l, _, _)| *l == level)
+                    .map_or("", |(_, name, _)| *name);
+                let mut picked = false;
+                egui::ComboBox::from_id_salt("ui_level_combo")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (l, name, tip) in levels {
+                            if ui
+                                .selectable_value(&mut level, l, name)
+                                .on_hover_text(tip)
+                                .changed()
+                            {
+                                picked = true;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("ui.level.combo_tip"));
+                if picked && level != self.project.ui_level {
                     self.project.set_ui_level(level);
                     if !Tab::tabs_for_level(self.project.drone_type, level).contains(&self.tab) {
                         self.tab = Tab::Mission;
@@ -645,31 +663,6 @@ impl App {
                     }
                 }
 
-                let screen = super::steps::current_screen(&self.project, self.tab);
-                if super::steps::has_inputs(screen) {
-                    ui.add_space(space::M);
-                    let simple_step = active_step(&self.project, self.tab);
-                    let lib = &self.lib;
-                    let resp = egui::Frame::new()
-                        .fill(tk.surface)
-                        .stroke(egui::Stroke::new(1.0, tk.border))
-                        .corner_radius(theme::corner(radius::M))
-                        .inner_margin(theme::margin(space::S + 2.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(t("ui.left.inputs"))
-                                    .size(font::CAPTION)
-                                    .strong()
-                                    .color(tk.text_weak),
-                            );
-                            let p = &mut self.project;
-                            super::step_ui::fixed_width(ui, |ui| {
-                                super::steps::left_panel(ui, screen, simple_step, p, model, lib);
-                            });
-                        });
-                    self.shell.panel_rects.left_inputs = Some(resp.response.rect);
-                }
                 ui.add_space(space::L);
                 let _ = act;
             });
@@ -1120,12 +1113,44 @@ impl App {
                     );
                 }
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(self.tab.label())
-                            .size(font::HEADING)
-                            .strong()
-                            .color(tk.text),
-                    );
+                    // Geçerli adım tek blok: tıklanınca tüm adımların listesi açılır.
+                    let title = RichText::new(self.tab.label())
+                        .size(font::HEADING)
+                        .strong()
+                        .color(tk.text);
+                    let mut go: Option<_> = None;
+                    // Açılır kutu: ok işaretini egui çizer (fontta ok glifi yok).
+                    egui::ComboBox::from_id_salt("step_list_combo")
+                        .selected_text(title)
+                        .show_ui(ui, |ui| {
+                            ui.set_min_width(240.0);
+                            for sec in nav::nav_sections(&self.project, model, self.tab) {
+                                ui.label(
+                                    RichText::new(sec.title)
+                                        .size(font::CAPTION)
+                                        .strong()
+                                        .color(tk.text_weak),
+                                );
+                                for e in &sec.entries {
+                                    let label = format!("{}. {}", e.number, e.title);
+                                    let r = ui.add_enabled(
+                                        e.clickable,
+                                        egui::Button::selectable(e.selected, label),
+                                    );
+                                    if r.clicked() {
+                                        go = Some(e.target);
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(t("ui.step.list_tip"));
+                    if let Some(target) = go {
+                        let mut tab = self.tab;
+                        nav::select(&mut self.project, &mut tab, model, target);
+                        self.tab = tab;
+                    }
                     components::badge(ui, components::Status::Info, self.project.ui_level.label());
                     if self.tab == Tab::Optimizer {
                         components::badge(ui, components::Status::Neutral, t("ui.nav.optional"))
@@ -1233,8 +1258,20 @@ impl App {
         if needs.inputs {
             let screen = super::steps::current_screen(&self.project, self.tab);
             let simple_step = active_step(&self.project, self.tab);
-            components::section::section_header(ui, t("ui.left.inputs"));
-            super::steps::left_panel(ui, screen, simple_step, &mut self.project, model, &self.lib);
+            // Geniş merkezde okunaklı kalsın diye girdi sütunu en çok ~760 px.
+            let resp = ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(760.0));
+                components::section::section_header(ui, t("ui.left.inputs"));
+                super::steps::left_panel(
+                    ui,
+                    screen,
+                    simple_step,
+                    &mut self.project,
+                    model,
+                    &self.lib,
+                );
+            });
+            self.shell.panel_rects.center_inputs = Some(resp.response.rect);
         }
         if needs.results {
             self.step_results(ui, model, act);
@@ -1398,7 +1435,9 @@ impl App {
         let screen = super::steps::current_screen(&self.project, self.tab);
         let needs = CenterNeeds {
             slot: super::steps::center_slot(screen),
-            inputs: super::steps::has_inputs(screen) && (!lay.show_left || lay.left_rail),
+            // Adım girdileri her zaman merkezde, görünümün altındaki geniş alanda (sol panelin
+            // dibinde kalıp gözden kaçıyordu).
+            inputs: super::steps::has_inputs(screen),
             results: super::steps::has_inputs(screen) && !lay.show_right,
         };
         let side_frame = egui::Frame::new()
@@ -1422,14 +1461,24 @@ impl App {
             });
             self.shell.panel_rects.left = Some(resp.response.rect);
         }
-        if lay.show_right {
-            let resp = egui::Panel::right("shell_right")
-                .resizable(true)
-                .default_size(layout::RIGHT_DEFAULT.min(lay.right_max))
-                .size_range(layout::RIGHT_MIN..=lay.right_max)
-                .frame(side_frame)
-                .show(ui, |ui| self.shell_right_panel(ui, model, &mut act));
-            self.shell.panel_rects.right = Some(resp.response.rect);
+        // Sağ panel kayarak açılıp kapanır ("Analiz" düğmesi); tamamen kapalıyken yer kaplamaz.
+        let mut right_expanded = lay.show_right;
+        if let Some(resp) = egui::Panel::right("shell_right")
+            .resizable(true)
+            .default_size(layout::RIGHT_DEFAULT.min(lay.right_max))
+            .size_range(layout::RIGHT_MIN..=lay.right_max)
+            .frame(side_frame)
+            .show_collapsible(ui, &mut right_expanded, |ui| {
+                self.shell_right_panel(ui, model, &mut act)
+            })
+        {
+            if lay.show_right {
+                self.shell.panel_rects.right = Some(resp.response.rect);
+            }
+        }
+        if lay.show_right && !right_expanded {
+            // Kullanıcı kenarı sürükleyerek kapattı.
+            self.shell.prefs.right_open = false;
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(tk.bg))

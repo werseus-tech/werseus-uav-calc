@@ -144,15 +144,24 @@ pub struct BatteryRec {
     pub meets_target: bool,
 }
 
-/// Verilen hedef süreye göre en hafif uygun kütüphane paketini bulur: kütüphanedeki her hücre için
+/// Verilen hedef süreye göre uygun kütüphane paketini bulur: kütüphanedeki her hücre için
 /// 2-6S × 1-8P kombinasyonları mevcut projede `evaluate` ile denenir; akım sınırı aşılmayan ve
-/// batarya payı <%55 olan adaylar arasından hedefi sağlayan en hafifi seçilir. Hedef sağlanamazsa
-/// en uzun süreyi veren akım-uygun paket döner (`meets_target = false`). Formüller değişmez.
+/// batarya payı <%55 olan adaylar arasından hedefi sağlayanlar şu sırayla seçilir: önce batarya
+/// payı en iyi derecede olan (%25-45 yeşil, sonra %15-55 orta), sonra en hafif. Böylece hedefi
+/// "geçen" ama payı kırmızıya düşüren çok küçük paketler seçilmez (denge için batarya konumu
+/// arayüzde ayrıca `stability::apply_battery_shift` ile ayarlanır). Hedef sağlanamazsa en uzun süreyi veren
+/// akım-uygun paket döner (`meets_target = false`). Formüller değişmez.
 pub fn recommend_battery(p: &Project, lib: &Library, target_min: f64) -> Option<BatteryRec> {
     let mr = p.drone_type == DroneType::Multirotor;
     let mut trial = p.clone();
     trial.battery_source = crate::calc::custom_battery::BatterySourceKind::Library;
-    let mut best_meet: Option<BatteryRec> = None;
+    // Batarya payı derecesi; küçük olan daha iyi.
+    let rank = |r: Rating| match r {
+        Rating::Good => 0u8,
+        Rating::Ok => 1,
+        Rating::Bad => 2,
+    };
+    let mut best_meet: Option<(u8, BatteryRec)> = None;
     let mut best_any: Option<BatteryRec> = None;
     for cell in &lib.cells {
         for s in 2..=6u32 {
@@ -176,9 +185,11 @@ pub fn recommend_battery(p: &Project, lib: &Library, target_min: f64) -> Option<
                 if !end.is_finite() || !current_ok || mtow <= 0.0 {
                     continue;
                 }
-                if m.weight.m_battery / mtow > 0.55 {
+                let frac = m.weight.m_battery / mtow;
+                if frac > 0.55 {
                     continue;
                 }
+                let tier = rank(battery_fraction_rating(frac));
                 let rec = BatteryRec {
                     cell_name: cell.name.clone(),
                     n_series: s,
@@ -189,13 +200,16 @@ pub fn recommend_battery(p: &Project, lib: &Library, target_min: f64) -> Option<
                     meets_target: end >= target_min,
                 };
                 if rec.meets_target {
-                    let better = best_meet.as_ref().is_none_or(|b| {
-                        rec.pack_mass_kg < b.pack_mass_kg - 1e-9
-                            || ((rec.pack_mass_kg - b.pack_mass_kg).abs() <= 1e-9
-                                && rec.n_series * rec.n_parallel < b.n_series * b.n_parallel)
+                    let better = best_meet.as_ref().is_none_or(|(bt, b)| {
+                        tier < *bt
+                            || (tier == *bt
+                                && (rec.pack_mass_kg < b.pack_mass_kg - 1e-9
+                                    || ((rec.pack_mass_kg - b.pack_mass_kg).abs() <= 1e-9
+                                        && rec.n_series * rec.n_parallel
+                                            < b.n_series * b.n_parallel)))
                     });
                     if better {
-                        best_meet = Some(rec.clone());
+                        best_meet = Some((tier, rec.clone()));
                     }
                 }
                 if best_any
@@ -207,7 +221,7 @@ pub fn recommend_battery(p: &Project, lib: &Library, target_min: f64) -> Option<
             }
         }
     }
-    best_meet.or(best_any)
+    best_meet.map(|(_, r)| r).or(best_any)
 }
 
 /// Öneriyi projeye yazar (kütüphane kaynağı).
@@ -276,6 +290,37 @@ mod tests {
         let f = |d: &Derived| d.iter().find(|(x, _)| *x == Field::FuseTail).unwrap().1;
         assert!(f(&a(Budget::Small)) < f(&a(Budget::Medium)));
         assert!(f(&a(Budget::Medium)) < f(&a(Budget::Large)));
+    }
+
+    /// Kısa hedefte en küçük paket kütlenin %9'u gibi kırmızı bir paya düşüyordu; öneri artık
+    /// payı kırmızıya düşürmemeli, bataryayı yerleştirince statik marj da kararsız kalmamalı.
+    #[test]
+    fn battery_recommendation_keeps_fraction_and_balance_out_of_red() {
+        let lib = Library::embedded();
+        for mut p in [
+            Project::default(),
+            crate::project::load_example("vtol_quadplane.json").unwrap(),
+        ] {
+            let rec = recommend_battery(&p, &lib, 20.0).expect("öneri");
+            assert!(rec.meets_target, "{:?}", p.drone_type);
+            apply_battery(&mut p, &rec);
+            let m = evaluate(&p, &lib);
+            let frac = m.weight.m_battery / m.weight.m_mtow;
+            assert_ne!(
+                battery_fraction_rating(frac),
+                Rating::Bad,
+                "{:?}: pay {frac}",
+                p.drone_type
+            );
+            super::super::stability::apply_battery_shift(&mut p.components, &m.stab);
+            let m2 = evaluate(&p, &lib);
+            assert!(
+                m2.stab.sm >= 0.0,
+                "{:?}: yerleştirme sonrası SM {}",
+                p.drone_type,
+                m2.stab.sm
+            );
+        }
     }
 
     #[test]

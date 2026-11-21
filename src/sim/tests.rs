@@ -1180,3 +1180,48 @@ fn control_surface_size_scales_the_simulator_like_the_authority_estimate() {
         roll(&base_w)
     );
 }
+
+/// Tam gazda hızlanıp levyeyi tam geri + tam yana tutmak, dengeli modda sürekli takla
+/// (360°) attırmamalı: yunuslama ve yatış açıları sınırlı kalmalı.
+#[test]
+fn stabilized_full_pull_and_roll_does_not_loop() {
+    for s in [Sample::FixedWing, Sample::FlyingWing, Sample::Vtol] {
+        for roll in [1.0, -1.0] {
+            let mut sim = sim(s, StartPosition::Air);
+            sim.mode = ControlMode::Stabilized;
+            if matches!(s, Sample::Vtol) && sim.phase != VtolPhase::Cruise {
+                sim.toggle_transition();
+                for _ in 0..(30.0 / DT) as usize {
+                    sim.step();
+                    if sim.phase == VtolPhase::Cruise {
+                        break;
+                    }
+                }
+            }
+            sim.input.throttle = 1.0;
+            run(&mut sim, 6.0);
+            sim.input.pitch = 1.0;
+            sim.input.roll = roll;
+            let (mut max_pitch, mut max_roll, mut max_alpha) = (0.0f64, 0.0f64, 0.0f64);
+            for _ in 0..(15.0 / DT) as usize {
+                sim.step();
+                if sim.is_crashed() {
+                    break;
+                }
+                max_pitch = max_pitch.max(sim.telemetry.pitch.abs());
+                max_roll = max_roll.max(sim.telemetry.roll.abs());
+                max_alpha = max_alpha.max(sim.telemetry.alpha.abs());
+            }
+            assert!(
+                max_pitch.to_degrees() < 50.0
+                    && max_roll.to_degrees() < 70.0
+                    && max_alpha.to_degrees() < 20.0
+                    && !sim.is_crashed(),
+                "{s:?} roll {roll}: pitch {:.0}, roll {:.0}, alpha {:.0}",
+                max_pitch.to_degrees(),
+                max_roll.to_degrees(),
+                max_alpha.to_degrees()
+            );
+        }
+    }
+}

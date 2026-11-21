@@ -29,10 +29,13 @@ fn run(app: &mut App, ctx: &egui::Context, size: egui::Vec2, frames: usize) -> M
         interactive: Vec::new(),
         draggable: Vec::new(),
     };
+    // Saat ölçümler arasında ileri akar (geri gitmez); sağ panelin kayma animasyonu gibi kısa
+    // geçişler bir karede biter, böylece ölçülen konum son konumdur.
+    let t0 = ctx.input(|i| i.time);
     for i in 0..frames {
         let mut input = egui::RawInput::default();
         input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), size));
-        input.time = Some(i as f64 * 0.016);
+        input.time = Some(t0 + (i + 1) as f64 * 0.25);
         let mut out = ctx.run_ui(input, |ui| app.frame_ui(ui));
         out.textures_delta.clear();
         last.shapes = out.shapes;
@@ -58,7 +61,7 @@ fn run(app: &mut App, ctx: &egui::Context, size: egui::Vec2, frames: usize) -> M
     last
 }
 
-/// Sol paneldeki girdi kutusunda gerçek bir girdi var mı? Sürüklenebilen bir denetim (sayı kutusu,
+/// Merkezdeki girdi alanında gerçek bir girdi var mı? Sürüklenebilen bir denetim (sayı kutusu,
 /// kaydırıcı, metin kutusu) ya da dar bir tıklanabilir denetim (seçenek etiketi, düğme, onay
 /// kutusu). Tam genişlikteki tıklanabilir şeyler (katlanabilir başlıklar) sayılmaz.
 fn has_real_input(inputs: Rect, m: &Measured) -> bool {
@@ -126,6 +129,8 @@ fn app_for(dt: DroneType, ctx: &egui::Context) -> App {
     // egui only has `Style::debug` with debug assertions.
     #[cfg(debug_assertions)]
     ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = true);
+    // Sol adım listesi (isteğe bağlı panel) da taşma için ölçülsün.
+    app.shell.prefs.left_open = true;
     let n = wizard::steps_for(dt).len();
     app.project.step_states = vec![WizardStepState::Completed; n];
     app
@@ -174,9 +179,9 @@ fn check_frame(app: &mut App, ctx: &egui::Context, size: egui::Vec2, tag: &str) 
 
 /// Her tür × rehberli sekme × {Basit, Gelişmiş} × {1280, 1600, 1920} px: panik yok, sol ve
 /// sağ panelde hiçbir şekil/widget panelden taşmıyor, panel kaymıyor ve girdi olan sekmelerde
-/// sol panelde en az bir gerçek (etkileşimli) girdi var.
+/// merkezdeki girdi alanında en az bir gerçek (etkileşimli) girdi var.
 #[test]
-fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
+fn every_step_fits_panels_and_has_center_inputs_for_every_type_mode_and_width() {
     for dt in DroneType::ALL {
         for level in [UiLevel::Simple, UiLevel::Advanced] {
             for width in [1280.0_f32, 1600.0, 1920.0] {
@@ -203,12 +208,12 @@ fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
                     let inputs = app
                         .shell
                         .panel_rects
-                        .left_inputs
-                        .unwrap_or_else(|| panic!("{tag}: girdi kutusu yok"));
+                        .center_inputs
+                        .unwrap_or_else(|| panic!("{tag}: girdi alanı yok"));
                     let m = run(&mut app, &ctx, size, 1);
                     assert!(
                         has_real_input(inputs, &m),
-                        "{tag}: sol panelde etkileşimli girdi yok"
+                        "{tag}: merkezde etkileşimli girdi yok"
                     );
                     assert_eq!(app.tab, tab, "{tag}: sekme korunmalı");
                 }

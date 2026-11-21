@@ -407,7 +407,15 @@ fn battery_section(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library) {
         let txt = match wgt::recommend_battery(p, lib, target) {
             Some(r) => {
                 wgt::apply_battery(p, &r);
-                tf(
+                // Paket değişince ağırlık merkezi kayar; Basit modda Stabilite adımı görünmediği
+                // için bataryayı burada hedef denge payını veren konuma da yerleştir.
+                let mut placed = false;
+                if p.drone_type != DroneType::Multirotor {
+                    let m2 = crate::calc::evaluate(p, lib);
+                    placed = m2.stab.batt_row.is_some() && m2.stab.batt_x_shift.is_finite();
+                    stb::apply_battery_shift(&mut p.components, &m2.stab);
+                }
+                let mut msg = tf(
                     if r.meets_target {
                         "simple.weight.battery_rec"
                     } else {
@@ -420,7 +428,12 @@ fn battery_section(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library) {
                         fmt(r.endurance_min, 0),
                         fmt(r.pack_mass_kg * 1000.0, 0),
                     ],
-                )
+                );
+                if placed {
+                    msg.push(' ');
+                    msg.push_str(t("simple.weight.battery_placed"));
+                }
+                msg
             }
             None => t("simple.weight.battery_none").to_string(),
         };
@@ -428,6 +441,29 @@ fn battery_section(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library) {
     }
     if let Some(txt) = ui.ctx().data(|d| d.get_temp::<String>(id)) {
         ui.add(egui::Label::new(RichText::new(txt).strong()).wrap());
+    }
+    // Basit modda Stabilite adımı yok: bataryayı dengeye yerleştirme düğmesi burada da olsun.
+    if p.drone_type != DroneType::Multirotor && m.inputs_ok && m.stab.batt_row.is_some() {
+        if let Some(mv) = stb::battery_move(m.stab.batt_x_shift) {
+            text(
+                ui,
+                &tf(
+                    if mv.backward {
+                        "simple.stab.batt_back"
+                    } else {
+                        "simple.stab.batt_fwd"
+                    },
+                    &[fmt(mv.mm, 0)],
+                ),
+            );
+            if ui
+                .button(t("simple.stab.batt_btn"))
+                .on_hover_text(t("simple.stab.batt_btn.desc"))
+                .clicked()
+            {
+                stb::apply_battery_shift(&mut p.components, &m.stab);
+            }
+        }
     }
     // Ham değerler bölümündeki aynı batarya alanlarıyla kimlik çakışmasın diye ayrı kapsam.
     ui.push_id("simple_battery", |ui| {

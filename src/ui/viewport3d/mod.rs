@@ -18,7 +18,7 @@ use crate::project::{DroneType, Project};
 use crate::ui::components::format::fmt_length_m;
 #[cfg(test)]
 use crate::ui::components::format::fmt_mass_kg;
-use crate::ui::components::{segmented, toggle_chip, tool_button};
+use crate::ui::components::{segmented, tool_button};
 use crate::ui::theme::{self, Tokens, font, radius, space};
 use camera::{OrbitCamera, Preset, Projection};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
@@ -633,7 +633,7 @@ pub fn show(
     let mut fit_req = false;
     let avail_w = ui.available_width();
     let aspect_guess = (avail_w / ui.available_height().max(1.0)).max(0.2);
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::S - 2.0;
         let mut mode = shown;
         let mut opts = vec![
@@ -672,128 +672,149 @@ pub fn show(
         }
         if shown == ViewMode::Model3d {
             ui.separator();
-            let mut cur = st.current_preset();
-            let before = cur;
-            segmented(
-                ui,
-                &mut cur,
-                &[
-                    (Some(Preset::Iso), t("ui.view.iso"), t("ui.view.iso_tip")),
-                    (Some(Preset::Top), t("ui.view.top"), ""),
-                    (Some(Preset::Front), t("ui.view.front"), ""),
-                    (Some(Preset::Side), t("ui.view.side"), ""),
-                ],
-            );
-            if cur != before {
-                preset_req = cur;
-            }
+            // Tek satır: sık kullanılan "Sığdır" görünür; kamera, katmanlar ve görünüş tek
+            // "Görünüm" menüsünde, canlandırma ve diğerleri "⋯" menüsünde (iki satır düğme yerine).
             if tool_button(ui, t("ui.view.fit"), t("ui.view.fit_tip")).clicked() {
                 fit_req = true;
             }
-            let mut ortho = st.cam.projection == Projection::Orthographic;
-            if toggle_chip(ui, &mut ortho, t("ui.view.ortho"), t("ui.view.ortho_tip")).changed() {
-                let pr = if ortho {
-                    Projection::Orthographic
-                } else {
-                    Projection::Perspective
-                };
-                st.cam.projection = pr;
-                if let Some(g) = st.goal.as_mut() {
-                    g.projection = pr;
-                }
-            }
-            ui.separator();
-            toggle_chip(ui, &mut st.show_cg, t("ui.view.cg"), t("ui.view.cg_tip"));
-            toggle_chip(
-                ui,
-                &mut st.show_props,
-                t("ui.view.props"),
-                t("ui.view.props_tip"),
-            );
-            toggle_chip(ui, &mut st.show_grid, t("ui.view.grid"), "");
-            toggle_chip(ui, &mut st.show_diagnostics, t("view3d.diag_toggle"), "");
-            toggle_chip(
-                ui,
-                &mut st.show_flow,
-                t("ui.view.flow"),
-                t("ui.view.flow_tip"),
-            );
-            ui.separator();
-            segmented(
-                ui,
-                &mut st.style,
-                &[
-                    (
-                        DisplayStyle::Solid,
-                        t("ui.view.style_solid"),
-                        t("ui.view.style_solid_tip"),
-                    ),
-                    (
-                        DisplayStyle::Structure,
-                        t("ui.view.style_structure"),
-                        t("ui.view.style_structure_tip"),
-                    ),
-                    (
-                        DisplayStyle::Exploded,
-                        t("ui.view.style_exploded"),
-                        t("ui.view.style_exploded_tip"),
-                    ),
-                ],
-            );
-            ui.separator();
-            egui::ComboBox::from_id_salt("viewport_livery")
-                .width(86.0)
-                .selected_text(st.livery.label())
+            // Açılır kutu görünümü (ok işaretini egui çizer; fontta ok glifi yok).
+            egui::ComboBox::from_id_salt("viewport_view_menu")
+                // Birden çok ayar art arda değiştirilebilsin: yalnız dışarı tıklayınca kapanır.
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .selected_text(t("ui.view.menu"))
+                .width(96.0)
                 .show_ui(ui, |ui| {
+                    ui.set_min_width(190.0);
+                    ui.label(
+                        RichText::new(t("ui.view.sec_camera"))
+                            .size(font::CAPTION)
+                            .strong(),
+                    );
+                    let cur = st.current_preset();
+                    ui.horizontal(|ui| {
+                        for (pr, label) in [
+                            (Preset::Iso, t("ui.view.iso")),
+                            (Preset::Top, t("ui.view.top")),
+                            (Preset::Front, t("ui.view.front")),
+                            (Preset::Side, t("ui.view.side")),
+                        ] {
+                            if ui.selectable_label(cur == Some(pr), label).clicked() {
+                                preset_req = Some(pr);
+                            }
+                        }
+                    });
+                    let mut ortho = st.cam.projection == Projection::Orthographic;
+                    if ui
+                        .checkbox(&mut ortho, t("ui.view.ortho"))
+                        .on_hover_text(t("ui.view.ortho_tip"))
+                        .changed()
+                    {
+                        let pr = if ortho {
+                            Projection::Orthographic
+                        } else {
+                            Projection::Perspective
+                        };
+                        st.cam.projection = pr;
+                        if let Some(g) = st.goal.as_mut() {
+                            g.projection = pr;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t("ui.view.sec_layers"))
+                            .size(font::CAPTION)
+                            .strong(),
+                    );
+                    ui.checkbox(&mut st.show_cg, t("ui.view.cg"))
+                        .on_hover_text(t("ui.view.cg_tip"));
+                    ui.checkbox(&mut st.show_props, t("ui.view.props"))
+                        .on_hover_text(t("ui.view.props_tip"));
+                    ui.checkbox(&mut st.show_grid, t("ui.view.grid"));
+                    ui.checkbox(&mut st.show_diagnostics, t("view3d.diag_toggle"));
+                    ui.checkbox(&mut st.show_flow, t("ui.view.flow"))
+                        .on_hover_text(t("ui.view.flow_tip"));
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t("ui.view.sec_style"))
+                            .size(font::CAPTION)
+                            .strong(),
+                    );
+                    for (v, label, tip) in [
+                        (
+                            DisplayStyle::Solid,
+                            t("ui.view.style_solid"),
+                            t("ui.view.style_solid_tip"),
+                        ),
+                        (
+                            DisplayStyle::Structure,
+                            t("ui.view.style_structure"),
+                            t("ui.view.style_structure_tip"),
+                        ),
+                        (
+                            DisplayStyle::Exploded,
+                            t("ui.view.style_exploded"),
+                            t("ui.view.style_exploded_tip"),
+                        ),
+                    ] {
+                        ui.radio_value(&mut st.style, v, label).on_hover_text(tip);
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t("ui.view.sec_light"))
+                            .size(font::CAPTION)
+                            .strong(),
+                    );
+                    for (v, label, tip) in [
+                        (
+                            gl::LightingPreset::Studio,
+                            t("ui.view.light_studio"),
+                            t("ui.view.light_studio_tip"),
+                        ),
+                        (
+                            gl::LightingPreset::Outdoor,
+                            t("ui.view.light_outdoor"),
+                            t("ui.view.light_outdoor_tip"),
+                        ),
+                        (
+                            gl::LightingPreset::Blueprint,
+                            t("ui.view.light_blueprint"),
+                            t("ui.view.light_blueprint_tip"),
+                        ),
+                    ] {
+                        ui.radio_value(&mut st.lighting, v, label)
+                            .on_hover_text(tip);
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t("ui.view.sec_livery"))
+                            .size(font::CAPTION)
+                            .strong(),
+                    )
+                    .on_hover_text(t("ui.view.livery_tip"));
                     for liv in Livery::ALL {
                         ui.horizontal(|ui| {
                             let (sw_rect, _) =
                                 ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                             ui.painter()
                                 .circle_filled(sw_rect.center(), 4.5, liv.swatch());
-                            ui.selectable_value(&mut st.livery, liv, liv.label());
+                            ui.radio_value(&mut st.livery, liv, liv.label());
                         });
                     }
-                })
-                .response
-                .on_hover_text(t("ui.view.livery_tip"));
-            ui.separator();
-            segmented(
-                ui,
-                &mut st.lighting,
-                &[
-                    (
-                        gl::LightingPreset::Studio,
-                        t("ui.view.light_studio"),
-                        t("ui.view.light_studio_tip"),
-                    ),
-                    (
-                        gl::LightingPreset::Outdoor,
-                        t("ui.view.light_outdoor"),
-                        t("ui.view.light_outdoor_tip"),
-                    ),
-                    (
-                        gl::LightingPreset::Blueprint,
-                        t("ui.view.light_blueprint"),
-                        t("ui.view.light_blueprint_tip"),
-                    ),
-                ],
-            );
-            toggle_chip(
-                ui,
-                &mut st.animate,
-                t("ui.view.animate"),
-                t("ui.view.animate_tip"),
-            );
-            toggle_chip(
-                ui,
-                &mut st.turntable,
-                t("ui.view.orbit"),
-                t("ui.view.orbit_tip"),
-            );
+                });
         }
-        ui.separator();
-        toolbar_extra(ui);
+        ui.menu_button("…", |ui| {
+            ui.set_min_width(170.0);
+            if shown == ViewMode::Model3d {
+                ui.checkbox(&mut st.animate, t("ui.view.animate"))
+                    .on_hover_text(t("ui.view.animate_tip"));
+                ui.checkbox(&mut st.turntable, t("ui.view.orbit"))
+                    .on_hover_text(t("ui.view.orbit_tip"));
+                ui.separator();
+            }
+            toolbar_extra(ui);
+        })
+        .response
+        .on_hover_text(t("ui.view.more_tip"));
     });
     ui.add_space(space::XS);
 
