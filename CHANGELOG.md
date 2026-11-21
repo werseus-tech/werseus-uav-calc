@@ -5,22 +5,9 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 
 ## [Unreleased]
 
-### Added
-- **Rüzgârlı görev yarıçapı**: Uçuş süresi ve Multirotor sekmelerinde rüzgâr hızı ve yönü girişi; gidiş-dönüş yarıçapı durgun havada (menzilin yarısı), girilen rüzgârda, rota boyunca rüzgârda (en kötü yön) ve yan rüzgârda gösterilir (rüzgâr üçgeni). Sabit kanatta rüzgârda en iyi yarıçap ve onu veren hava hızı da gösterilir. Rüzgâr 0 iken sonuç eski menzilin yarısıyla aynıdır; eski projeler rüzgârsız açılır.
-- **UIUC pervane doğrulaması**: pervane modeli UIUC Propeller Data Site rüzgâr tüneli verileriyle (APC 10x4.7SF, 10x7E, 9x6E, 11x4.7SF) karşılaştırılır; bulunan sapmalar (statik CT %5–19 düşük, yüksek ilerleme oranında itki eksik) `docs/accuracy.md` içinde açıkça belirtildi.
-- **Kontrol yüzeyi etkinliği**: AVL dışa aktarımı kontrol yüzeylerinden `CONTROL` blokları yazar (kanatçık, irtifa/istikamet dümeni, elevon, ruddervator, flap). Kontrol ayarı sekmesi tam kanatçıkta yatış sarmal açısını (pb/2V), seyirde yatış hızını ve irtifa dümeni kontrol gücünü (Cm_δe) gösterir.
-- Simülatörde motor sargı sıcaklığı: her motorun sargısı yüke göre birinci dereceden gecikmeyle ısınır (zaman sabiti 120 s, varsayım), direnç bakırın 0,00393/K katsayısıyla değişir. Simülatör telemetrisine en sıcak sargı sıcaklığı eklendi.
-- Güç sistemi sekmesinde kullanılabilir şarjın sonundaki (1 − DoD) motor gerilimi satırı.
+## [0.0.3] - 2026-11-21
 
-### Changed
-- **Batarya gerilimi artık hücre kimyasının açık devre gerilimi (OCV) eğrisini izler** (LiPo, LiHV, Li-ion NMC, LiFePO4): `V = OCV(SoC) − I·R0`. Uçuş süreleri, eğri üzerinde sabit güçle boşalma ve paket iç direnci kaybıyla hesaplanır. Bu tek kaynak hesaplar, itki eğrileri, görev enerjisi, güç sistemi, uçuş kaydı pil kapasitesi tahmini ve simülatör tarafından kullanılır (simülatördeki doğrusal 0,88–1,14 × anma modeli kaldırıldı). **Sonuçlar değişir**: örnek projelerde (Li-ion P42A) uçuş süreleri %4–7 artar (ör. quad_250_x askı 20,62 → 21,49 dk, fixed_wing_2kg_1600mm seyir 80,49 → 85,14 dk); ayrıntılar ve kaynaklar `docs/accuracy.md` içinde. Eğriler tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir.
-- Güç sistemi sekmesi artık hesaplarla aynı paket iç direncini kullanır (önceden kimyaya göre ayrı bir kestirim vardı).
-- Excel dışa aktarımında uçuş süresi formülüne batarya teslim katsayısı (`k_bat`) eklendi.
-- Simülatör–hesap uçuş süresi karşılaştırması artık tüm boşalma boyunca ölçülür; fark %0,5'in altında, test payı %10'dan %3'e indirildi.
-
-## [0.0.3] - 2026-11-20
-
-Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş simülatörü, yarışma desteği, ölçüm verisiyle kalibrasyon ve Linux sürümü.
+Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş simülatörü, yarışma desteği ve rapor paketi, ölçüm verisiyle kalibrasyon, geri al/yinele ve tasarım karşılaştırma araçları, kimyaya göre batarya modeli, rüzgârlı görev yarıçapı, gerçekçi 3D görünüm, gerçekçi parametrik CAD ve Linux sürümü.
 
 ### Added
 - **Linux desteği (x86_64)**: Ubuntu 22.04 üzerinde derlenen `tar.gz` paketi (X11 ve Wayland); CI'da Linux işi ve sürüme Linux paketi eklendi. Linux'ta API anahtarları yalnız oturum boyunca bellekte tutulur, diske yazılmaz.
@@ -29,11 +16,30 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - **Üç seviyeli mod ve aşama gruplu gezinme**: Basit / Gelişmiş / Uzman seçimi tek yerden yapılır; sekmeler tasarım aşamalarına göre gruplanır ve kapanabilir. Önkoşulu eksik adımlar gizlenmez, kilitli görünür ve eksik adıma giden bağlantı gösterilir. Optimizasyon, Uçuş simülatöründen önceki isteğe bağlı son adımdır; çalıştırmadan "İleri" ile geçilebilir.
 - **Hesap doğrulama**: ortak fizik çekirdeği için kopya önleyici test, referans uçak doğrulama paketi ve doğruluk payları belgesi (`docs/accuracy.md`).
 - **Yarışma desteği** (Gelişmiş seviyede "Yarışma" sekmesi): TEKNOFEST (sabit kanat, döner kanat) ve SAE Aero (Regular, Micro, Advanced) örnek şablonları. Kural değerleri yalnızca örnektir ve her yıl değişir; sınırları o yılın resmî şartnamesiyle doğrulayın. Sınırlar düzenlenebilir, kurallar açılıp kapatılabilir, kendi kuralınızı ekleyebilirsiniz. Kural kontrolü (geçti / kaldı / uygulanmaz / bilinmiyor, pay ile); mevcut tasarımı kayıtlı bir proje dosyasıyla yan yana karşılaştırma. XFLR5 uçak XML'i ve `.dat` profil dosyası (Selig ve Lednicer) içe/dışa aktarma, AVL geometri dışa aktarma.
-- **Ölçüm verisiyle kalibrasyon** (Uzman seviyede İtki standı ve Uçuş kaydı sekmeleri): itki standı verisinden CT, itki, motor verimi ve motor başına bekleme akımı; uçuş kaydının kararlı askı/seyir bölümlerinden toplam güç, CD0 (sabit kanat) ve pil kapasitesi katsayıları önerilir. Uyum kalitesi (R², nokta/bölüm hata tabloları), önce/sonra tahmin karşılaştırması, zayıf uyum ve sınırlanan katsayı uyarıları. Düzeltmeler yalnız onay penceresinde onaylarsanız uygulanır ve sıfırlanabilir; uygulanmamış katsayılar hiçbir sonucu değiştirmez.
+- **Yarışma teknik rapor paketi (taslak)**: Dışa aktar veya Proje menüsünden tek tıkla TEKNOFEST tarzı, SAE Aero Design tarzı ya da AUVSI SUAS tarzı rapor taslağı. Klasörde tek dosyalık `report.html` (yazdırmaya uygun), `report.md` ve SVG grafikler (sürükleme poları, kısıt diyagramı, kütle dağılımı, statik itki), `report.json` ve tam tasarım raporu bulunur. Her bölümde "ne yazılmalı" yönlendirmesi, kural kontrolü tablosu, malzeme listesi ve formül eki vardır. Belgeler resmî biçim değildir; kural değerleri örnektir. Aynı adla yeniden dışa aktarınca önceki paket silinmez, yeni klasör `_2`, `_3` … adıyla açılır.
+- **Geri al / Yinele**: Ctrl+Z, Ctrl+Y (veya Ctrl+Shift+Z) ve Proje menüsünde Geri al / Yinele. Bir kaydırıcıyı sürüklemek ya da bir kutuya hızlıca yazmak tek adım sayılır; en çok 64 adım. Yeni proje, proje açma ve örnek yükleme geçmişi temizler.
+- **Referans tasarım ve varyantlar**: alttaki özet şeridinde "Sabitle" ile mevcut tasarımı referans alın; her temel değerin yanında renkli fark gösterilir (yeşil daha iyi, kırmızı daha kötü; maliyet farkı dahil). Gelişmiş ve Uzman seviyede en çok 8 adlı varyant saklanabilir, yüklenebilir, referans yapılabilir veya silinebilir. Varyantı olmayan proje dosyaları eskisiyle aynı yazılır.
+- **Duyarlılık (tornado) grafiği** (Gelişmiş/Uzman): "Ne en çok etkiler?" penceresi her girdiyi tek tek ±%10 değiştirir (batarya, faydalı yük, kütleler, açıklık, kanat alanı, CD0, pervane, verim vb.) ve uçuş süresi, askı süresi, tutunma kaybı hızı veya menzil üzerindeki etkiyi en etkiliden başlayarak sıralar. Yalnız "Hesapla" düğmesiyle çalışır; tasarım değişince sonucun eskidiği yazılır.
+- **Görevden başla** (isteğe bağlı): yeni projede tür seçim penceresinin üstünde görev (haritalama, FPV/yarış, yük taşıma, uzun süre, yarışma), faydalı yük, süre, menzil ve pistsiz kalkış sorulur; uygun tür ve örnek şablon gerekçesiyle önerilir. Atlanabilir; mevcut projeleri etkilemez.
+- **Tasarım sağlık karnesi**: sağ paneldeki Canlı analiz bölümünün başında, her seviyede altı satır: kütle payı (seçili yarışma şablonunun MTOW kuralına göre), itki/ağırlık, statik marj veya ağırlık merkezi kaçıklığı, batarya akımı, yapı payı ve gereksinime göre uçuş süresi. Bir satıra tıklayınca ilgili adım açılır. Yalnız mevcut kontrolleri ve eşikleri kullanır.
+- **Rüzgârlı görev yarıçapı**: Uçuş süresi ve Multirotor sekmelerinde rüzgâr hızı ve yönü girişi; gidiş-dönüş yarıçapı durgun havada (menzilin yarısı), girilen rüzgârda, rota boyunca rüzgârda (en kötü yön) ve yan rüzgârda gösterilir (rüzgâr üçgeni). Sabit kanatta rüzgârda en iyi yarıçap ve onu veren hava hızı da gösterilir. Rüzgâr hava hızına eşit ya da büyükse "Dönülemez" yazılır. Rüzgâr 0 iken sonuç eski menzilin yarısıyla aynıdır; eski projeler rüzgârsız açılır.
+- **UIUC pervane doğrulaması**: pervane modeli UIUC Propeller Data Site rüzgâr tüneli verileriyle (APC 10x4.7SF, 10x7E, 9x6E, 11x4.7SF) karşılaştırılır; bulunan sapmalar (statik CT %5–19 düşük, yüksek ilerleme oranında itki eksik) `docs/accuracy.md` içinde açıkça belirtildi.
+- **Kontrol yüzeyleri ve kontrol etkinliği**: projede kanatçık, flap, irtifa/istikamet dümeni, elevon ve V-kuyruk dümeni tanımı tek yerde tutulur ve hesaplar, simülatör, 2D şema, 3D görünüm ve CAD aynı tanımı kullanır. AVL dışa aktarımı bu yüzeylerden `CONTROL` blokları yazar. Kontrol ayarı sekmesi tam kanatçıkta yatış sarmal açısını (pb/2V), seyirde yatış hızını ve irtifa dümeni kontrol gücünü (Cm_δe) gösterir. Simülatörde yatış, yunuslama ve sapma etkinliği yüzeylerin boyutuna göre ölçeklenir (varsayılan yüzeylerde sonuç değişmez). 2D şemada kontrol yüzeyleri ve küçük bir açıklama çizilir.
+- **Gerçekçi 3D görünüm**: konturlu gövde ve kanopi, kanat-gövde birleşim yuvarlatması, bükümlü pervane palaları ve kapak (spinner), motorlar, multirotor gövde/kol/kızak ayrıntıları; malzemeye göre gölgelendirme (kompozit, karbon dokuma, kanopi camı, eloksal alüminyum, plastik/kauçuk). 3D görünümde açılıp kapanan **teşhis katmanı**: itki okları, pervane ucu açıklık halkaları ve uyarı rozetleri, ağırlık merkezi–nötr nokta (statik marj) koridoru ve açıklaması.
+- **Gerçekçi parametrik CAD** (FreeCAD ve build123d): 8 istasyonlu konturlu gövde loftu, üst güvertede aviyonik kapağı, kanatta dihedral ve burulma, kanatçık/flap/elevon/dümenler ayrı parça olarak (menteşe pahı, uçlarda boşluk, ebeveyn yüzeyde mikro servo yuvası ve kablo kanalı), multirotorda alt ve üst plaka, dikmeler, 30,5×30,5 ve 20×20 mm uçuş kontrolcüsü delikleri ve 16/19/25 mm motor delik desenleri. FreeCAD'de ölçüler Spreadsheet'e bağlı kalır. Ölçülerin kaynakları ve proje varsayılanları `docs/cad_references.md` içinde.
+- Simülatörde motor sargı sıcaklığı: her motorun sargısı yüke göre birinci dereceden gecikmeyle ısınır (zaman sabiti 120 s, varsayım), direnç bakırın 0,00393/K katsayısıyla değişir. Simülatör telemetrisine en sıcak sargı sıcaklığı eklendi.
+- Güç sistemi sekmesinde kullanılabilir şarjın sonundaki (1 − DoD) motor gerilimi satırı.
+- Örnekler menüsüne Hexa 550 örneği eklendi.
+- Alttaki özet şeridinde uçuş süresi için açıklama: sabit kanatta en uzun süre hızındaki değer gösterilir, ipucunda seyir hızındaki süre de yazar; multirotorda askıda uçuş süresidir.
 - **Uçuş kaydı oynatma (3D simülatör)**: Uçuş kaydı sekmesiyle aynı CSV okuyucusuyla yüklenen bir kayıtta araç, fizik yerine kaydedilen konum ve duruşla hareket eder; oynat/duraklat, 0,5×–4× hız, zaman kaydırıcısı, 3D görünümde kayıtlı yol çizgisi (dağların arkası gizlenir) ve göstergede kayıt ile model değerleri yan yana. "Model" sütunu kayıt boyunca ayrı bir fizik koşusu değildir; tasarımın o hava yoğunluğundaki sabit seyir/askı değerlerini gösterir. GPS ya da duruş sütunu olmayan kayıtlar için açıklama, yol çıkarılamayan kayıtlar için hata mesajı.
+- **Ölçüm verisiyle kalibrasyon** (Uzman seviyede İtki standı ve Uçuş kaydı sekmeleri): itki standı verisinden CT, itki, motor verimi ve motor başına bekleme akımı; uçuş kaydının kararlı askı/seyir bölümlerinden toplam güç, CD0 (sabit kanat) ve pil kapasitesi katsayıları önerilir. Uyum kalitesi (R², nokta/bölüm hata tabloları), önce/sonra tahmin karşılaştırması, zayıf uyum ve sınırlanan katsayı uyarıları. Düzeltmeler yalnız onay penceresinde onaylarsanız uygulanır ve sıfırlanabilir; uygulanmamış katsayılar hiçbir sonucu değiştirmez.
 - **Rüzgâr görünümü**: 3D görünümde rüzgârla akan çizgiler ve rüzgâr tulumu (arazinin arkasında kalanlar gizlenir); göstergede yön, hız ve hamle uyarısı.
 
 ### Changed
+- **Batarya gerilimi artık hücre kimyasının açık devre gerilimi (OCV) eğrisini izler** (LiPo, LiHV, Li-ion NMC, LiFePO4): `V = OCV(SoC) − I·R0`. Uçuş süreleri, eğri üzerinde sabit güçle boşalma ve paket iç direnci kaybıyla hesaplanır. Bu tek kaynak hesaplar, itki eğrileri, görev enerjisi, güç sistemi, uçuş kaydı pil kapasitesi tahmini ve simülatör tarafından kullanılır (simülatördeki doğrusal 0,88–1,14 × anma modeli kaldırıldı). **Sonuçlar değişir**: örnek projelerde (Li-ion P42A) uçuş süreleri %4–7 artar (ör. quad_250_x askı 20,62 → 21,49 dk, fixed_wing_2kg_1600mm seyir 80,49 → 85,14 dk); ayrıntılar ve kaynaklar `docs/accuracy.md` içinde. Eğriler tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir.
+- Güç sistemi sekmesi artık hesaplarla aynı paket iç direncini kullanır (önceden kimyaya göre ayrı bir kestirim vardı).
+- Excel dışa aktarımında uçuş süresi formülüne batarya teslim katsayısı (`k_bat`) eklendi.
+- Simülatör–hesap uçuş süresi karşılaştırması artık tüm boşalma boyunca ölçülür; fark %0,5'in altında, test payı %10'dan %3'e indirildi.
 - **Uçuş simülatörü hesaplarla tutarlı**: motor, ESC, pervane ve pil artık itki eğrileri sekmesindeki (ve optimizasyondaki) modelle çalışır; itki, devir ve güç irtifaya ve hava sıcaklığına göre değişir. Pist yüksekliği ve ISA sıcaklık farkı (sıcak/soğuk gün) ayarı; göstergede basınç, sıcaklık, yoğunluk ve yoğunluk irtifası. Simülatörde hesapla karşılaştırma tablosu (tutunma kaybı hızı, kalkış koşusu, tırmanma, süzülme, dönüş, seyir/askı gücü, uçuş süresi, statik itki) ve bunları örnek projelerde sınayan otomatik testler. Kalkış koşusu ve kalkış hızı bu nedenle daha gerçekçi (kalkış ~1,16 × tutunma kaybı hızında).
 - **Simülatörde ölçüm kalibrasyonu**: uygulanan kalibrasyon katsayıları (CT, itki, FM, motor verimi, CD0, pil kapasitesi, bekleme akımı) simülatörde de hesaplardaki gibi kullanılır; uçuş kaydından gelen toplam güç katsayısı simülatöre uygulanmaz (simülatör fiziksel modeldir).
 - Üst çubuktaki Uzman düğmesi ve ayrı öğretmen seviye seçimi, tek bir üç seviyeli seçimle birleştirildi; formül ve ders açıklamaları da bu seviyeyi izler. Eski projeler açılırken seviye kayıtlı ayarlardan otomatik belirlenir, sonuçlar değişmez.
@@ -41,6 +47,10 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Aynı fizik formülleri (devir, indüklenmiş hız, hava yoğunluğu, kablo kesiti) tek ortak modülde toplandı.
 - "En iyileyici" adı "Optimizasyon" oldu.
 - **Rüzgâr tüneli**: canlı tünelin panel yöntemiyle karşılaştırması (eğilim aynı, kaldırma eğimi düşük, sürükleme yüksek) ekranda ve testte belirtildi.
+- Program boşta daha az işlemci kullanır: proje her karede yeniden metne çevrilmez, yalnız değişiklik olduğunda (büyük projelerde boş karede yaklaşık 6–7 kat daha az iş).
+- CAD çıktısı iptal edildiğinde ya da program kapanırken FreeCAD/Python süreç ağacının tamamı güvenilir şekilde kapatılır.
+- CAD çakışma denetimi kanat yuvası çevresinde daha sık örnekleme yapar; önceden kaçan küçük çakışmalar (ör. kanadın yuva tabanına 0,5 mm girmesi) artık bulunur.
+- Kalibrasyon sonrası sabit kanatta tepe akım, C oranı, motor gücü önerisi ve akım/kurulu güç kontrolleri de kalibre edilmiş güçle yeniden hesaplanır.
 
 ### Fixed
 - Pervane eğrilerinde sıfır ilerleme katsayısı (cp0) adımı yok sayılıyor, pervane verimi %100'ü aşabiliyordu.
@@ -51,6 +61,19 @@ Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş 
 - Tasarım noktasında hız alanına girilen değer bir sonraki karede hazır değere geri dönüyordu.
 - "İleri" düğmesi adımları atlıyordu (1 → 3 → 5); artık soldaki listeyi sırayla izler.
 - Geometri sekmesinde `.dat` profil yükleme hataları artık gösteriliyor.
+- Kalibrasyon kayıtlarındaki tarih bazı günlerde yanlış hesaplanıyordu (ör. artık yıl 29 Şubat).
+- Multirotorda Ağırlık ve Stabilite sekmeleri sabit kanat ekranlarını açıyordu ve görünmeyen sabit kanat alanları yüzünden adımlar kilitlenebiliyordu; Basit modda Multirotor sekmesinde soru yoktu. VTOL'da rotor kolu girdisine hiçbir sekmeden ulaşılamıyordu; artık Yapı sekmesinde kanat kirişiyle birlikte gösterilir.
+- Bileşen veritabanı güncelleme adresi yanlış dalı gösteriyordu.
+- Linux/macOS: hata raporlarında ev klasörü ve bilgisayar adı artık gizlenir; programı kaldır seçeneği program dosyasını da siler (klasörü yalnız boşsa); Windows Kimlik Bilgisi Yöneticisi seçeneği yalnız Windows'ta gösterilir.
+- Program çökerse hata raporu hiçbir durumda gizlenmemiş kişisel bilgiyle diske yazılmaz.
+
+### Bilinen sınırlar
+- Batarya OCV eğrileri tek bir hücrenin ölçümü değil, temsilî ders kitabı eğrileridir; LiHV için yayımlanmış tablo kullanılmadı, LiPo eğrisi 4,35 V'a uzatıldı (varsayım). Yüksek akımda teslim edilen enerji birkaç % iyimser olabilir.
+- Pervane modeli yüksek ilerleme oranında (J ≈ hatve/çap ve üstü) itkiyi ve verimi ölçümden düşük verir (UIUC karşılaştırmasında bilinen açık).
+- Konturlu gövde katısında geniş geometrik toleranslar kalıyor; dışa aktarılan FCStd/STEP gövdesi başka CAD araçlarındaki boolean işlemlerinde sorun çıkarabilir. Çakışma denetimi bundan etkilenmez; yalnız bazı çakışmaların hacmi raporda 0 mm³ görünebilir.
+- 3D önizleme kanat başına tek kontrol yüzeyi çizer: kanatçık varken flap gösterilmez, tek taraflı yüzey iki yana aynalanır. CAD çıktısında ikisi de doğrudur.
+- Multirotor CAD çerçevesi örnek projelerde LW-PLA malzemesiyle hesaplandığı için programın çerçeve kütlesi tahmininin yaklaşık 0,42 katı çıkar; bu yüzden quad örneklerinde CAD kütlesini tasarıma aktarma kapalıdır.
+- Dihedral ve burulma proje alanı değildir, sabit varsayılandır (sabit kanat/VTOL +3° / −2°, uçan kanat +2° / −3°).
 
 ## [0.0.2] - 2026-11-18
 
