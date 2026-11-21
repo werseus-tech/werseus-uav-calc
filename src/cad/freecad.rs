@@ -93,11 +93,8 @@ impl WingCadParams {
 
         let root_profile = p.airfoil.points.clone();
         let tip_profile = p.airfoil.points.clone();
-        let (dihedral_deg, twist_deg) = if p.drone_type == DroneType::FlyingWing {
-            (2.0, -3.0)
-        } else {
-            (3.0, -2.0)
-        };
+        let dihedral_deg = p.effective_dihedral_deg();
+        let twist_deg = p.effective_twist_deg();
 
         Self {
             name: format!("{}_Kanat", sanitize_ident(&p.name)),
@@ -607,6 +604,8 @@ pub struct MotorMountCadParams {
     pub shaft_hole_dia_mm: f64,
     pub firewall_bolt_spacing_mm: f64,
     pub firewall_bolt_dia_mm: f64,
+    /// Motor cıvata dairesi faz açısı [derece] (sabit kanat: 0.0, multirotor kolu: 45.0).
+    pub bolt_phase_deg: f64,
 }
 
 impl MotorMountCadParams {
@@ -617,7 +616,7 @@ impl MotorMountCadParams {
     pub(crate) fn from_project_only(p: &Project) -> Self {
         let mount_type = if matches!(
             p.drone_type,
-            crate::project::DroneType::FlyingWing | crate::project::DroneType::VtolQuadplane
+            DroneType::FlyingWing | DroneType::VtolQuadplane
         ) {
             "pusher".into()
         } else {
@@ -633,6 +632,7 @@ impl MotorMountCadParams {
             shaft_hole_dia_mm: 8.0,
             firewall_bolt_spacing_mm: 40.0,
             firewall_bolt_dia_mm: 3.5,
+            bolt_phase_deg: 0.0,
         }
     }
 
@@ -645,7 +645,11 @@ impl MotorMountCadParams {
     }
 
     pub fn hole_layout(&self) -> MotorMountHoleLayout {
-        compute_motor_mount_hole_layout(self.motor_bolt_pattern_mm, self.firewall_bolt_spacing_mm)
+        compute_motor_mount_hole_layout(
+            self.motor_bolt_pattern_mm,
+            self.firewall_bolt_spacing_mm,
+            self.bolt_phase_deg,
+        )
     }
 }
 
@@ -2999,6 +3003,7 @@ mod tests {
             shaft_hole_dia_mm: 8.0,
             firewall_bolt_spacing_mm: 40.0,
             firewall_bolt_dia_mm: 3.5,
+            bolt_phase_deg: 0.0,
         };
         let opts = ExportOptions::default();
         let script = generate_motor_mount_script(&mount_params, &opts);

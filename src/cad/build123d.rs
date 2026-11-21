@@ -882,6 +882,7 @@ pub fn job_json(job: &FastJob) -> Value {
         json!({
             "name": ASSEMBLY_NAME,
             "step": job.formats.step,
+            "stl": job.formats.stl,
             "items": items,
             "tol": CONTACT_TOL_MM,
             "depth_min": INTERF_MIN_DEPTH_MM,
@@ -1382,6 +1383,7 @@ pub fn run_fast_outputs_controlled(
                 sum.floating = floating_parts(&labels, &classes);
                 sum.assembly_step = r.step_files.first().cloned().unwrap_or_default();
                 sum.files.extend(r.step_files.iter().cloned());
+                sum.files.extend(r.stl_files.iter().cloned());
                 sum.mass_kg = r.mass_kg;
                 sum.cg_mm = r.cg_mm.clone();
                 sum.interferences = classes.interferences;
@@ -1712,6 +1714,7 @@ mod tests {
                 let mm_hl = crate::cad::geom::compute_motor_mount_hole_layout(
                     mm.motor_bolt_pattern_mm,
                     mm.firewall_bolt_spacing_mm,
+                    mm.bolt_phase_deg,
                 );
                 assert_eq!(
                     mm_spec["motor_bolts"],
@@ -1729,6 +1732,37 @@ mod tests {
         let dxf_pos = PY_LIB.find("write_dxf(shape, spec[\"dxf\"]").unwrap();
         let brep_pos = PY_LIB.find("export_brep(shape,").unwrap();
         assert!(brep_pos > dxf_pos);
+    }
+
+    #[test]
+    fn fast_backend_includes_interference_probe_and_assembly_stl_export() {
+        assert!(PY_LIB.contains("def probe_pair(sa, sb, thr):"));
+        assert!(PY_LIB.contains("BRepClass3d_SolidClassifier"));
+        assert!(PY_LIB.contains("TopAbs_IN"));
+        assert!(PY_LIB.contains("TopAbs_ON"));
+        assert!(PY_LIB.contains("PROBE_DEPTHS = [0.08, 0.2, 0.5, 1.5, 5.0]"));
+        assert!(PY_LIB.contains("\"probe_hits\""));
+        assert!(PY_LIB.contains("\"probe_depth_mm\""));
+        assert!(PY_LIB.contains("\"verified_volume_mm3\""));
+        assert!(PY_LIB.contains("export_stl(comp, p, tolerance=0.05, angular_tolerance=0.25)"));
+
+        let p = crate::project::load_example("fixed_wing_2kg_1600mm.json").unwrap();
+        let out = PathBuf::from("C:/tmp/werseus_fast_stl");
+        let (plans, script) = job_for(&p, &out);
+        let (job, _) = job_of(&script);
+        assert_eq!(job["assembly"]["stl"], json!(true));
+        let job_no_stl = job_json(&FastJob {
+            out_dir: &out,
+            scratch_dir: &out.join("scratch"),
+            formats: FastFormats {
+                step: true,
+                stl: false,
+                dxf: false,
+            },
+            parts: &plans,
+            assembly_items: Some(Vec::new()),
+        });
+        assert_eq!(job_no_stl["assembly"]["stl"], json!(false));
     }
 
     #[test]

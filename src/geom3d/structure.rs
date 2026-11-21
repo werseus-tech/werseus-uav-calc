@@ -59,6 +59,8 @@ pub struct SurfaceStructure {
     pub rib_t: f32,
     pub spar: Option<SparSpec>,
     pub control: Option<ControlSpec>,
+    /// Additional non-overlapping control surfaces on the same lifting surface (e.g. Flap + Aileron).
+    pub extra_controls: Vec<ControlSpec>,
 }
 
 /// Gövde kabuğu: et kalınlığı, burundan kord oranıyla çerçeve konumları ve çerçeve kalınlığı.
@@ -378,17 +380,27 @@ pub fn surface_parts(s: &SurfaceSpec, kind: PartKind) -> Vec<(PartKind, Mesh)> {
     surface_parts_with_hinge(s, kind).0
 }
 
-/// Like [`surface_parts`], also returning the 3D hinge line of the unmirrored control surface
-/// when a valid control surface mesh was generated.
+/// Like [`surface_parts`], also returning the 3D hinge line of the first unmirrored control
+/// surface when a valid control surface mesh was generated.
 pub fn surface_parts_with_hinge(
     s: &SurfaceSpec,
     kind: PartKind,
 ) -> (Vec<(PartKind, Mesh)>, Option<ControlHinge>) {
+    let (parts, hinges) = surface_parts_with_hinges(s, kind);
+    (parts, hinges.into_iter().next().map(|(_, h)| h))
+}
+
+/// Part meshes along with individual control-surface `(Mesh, ControlHinge)` pairs.
+pub type SurfacePartsAndHinges = (Vec<(PartKind, Mesh)>, Vec<(Mesh, ControlHinge)>);
+
+/// Like [`surface_parts`], also returning individual `(mesh, ControlHinge)` pairs for every
+/// valid control surface panel on the unmirrored half (e.g. simultaneous Flap + Aileron).
+pub fn surface_parts_with_hinges(s: &SurfaceSpec, kind: PartKind) -> SurfacePartsAndHinges {
     let Some(st) = &s.structure else {
-        return (vec![(kind, surface_half(s))], None);
+        return (vec![(kind, surface_half(s))], Vec::new());
     };
     let Some(l) = Loft::new(s) else {
-        return (Vec::new(), None);
+        return (Vec::new(), Vec::new());
     };
     let prof = resample_profile(&s.profile, 48);
     let nrm = profile_normals(&prof);
@@ -399,22 +411,41 @@ pub fn surface_parts_with_hinge(
     let root_cap = !s.mirrored;
     let mut skin = Mesh::new();
     let mut ctl = Mesh::new();
-    let mut hinge: Option<ControlHinge> = None;
+    let mut ctl_hinges: Vec<(Mesh, ControlHinge)> = Vec::new();
     let c_avg = 0.5 * (l.c_root + l.c_tip);
-    // Geçerli kontrol yüzeyi (aralıklar ve menteşe makul değilse hiç çizilmez).
-    let control = st.control.filter(|c| {
-        c.hinge_frac > 0.3
-            && c.hinge_frac < 0.92
-            && c.f0 >= 0.0
-            && c.f1 <= 1.0
-            && c.f1 > c.f0 + 0.05
-            && finite_pos(c.gap)
-    });
-    let use_tip_dome = control.is_none_or(|c| c.f1 <= 0.96);
+
+    // Collect valid control surfaces sorted by span_start and trimmed to be non-overlapping.
+    let mut raw_ctls: Vec<ControlSpec> = st
+        .control
+        .into_iter()
+        .chain(st.extra_controls.iter().copied())
+        .filter(|c| {
+            c.hinge_frac > 0.3
+                && c.hinge_frac < 0.92
+                && c.f0 >= 0.0
+                && c.f1 <= 1.0
+                && c.f1 > c.f0 + 0.05
+                && finite_pos(c.gap)
+        })
+        .collect();
+    raw_ctls.sort_by(|a, b| a.f0.total_cmp(&b.f0));
+    let mut controls: Vec<ControlSpec> = Vec::with_capacity(raw_ctls.len());
+    for mut c in raw_ctls {
+        if let Some(prev) = controls.last() {
+            c.f0 = c.f0.max(prev.f1);
+        }
+        if c.f1 > c.f0 + 0.05 {
+            controls.push(c);
+        }
+    }
+
+    let use_tip_dome = controls.last().is_none_or(|c| c.f1 <= 0.96);
     let f_tip_skin = if use_tip_dome { 0.975 } else { 1.0 };
-    let mut x_fixed_max = None;
-    match control {
-        None => Piece {
+    let mut inner_segs: Vec<(f32, f32, Run)> = Vec::new();
+    let mut ctl_spans: Vec<(f32, f32, f32)> = Vec::with_capacity(controls.len());
+
+    if controls.is_empty() {
+        Piece {
             l: &l,
             runs: &full,
             f0: 0.0,
@@ -423,38 +454,30 @@ pub fn surface_parts_with_hinge(
             face: None,
             bevel: None,
         }
-        .emit(&mut skin),
-        Some(c) => {
+        .emit(&mut skin);
+        inner_segs.push((0.0, f_tip_skin, full[0].clone()));
+    } else {
+        let mut cursor = 0.0_f32;
+        for c in &controls {
+            if c.f0 > cursor + 1e-4 {
+                Piece {
+                    l: &l,
+                    runs: &full,
+                    f0: cursor,
+                    f1: c.f0,
+                    caps: (cursor <= 1e-4 && root_cap, true),
+                    face: None,
+                    bevel: None,
+                }
+                .emit(&mut skin);
+                inner_segs.push((cursor, c.f0, full[0].clone()));
+            }
             let gap_n = c.gap / c_avg;
             let xf = c.hinge_frac - gap_n;
-            x_fixed_max = Some(xf);
+            ctl_spans.push((c.f0, c.f1, xf));
             let dg = c.gap / l.semi;
             let has_inboard = c.f0 > 1e-4;
             let has_outboard = (1.0 - c.f1) > 1e-4;
-            if has_inboard {
-                Piece {
-                    l: &l,
-                    runs: &full,
-                    f0: 0.0,
-                    f1: c.f0,
-                    caps: (root_cap, true),
-                    face: None,
-                    bevel: None,
-                }
-                .emit(&mut skin);
-            }
-            if has_outboard {
-                Piece {
-                    l: &l,
-                    runs: &full,
-                    f0: c.f1,
-                    f1: f_tip_skin,
-                    caps: (true, !use_tip_dome),
-                    face: None,
-                    bevel: None,
-                }
-                .emit(&mut skin);
-            }
             let fixed = runs(&prof, &nrm, xf, true);
             if let Some(r) = fixed.first() {
                 let (a, b) = (r.pts[0], *r.pts.last().unwrap_or(&r.pts[0]));
@@ -468,11 +491,13 @@ pub fn surface_parts_with_hinge(
                     bevel: None,
                 }
                 .emit(&mut skin);
+                inner_segs.push((c.f0, c.f1, r.clone()));
             }
             let ctl_f0 = if has_inboard { c.f0 + dg } else { c.f0 };
             let ctl_f1 = if has_outboard { c.f1 - dg } else { c.f1 };
             let aft_hinge = runs(&prof, &nrm, c.hinge_frac, false);
             if ctl_f1 > ctl_f0 + 1e-4 && aft_hinge.len() == 2 {
+                let mut one_ctl = Mesh::new();
                 let (a_h, b_h) = (
                     *aft_hinge[0].pts.last().unwrap_or(&aft_hinge[0].pts[0]),
                     aft_hinge[1].pts[0],
@@ -506,7 +531,7 @@ pub fn surface_parts_with_hinge(
                         face: None,
                         bevel: Some((a_bev, apex, b_bev)),
                     }
-                    .emit(&mut ctl);
+                    .emit(&mut one_ctl);
                 } else {
                     Piece {
                         l: &l,
@@ -517,21 +542,40 @@ pub fn surface_parts_with_hinge(
                         face: Some((a_h, b_h, -1.0)),
                         bevel: None,
                     }
-                    .emit(&mut ctl);
+                    .emit(&mut one_ctl);
                 }
+                ctl.append(&one_ctl);
                 let p0 = l.point(ctl_f0, [c.hinge_frac, y_mid]);
                 let p1 = l.point(ctl_f1, [c.hinge_frac, y_mid]);
                 let axis = (p1 - p0).normalized();
-                if axis != Vec3::ZERO {
-                    hinge = Some(ControlHinge {
-                        role: c.role,
-                        pivot: p0,
-                        axis,
-                    });
+                if axis != Vec3::ZERO && !one_ctl.is_empty() {
+                    ctl_hinges.push((
+                        one_ctl,
+                        ControlHinge {
+                            role: c.role,
+                            pivot: p0,
+                            axis,
+                        },
+                    ));
                 }
             }
+            cursor = c.f1;
+        }
+        if f_tip_skin > cursor + 1e-4 {
+            Piece {
+                l: &l,
+                runs: &full,
+                f0: cursor,
+                f1: f_tip_skin,
+                caps: (true, !use_tip_dome),
+                face: None,
+                bevel: None,
+            }
+            .emit(&mut skin);
+            inner_segs.push((cursor, f_tip_skin, full[0].clone()));
         }
     }
+
     if use_tip_dome {
         super::aircraft::push_surface_tip_dome(
             &mut skin,
@@ -547,23 +591,8 @@ pub fn surface_parts_with_hinge(
     // İç deri (kabuk kalınlığı): ters normallerle; kontrol açıklığında yalnız sabit kısım.
     let mut parts: Vec<(PartKind, Mesh)> = Vec::new();
     if finite_pos(st.skin_t) {
-        let mut segs: Vec<(f32, f32, Run)> = Vec::new();
-        match (control, x_fixed_max) {
-            (Some(c), Some(xf)) => {
-                if c.f0 > 1e-4 {
-                    segs.push((0.0, c.f0, full[0].clone()));
-                }
-                if let Some(r) = runs(&prof, &nrm, xf, true).into_iter().next() {
-                    segs.push((c.f0, c.f1, r));
-                }
-                if (1.0 - c.f1) > 1e-4 && f_tip_skin > c.f1 + 1e-4 {
-                    segs.push((c.f1, f_tip_skin, full[0].clone()));
-                }
-            }
-            _ => segs.push((0.0, f_tip_skin, full[0].clone())),
-        }
         const ROWS: usize = 4;
-        for (fa, fb, run) in segs {
+        for (fa, fb, run) in inner_segs {
             let (mut rows, mut refs) = (Vec::new(), Vec::new());
             for k in 0..ROWS {
                 let f = fa + (fb - fa) * k as f32 / (ROWS - 1) as f32;
@@ -589,12 +618,12 @@ pub fn surface_parts_with_hinge(
             0.03 + 0.94 * k as f32 / (n - 1) as f32
         };
         let inner = inset(&prof, &prof, &nrm, off_t / l.chord(f));
-        let in_ctl = match (control, x_fixed_max) {
-            (Some(c), Some(_)) => f >= c.f0 - dt && f <= c.f1 + dt,
-            _ => false,
-        };
-        let ring2d: Vec<[f32; 2]> = if in_ctl {
-            let xmax = x_fixed_max.unwrap_or(1.0) - 0.01;
+        let clipped_xf = ctl_spans
+            .iter()
+            .find(|&&(f0, f1, _)| f >= f0 - dt && f <= f1 + dt)
+            .map(|&(_, _, xf)| xf);
+        let ring2d: Vec<[f32; 2]> = if let Some(xf) = clipped_xf {
+            let xmax = xf - 0.01;
             let zeros = vec![[0.0, 0.0]; inner.len()];
             match runs(&inner, &zeros, xmax, true).into_iter().next() {
                 Some(r) => r.pts,
@@ -630,7 +659,7 @@ pub fn surface_parts_with_hinge(
         push_cylinder(&mut spar, a, b, r, 16, true);
     }
     parts.push((PartKind::Spar, spar));
-    (parts, hinge)
+    (parts, ctl_hinges)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -753,6 +782,7 @@ mod tests {
                     od: 0.010,
                 }),
                 control: ctl,
+                extra_controls: Vec::new(),
             }),
             profile: fallback_profile(),
             mirrored: true,
@@ -957,5 +987,42 @@ mod tests {
         assert_ne!(m30.positions, m60.positions);
         assert_ne!(m45.positions, flat.positions);
         assert_eq!(m45.positions, ctl_for(45.0).positions);
+    }
+
+    #[test]
+    fn dual_flap_and_aileron_render_simultaneously_with_distinct_hinges() {
+        let flap = ControlSpec {
+            role: ControlRole::Flap,
+            hinge_frac: 0.72,
+            f0: 0.10,
+            f1: 0.45,
+            gap: 0.003,
+            bevel_deg: 45.0,
+        };
+        let aileron = ControlSpec {
+            role: ControlRole::Aileron,
+            hinge_frac: 0.75,
+            f0: 0.50,
+            f1: 0.92,
+            gap: 0.003,
+            bevel_deg: 45.0,
+        };
+        let mut s = wing_with(Some(aileron), 6);
+        s.structure.as_mut().unwrap().extra_controls.push(flap);
+        let (parts, hinges) = surface_parts_with_hinges(&s, PartKind::Wing);
+        assert_eq!(hinges.len(), 2);
+        assert_eq!(hinges[0].1.role, ControlRole::Flap);
+        assert_eq!(hinges[1].1.role, ControlRole::Aileron);
+        for (m, h) in &hinges {
+            assert!(!m.is_empty() && m.is_valid());
+            assert!((h.axis.length() - 1.0).abs() < 1e-4);
+        }
+        for (k, m) in &parts {
+            assert!(m.is_valid(), "{k:?}");
+        }
+        let (fmin, fmax) = hinges[0].0.bounds().unwrap();
+        let (amin, amax) = hinges[1].0.bounds().unwrap();
+        assert!(fmin.y >= 0.10 && fmax.y <= 0.45);
+        assert!(amin.y >= 0.50 && amax.y <= 0.92);
     }
 }

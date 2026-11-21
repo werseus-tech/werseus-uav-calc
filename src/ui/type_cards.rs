@@ -126,19 +126,30 @@ fn map(r: Rect, p: [f32; 2]) -> Pos2 {
 pub fn paint_silhouette(painter: &egui::Painter, rect: Rect, dt: DroneType, tk: &Tokens) {
     let s = silhouette(dt);
     let side = rect.width().min(rect.height()) * 0.5;
-    let stroke = Stroke::new(1.5, tk.accent);
-    let detail = Stroke::new(1.5, tk.text_weak);
+    let accent = category_accent(dt, tk);
+    let stroke = Stroke::new(1.6, accent);
+    let detail = Stroke::new(1.4, tk.text_weak);
+    let fill = accent.gamma_multiply(if tk.dark { 0.16 } else { 0.12 });
     for poly in &s.polys {
         let pts: Vec<Pos2> = poly.iter().map(|p| map(rect, *p)).collect();
-        painter.add(Shape::convex_polygon(pts, tk.surface_alt, stroke));
+        painter.add(Shape::convex_polygon(pts, fill, stroke));
     }
     for (c, r) in &s.circles {
         let ctr = map(rect, *c);
         painter.circle(ctr, r * side, Color32::TRANSPARENT, detail);
-        painter.circle_filled(ctr, 2.0, tk.text_weak);
+        painter.circle_filled(ctr, 2.2, accent);
     }
     for (a, b) in &s.lines {
         painter.line_segment([map(rect, *a), map(rect, *b)], detail);
+    }
+}
+
+fn category_accent(dt: DroneType, tk: &Tokens) -> Color32 {
+    match dt {
+        DroneType::FixedWingConventional | DroneType::FixedWingVTail => tk.accent,
+        DroneType::FlyingWing => tk.info,
+        DroneType::Multirotor => tk.success,
+        DroneType::VtolQuadplane => tk.warning,
     }
 }
 
@@ -277,9 +288,18 @@ pub fn type_card_grid(ui: &mut Ui, current: Option<DroneType>) -> Option<DroneTy
         let r = local[i].translate(full.min.to_vec2());
         shown.push(r);
         let is_current = current == Some(*dt);
+        let cat_col = category_accent(*dt, tk);
         let resp = ui.interact(r, ui.scope_id().with(("type_card", i)), Sense::click());
         let hovered = resp.hovered();
         let painter = ui.painter();
+        if is_current || hovered {
+            painter.rect_stroke(
+                r.expand(1.5),
+                theme::corner(radius::L),
+                Stroke::new(3.0, cat_col.gamma_multiply(0.18)),
+                egui::StrokeKind::Outside,
+            );
+        }
         painter.rect(
             r,
             theme::corner(radius::L),
@@ -293,18 +313,47 @@ pub fn type_card_grid(ui: &mut Ui, current: Option<DroneType>) -> Option<DroneTy
                 if is_current {
                     tk.accent
                 } else if hovered {
-                    tk.border_strong
+                    cat_col
                 } else {
                     tk.border
                 },
             ),
             egui::StrokeKind::Inside,
         );
-        let sil = Rect::from_min_size(
-            pos2(r.min.x + PAD, r.min.y + PAD),
-            vec2(r.width() - 2.0 * PAD, SIL_H),
+        // Üst kategori vurgu şeridi
+        let strip = Rect::from_min_max(
+            pos2(r.min.x + 12.0, r.min.y + 1.5),
+            pos2(r.max.x - 12.0, r.min.y + 4.5),
         );
-        painter.rect_filled(sil, theme::corner(radius::M), tk.viewport_bg);
+        painter.rect_filled(strip, theme::corner(2), cat_col);
+
+        let sil = Rect::from_min_size(
+            pos2(r.min.x + PAD, r.min.y + PAD + 2.0),
+            vec2(r.width() - 2.0 * PAD, SIL_H - 2.0),
+        );
+        painter.rect(
+            sil,
+            theme::corner(radius::M),
+            tk.viewport_bg,
+            Stroke::new(1.0, tk.border),
+            egui::StrokeKind::Inside,
+        );
+        // İnce teknik çizim eksen çizgileri
+        let grid_stroke = Stroke::new(1.0, tk.viewport_grid);
+        painter.line_segment(
+            [
+                pos2(sil.center().x, sil.top() + 4.0),
+                pos2(sil.center().x, sil.bottom() - 4.0),
+            ],
+            grid_stroke,
+        );
+        painter.line_segment(
+            [
+                pos2(sil.left() + 4.0, sil.center().y),
+                pos2(sil.right() - 4.0, sil.center().y),
+            ],
+            grid_stroke,
+        );
         paint_silhouette(painter, sil.shrink(6.0), *dt, tk);
 
         let g = &galleys[i];
@@ -314,7 +363,7 @@ pub fn type_card_grid(ui: &mut Ui, current: Option<DroneType>) -> Option<DroneTy
         y += g.name.size().y + space::XS;
         painter.galley(pos2(x, y), g.desc.clone(), tk.text);
         y += g.desc.size().y + space::S;
-        painter.galley(pos2(x, y), g.who_title.clone(), tk.accent);
+        painter.galley(pos2(x, y), g.who_title.clone(), cat_col);
         y += g.who_title.size().y + 2.0;
         painter.galley(pos2(x, y), g.who.clone(), tk.text_weak);
 
@@ -328,12 +377,25 @@ pub fn type_card_grid(ui: &mut Ui, current: Option<DroneType>) -> Option<DroneTy
         } else {
             t("btn_select")
         };
-        let btn = ui.put(btn_rect, egui::Button::new(label));
+        let btn_widget = if is_current {
+            egui::Button::new(egui::RichText::new(label).strong().color(tk.on_accent))
+                .fill(tk.accent_fill)
+                .stroke(Stroke::new(1.0, tk.accent))
+                .corner_radius(theme::corner(radius::S))
+        } else {
+            egui::Button::new(egui::RichText::new(label).color(tk.text))
+                .fill(tk.surface_alt)
+                .stroke(Stroke::new(1.0, if hovered { cat_col } else { tk.border }))
+                .corner_radius(theme::corner(radius::S))
+        };
+        let btn = ui
+            .put(btn_rect, btn_widget)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if is_current {
             // Rozet düğmenin üstünde değil, silüet köşesinde.
             let mut badge_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
-                pos2(sil.min.x + 4.0, sil.min.y + 4.0),
-                vec2(sil.width() - 8.0, 22.0),
+                pos2(sil.min.x + 5.0, sil.min.y + 5.0),
+                vec2(sil.width() - 10.0, 22.0),
             )));
             badge(&mut badge_ui, Status::Info, t("current_type"));
         }
@@ -341,7 +403,8 @@ pub fn type_card_grid(ui: &mut Ui, current: Option<DroneType>) -> Option<DroneTy
             chosen = Some(*dt);
         }
         let tip = format!("{} - {}", dt.label(), dt.description());
-        resp.on_hover_text(tip);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
     }
     ui.ctx().data_mut(|d| d.insert_temp(rects_id(), shown));
     chosen

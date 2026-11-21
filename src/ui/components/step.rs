@@ -67,36 +67,52 @@ pub fn step_item_with_tip(
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, theme::corner(radius::M), tk.accent_soft);
+        p.rect_stroke(
+            rect,
+            theme::corner(radius::M),
+            Stroke::new(1.0, tk.accent.gamma_multiply(0.42)),
+            egui::StrokeKind::Inside,
+        );
         p.rect_filled(
             egui::Rect::from_min_max(
-                rect.left_top() + vec2(0.0, 5.0),
-                egui::pos2(rect.left() + 3.0, rect.bottom() - 5.0),
+                rect.left_top() + vec2(1.0, 6.0),
+                egui::pos2(rect.left() + 4.0, rect.bottom() - 6.0),
             ),
             theme::corner(2),
             tk.accent,
         );
     } else if resp.hovered() && visual.clickable() {
         p.rect_filled(rect, theme::corner(radius::M), tk.surface_alt);
+        p.rect_stroke(
+            rect,
+            theme::corner(radius::M),
+            Stroke::new(1.0, tk.border),
+            egui::StrokeKind::Inside,
+        );
     }
 
     let c = egui::pos2(
         if compact {
             rect.center().x
         } else {
-            rect.left() + 20.0
+            rect.left() + 21.0
         },
         rect.center().y,
     );
-    let r = 10.0;
-    let (fill, ring, fg) = match visual {
-        StepVisual::Done => (tk.success, tk.success, tk.surface),
-        StepVisual::Current => (tk.accent_fill, tk.accent, tk.on_accent),
-        StepVisual::NeedsUpdate => (tk.warning_soft, tk.warning, tk.warning),
-        StepVisual::Available => (tk.surface, tk.border_strong, tk.text_weak),
-        StepVisual::Locked => (tk.surface_alt, tk.border, tk.text_weak),
+    let r = 10.5;
+    let check_fg = if tk.dark { tk.bg } else { tk.surface };
+    let (fill, ring, ring_w, fg) = match visual {
+        StepVisual::Done => (tk.success, tk.success, 1.0, check_fg),
+        StepVisual::Current => (tk.accent_fill, tk.accent, 1.5, tk.on_accent),
+        StepVisual::NeedsUpdate => (tk.warning_soft, tk.warning, 1.5, tk.warning),
+        StepVisual::Available => (tk.surface, tk.border_strong, 1.0, tk.text_weak),
+        StepVisual::Locked => (tk.surface_alt, tk.border, 1.0, tk.text_weak),
     };
+    if matches!(visual, StepVisual::Current) {
+        p.circle_filled(c, r + 2.5, tk.accent.gamma_multiply(0.18));
+    }
     p.circle_filled(c, r, fill);
-    p.circle_stroke(c, r, Stroke::new(1.0, ring));
+    p.circle_stroke(c, r, Stroke::new(ring_w, ring));
     match visual {
         StepVisual::Done => draw_check(p, c, fg),
         StepVisual::Locked => draw_lock(p, c, fg),
@@ -106,19 +122,21 @@ pub fn step_item_with_tip(
                 c,
                 egui::Align2::CENTER_CENTER,
                 number.to_string(),
-                egui::FontId::proportional(font::CAPTION),
+                egui::FontId::monospace(font::CAPTION),
                 fg,
             );
         }
     }
 
     if !compact {
-        let color = match visual {
-            StepVisual::Locked => tk.text_weak,
-            _ if selected => tk.text,
-            _ => tk.text,
+        let color = if matches!(visual, StepVisual::Locked)
+            || (!selected && matches!(visual, StepVisual::Available))
+        {
+            tk.text_weak
+        } else {
+            tk.text
         };
-        let max_w = (rect.right() - (c.x + r + 10.0) - 4.0).max(8.0);
+        let max_w = (rect.right() - (c.x + r + 10.0) - 6.0).max(8.0);
         let mut job = egui::text::LayoutJob::single_section(
             title.to_string(),
             egui::TextFormat::simple(egui::FontId::proportional(font::BODY), color),
@@ -131,6 +149,11 @@ pub fn step_item_with_tip(
         let pos = egui::pos2(c.x + r + 10.0, rect.center().y - galley.size().y * 0.5);
         p.galley(pos, galley, color);
     }
+    let resp = if visual.clickable() {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     if compact {
         let t = format!("{number}. {title}");
         if tip.is_empty() {

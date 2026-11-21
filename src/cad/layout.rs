@@ -1110,6 +1110,7 @@ impl Layout {
         mr_mount.plate_size_mm = arm_w;
         mr_mount.firewall_bolt_spacing_mm = (arm_w - 8.0).clamp(14.0, 26.0);
         mr_mount.shaft_hole_dia_mm = if pattern >= 25.0 { 8.0 } else { 6.0 };
+        mr_mount.bolt_phase_deg = 45.0;
 
         let min_gap = if angles.len() > 1 {
             let mut a = angles.clone();
@@ -1670,6 +1671,35 @@ mod tests {
                         .map(|&[px, py]| (g[0] - px).hypot(g[1] - py))
                         .fold(f64::INFINITY, f64::min);
                     assert!(min_d < 1e-9, "{file} {}: dist={min_d}", arm_inst.label);
+                }
+            }
+            // Motor mount bolts align coaxially (45 deg phase) with arm motor bolts in assembly.
+            assert!((l.mr_mount.bolt_phase_deg - 45.0).abs() < 1e-9, "{file}");
+            assert!((l.motor_mount.bolt_phase_deg - 0.0).abs() < 1e-9, "{file}");
+            let mount_holes = l.mr_mount.hole_layout();
+            assert_eq!(arm_holes.motor_bolts.len(), 4);
+            assert_eq!(mount_holes.motor_bolts.len(), 4);
+            for (k, arm_inst) in l
+                .instances
+                .iter()
+                .filter(|i| i.id == PartId::MrArm)
+                .enumerate()
+            {
+                let mount_inst = l
+                    .instances
+                    .iter()
+                    .find(|i| i.label == format!("MrMotorMount_{k}"))
+                    .unwrap();
+                for (&[ax, ay], &[mx, my]) in
+                    arm_holes.motor_bolts.iter().zip(&mount_holes.motor_bolts)
+                {
+                    let ag = arm_inst.frame.apply([ax, ay, 0.0]);
+                    let mg = mount_inst.frame.apply([mx, my, 0.0]);
+                    let d = (ag[0] - mg[0]).hypot(ag[1] - mg[1]);
+                    assert!(
+                        d < 1e-9,
+                        "{file} arm {k}: arm={ag:?} vs mount={mg:?} (dist={d})"
+                    );
                 }
             }
         }

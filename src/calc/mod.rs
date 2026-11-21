@@ -7,6 +7,7 @@ pub mod atmosphere;
 pub mod constraint;
 pub mod control_authority;
 pub mod custom_battery;
+pub mod flight_envelope;
 pub mod geometry;
 pub mod mission_radius;
 pub mod mr_structure;
@@ -186,6 +187,7 @@ pub struct Model {
     pub stab: StabOut,
     pub struct_in: StructIn,
     pub st: StructOut,
+    pub envelope: flight_envelope::FlightEnvelope,
     pub re_tip: f64,
     pub fuse_wet_geo: f64,
     /// Cl_max_2d = 1.00 olsaydı V_stall (hassasiyet uyarısı için).
@@ -454,6 +456,11 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
             {
                 p.custom_cell.r_int_mohm / 1000.0
             }
+            custom_battery::BatterySourceKind::GenericTemplate
+                if p.generic_cell.r_int_mohm.is_finite() && p.generic_cell.r_int_mohm > 0.0 =>
+            {
+                p.generic_cell.r_int_mohm / 1000.0
+            }
             _ => crate::physics::battery::default_cell_r0_ohm(cell.nominal_v, cell.max_cont_a),
         };
         crate::physics::battery::PackModel::new(
@@ -515,8 +522,9 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         };
         if p_off.abs() > 1e-12 || (fw_power_scale - 1.0).abs() > 1e-12 {
             for pt in [&mut perf_cr, &mut perf_end, &mut perf_range] {
-                pt.p_prop_elec = (pt.p_prop_elec + p_off).max(0.0);
-                pt.p_total = ((pt.p_prop_elec + perf_in.p_hotel) * fw_power_scale).max(1e-6);
+                let raw_prop = (pt.p_prop_elec + p_off).max(0.0);
+                pt.p_total = ((raw_prop + perf_in.p_hotel) * fw_power_scale).max(1e-6);
+                pt.p_prop_elec = (pt.p_total - perf_in.p_hotel.max(0.0)).max(0.0);
                 pt.endurance_s = performance::endurance_s(&perf_in, pt.p_total);
                 pt.range_m = pt.v * pt.endurance_s;
             }
@@ -637,6 +645,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         w: weight.w,
     };
     let st = structure::structure(&struct_in);
+    let envelope = flight_envelope::evaluate(p, &atmo, &weight, &wing, &aero, &st);
 
     let re_tip = atmosphere::reynolds(atmo.rho, p.v_cr, wing.c_t, atmo.mu);
     let fuse_wet_geo = aero::fuse_wetted_geometric(p.l_fuse, p.d_fuse);
@@ -767,6 +776,7 @@ pub fn evaluate(p: &Project, lib: &Library) -> Model {
         stab,
         struct_in,
         st,
+        envelope,
         re_tip,
         fuse_wet_geo,
         v_stall_cl2d_1,
@@ -1630,5 +1640,39 @@ mod model_tests {
                 .iter()
                 .any(|w| w.msg_key == "warn.geometry.pusher_boom_clearance")
         );
+    }
+
+    #[test]
+    fn generic_template_honors_r_int_mohm() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        p.battery_source = custom_battery::BatterySourceKind::GenericTemplate;
+        p.generic_cell.r_int_mohm = 80.0;
+        let m = evaluate(&p, &lib);
+        let expected_pack_r = (80.0 / 1000.0) * p.n_series as f64 / p.n_parallel.max(1) as f64;
+        assert!(
+            (m.battery.r_ohm - expected_pack_r).abs() < 1e-9,
+            "got {} vs {}",
+            m.battery.r_ohm,
+            expected_pack_r
+        );
+    }
+
+    #[test]
+    fn fw_calibration_power_scale_keeps_prop_plus_hotel_equal_total() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        p.calibration.applied = true;
+        p.calibration.factors.power_scale = 1.25;
+        let m = evaluate(&p, &lib);
+        for pt in [m.perf_cr, m.perf_end, m.perf_range] {
+            assert!(
+                (pt.p_prop_elec + p.p_hotel - pt.p_total).abs() < 1e-9,
+                "p_prop_elec ({}) + p_hotel ({}) != p_total ({})",
+                pt.p_prop_elec,
+                p.p_hotel,
+                pt.p_total
+            );
+        }
     }
 }

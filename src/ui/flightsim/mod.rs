@@ -46,6 +46,8 @@ pub struct FlightSimState {
     sticks: Sticks,
     fail_index: usize,
     view: view::ChaseView,
+    /// Autonomous loiter / patrol autopilot enabled.
+    pub autopilot: bool,
     /// Wall time spent in physics during the last frame [ms].
     pub last_cost_ms: f64,
     /// Field elevation chosen in the simulator [m] (`None`: the project's value) and the ISA
@@ -75,6 +77,7 @@ impl Default for FlightSimState {
             sticks: Sticks::default(),
             fail_index: 0,
             view: view::ChaseView::default(),
+            autopilot: false,
             last_cost_ms: 0.0,
             field_elev: None,
             isa_dt: 0.0,
@@ -93,6 +96,77 @@ fn project_key(p: &Project) -> u64 {
 fn approach(cur: f64, target: f64, rate: f64, dt: f64) -> f64 {
     let step = (rate * dt).abs();
     cur + (target - cur).clamp(-step, step)
+}
+
+/// Returns whether autonomous loiter/patrol autopilot can actively fly this simulator state.
+fn autopilot_ready(sim: &Sim) -> bool {
+    if sim.is_crashed() {
+        return false;
+    }
+    let has_wing = sim.params.wing.is_some();
+    let vtol_hover = has_wing
+        && sim.params.lift_rotor_count() > 0
+        && matches!(
+            sim.phase,
+            sim::VtolPhase::Hover | sim::VtolPhase::BackTransition
+        );
+    sim.status == sim::FlightStatus::Airborne || !has_wing || vtol_hover
+}
+
+/// Computes gentle autonomous loiter/patrol pilot commands `(roll, pitch, yaw, throttle)`.
+pub fn compute_autopilot_input(sim: &Sim) -> (f64, f64, f64, f64) {
+    let fin = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+    let has_wing = sim.params.wing.is_some();
+    let vtol_hover = has_wing
+        && sim.params.lift_rotor_count() > 0
+        && matches!(
+            sim.phase,
+            sim::VtolPhase::Hover | sim::VtolPhase::BackTransition
+        );
+    if has_wing && !vtol_hover {
+        // Fixed-wing / VTOL cruise: hold ~45 m AGL, cruise airspeed, gentle figure-8 loiter.
+        let target_alt = 45.0;
+        let alt_err = target_alt - sim.telemetry.agl;
+        let vz_cmd = (alt_err * 0.12).clamp(-2.5, 2.5);
+        let mut pitch =
+            ((vz_cmd - sim.telemetry.vz_up) * 0.14 + alt_err * 0.012).clamp(-0.35, 0.45);
+        if sim.telemetry.airspeed < sim.params.v_stall * 1.25 {
+            pitch = pitch.min(0.05);
+        }
+        let roll = ((sim.t * 0.14).sin() * 0.35).clamp(-0.45, 0.45);
+        let v_tgt = sim.params.v_cruise.max(sim.params.v_stall * 1.35).max(8.0);
+        let v_err = v_tgt - sim.telemetry.airspeed;
+        let throttle =
+            (0.55 + v_err * 0.08 + (alt_err * 0.008).clamp(-0.12, 0.20)).clamp(0.25, 0.95);
+        (
+            fin(roll, -1.0, 1.0),
+            fin(pitch, -1.0, 1.0),
+            0.0,
+            fin(throttle, 0.0, 1.0),
+        )
+    } else {
+        // Multirotor / VTOL hover: climb smoothly to ~22 m AGL and fly a gentle circular patrol.
+        let target_alt = 22.0;
+        let alt_err = target_alt - sim.telemetry.agl;
+        let vz_des = (alt_err * 0.25).clamp(-2.0, 2.5);
+        let throttle = (0.5 + (vz_des - sim.telemetry.vz_up * 0.25) / 6.0).clamp(0.32, 0.85);
+        let (roll, pitch, yaw) = if sim.telemetry.agl > 5.0 {
+            let phase = sim.t * 0.25;
+            (
+                (phase.sin() * 0.22).clamp(-0.3, 0.3),
+                (-phase.cos() * 0.22).clamp(-0.3, 0.3),
+                0.12,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        (
+            fin(roll, -1.0, 1.0),
+            fin(pitch, -1.0, 1.0),
+            fin(yaw, -1.0, 1.0),
+            fin(throttle, 0.0, 1.0),
+        )
+    }
 }
 
 impl FlightSimState {
@@ -294,9 +368,13 @@ impl FlightSimState {
     /// R = reset, M = mode, T = VTOL transition, G = gust.
     fn keyboard(&mut self, ui: &Ui, dt: f64) {
         // A focused widget (text field, Tab navigation) owns the keys; the sticks spring
-        // back to centre meanwhile instead of freezing where they were.
+        // back to centre meanwhile instead of freezing where they were (unless autopilot is active).
         let focused = ui.ctx().egui_wants_keyboard_input();
         if focused {
+            if self.autopilot && self.replay.is_none() {
+                self.apply_autopilot(dt);
+                return;
+            }
             self.sticks.pitch = approach(self.sticks.pitch, 0.0, 5.0, dt);
             self.sticks.roll = approach(self.sticks.roll, 0.0, 5.0, dt);
             self.sticks.yaw = approach(self.sticks.yaw, 0.0, 5.0, dt);
@@ -330,6 +408,28 @@ impl FlightSimState {
                 i.key_down(Key::B),
             )
         });
+        let manual_flight = up || down || left || right || a || d || w || s || x;
+        if manual_flight && self.autopilot {
+            self.autopilot = false;
+        }
+        if space_k {
+            self.running = !self.running;
+        }
+        if r_k {
+            self.reset();
+        }
+        if self.autopilot && self.replay.is_none() && self.apply_autopilot(dt) {
+            if let Some(sim) = self.sim.as_mut() {
+                if t_k {
+                    sim.toggle_transition();
+                }
+                if g_k {
+                    sim.trigger_gust();
+                }
+                sim.brakes = if b_k || self.brakes_toggle { 1.0 } else { 0.0 };
+            }
+            return;
+        }
         let axis = |neg: bool, pos: bool| match (neg, pos) {
             (true, false) => -1.0,
             (false, true) => 1.0,
@@ -344,12 +444,6 @@ impl FlightSimState {
         self.sticks.pitch = shape(self.sticks.pitch, targets.0);
         self.sticks.roll = shape(self.sticks.roll, targets.1);
         self.sticks.yaw = shape(self.sticks.yaw, targets.2);
-        if space_k {
-            self.running = !self.running;
-        }
-        if r_k {
-            self.reset();
-        }
         if let Some(sim) = self.sim.as_mut() {
             let thr = sim.input.throttle + axis(s, w) * 0.5 * dt;
             sim.input.throttle = if x { 0.0 } else { thr.clamp(0.0, 1.0) };
@@ -370,6 +464,27 @@ impl FlightSimState {
             }
             sim.brakes = if b_k || self.brakes_toggle { 1.0 } else { 0.0 };
         }
+    }
+
+    /// Drives the simulator sticks and throttle from the autonomous loiter autopilot.
+    /// Returns `true` if autopilot actively controlled the aircraft on this step.
+    fn apply_autopilot(&mut self, dt: f64) -> bool {
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        if !autopilot_ready(sim) {
+            return false;
+        }
+        sim.mode = ControlMode::Stabilized;
+        let (roll, pitch, yaw, throttle) = compute_autopilot_input(sim);
+        self.sticks.roll = approach(self.sticks.roll, roll, 3.0, dt);
+        self.sticks.pitch = approach(self.sticks.pitch, pitch, 3.0, dt);
+        self.sticks.yaw = approach(self.sticks.yaw, yaw, 3.0, dt);
+        sim.input.roll = self.sticks.roll;
+        sim.input.pitch = self.sticks.pitch;
+        sim.input.yaw = self.sticks.yaw;
+        sim.input.throttle = approach(sim.input.throttle, throttle, 2.0, dt).clamp(0.0, 1.0);
+        true
     }
 
     /// Advances the simulation by the frame time (fixed steps, bounded per frame).
@@ -462,6 +577,9 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState) {
             st.view.paint(ui, rect, sim_ref, &tk, dt as f32);
         }
         if let Some(sim) = st.sim.as_ref() {
+            if st.view.cam_mode == view::CameraMode::NoseGimbal {
+                paint_gimbal_reticle(&ui.painter_at(rect), rect);
+            }
             let paused = st.replay.as_ref().map_or(!st.running, |r| !r.is_playing());
             hud::paint(&ui.painter_at(rect), rect, sim, &tk, paused);
             if let Some(r) = st.replay.as_ref() {
@@ -475,6 +593,66 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState) {
     if replay_active.unwrap_or(st.running) || st.replay_pending.is_some() {
         ui.ctx().request_repaint();
     }
+}
+
+/// Paints a crisp cyan EO/IR gimbal targeting reticle and badge over the nose-gimbal FPV view.
+fn paint_gimbal_reticle(painter: &egui::Painter, rect: egui::Rect) {
+    let cyan = egui::Color32::from_rgba_unmultiplied(56, 226, 245, 220);
+    let shadow = egui::Color32::from_rgba_unmultiplied(11, 15, 23, 150);
+    let badge_bg = egui::Color32::from_rgba_unmultiplied(11, 15, 23, 200);
+    let c = rect.center();
+
+    // Center crosshair with inner gap and fine ticks.
+    let gap = 9.0_f32;
+    let arm = 28.0_f32;
+    let segs = [
+        [egui::pos2(c.x - arm, c.y), egui::pos2(c.x - gap, c.y)],
+        [egui::pos2(c.x + gap, c.y), egui::pos2(c.x + arm, c.y)],
+        [egui::pos2(c.x, c.y - arm), egui::pos2(c.x, c.y - gap)],
+        [egui::pos2(c.x, c.y + gap), egui::pos2(c.x, c.y + arm)],
+    ];
+    for seg in segs {
+        painter.line_segment(seg, egui::Stroke::new(2.6, shadow));
+        painter.line_segment(seg, egui::Stroke::new(1.3, cyan));
+    }
+    painter.circle_filled(c, 2.0, cyan);
+
+    // Outer corner brackets framing the EO/IR sensor field.
+    let hw = (rect.width() * 0.22).clamp(56.0, 170.0);
+    let hh = (rect.height() * 0.22).clamp(42.0, 120.0);
+    let leg = 18.0_f32;
+    let corners = [
+        (egui::pos2(c.x - hw, c.y - hh), 1.0_f32, 1.0_f32),
+        (egui::pos2(c.x + hw, c.y - hh), -1.0_f32, 1.0_f32),
+        (egui::pos2(c.x - hw, c.y + hh), 1.0_f32, -1.0_f32),
+        (egui::pos2(c.x + hw, c.y + hh), -1.0_f32, -1.0_f32),
+    ];
+    for (p, sx, sy) in corners {
+        let h_seg = [p, egui::pos2(p.x + sx * leg, p.y)];
+        let v_seg = [p, egui::pos2(p.x, p.y + sy * leg)];
+        for seg in [h_seg, v_seg] {
+            painter.line_segment(seg, egui::Stroke::new(2.8, shadow));
+            painter.line_segment(seg, egui::Stroke::new(1.5, cyan));
+        }
+    }
+
+    // "EO/IR GIMBAL" badge positioned cleanly above the reticle frame.
+    let badge_center = egui::pos2(c.x, (c.y - hh - 16.0).max(rect.top() + 56.0));
+    let badge_rect = egui::Rect::from_center_size(badge_center, vec2(106.0, 20.0));
+    painter.rect_filled(badge_rect, 4.0, badge_bg);
+    painter.rect_stroke(
+        badge_rect,
+        4.0,
+        egui::Stroke::new(1.0, cyan.gamma_multiply(0.7)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        badge_center,
+        egui::Align2::CENTER_CENTER,
+        "EO/IR GIMBAL",
+        egui::FontId::monospace(10.5),
+        cyan,
+    );
 }
 
 /// Replay HUD rows (label, logged, model). The model column holds the simulator's steady
@@ -828,6 +1006,35 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
             ),
             (ControlMode::Manual, man, t("flightsim.mode.manual_tip")),
         ],
+    );
+    ui.add_space(space::XS);
+    ui.label(
+        RichText::new(t("flightsim.camera"))
+            .size(font::CAPTION)
+            .color(tk.text_weak),
+    );
+    segmented(
+        ui,
+        &mut st.view.cam_mode,
+        &[
+            (
+                view::CameraMode::Chase,
+                t("flightsim.camera.chase"),
+                t("flightsim.camera.chase_tip"),
+            ),
+            (
+                view::CameraMode::NoseGimbal,
+                t("flightsim.camera.gimbal"),
+                t("flightsim.camera.gimbal_tip"),
+            ),
+        ],
+    );
+    ui.add_space(space::XS);
+    toggle_chip(
+        ui,
+        &mut st.autopilot,
+        t("flightsim.autopilot"),
+        t("flightsim.autopilot_tip"),
     );
     if sim.params.wing.is_some() && sim.params.lift_rotor_count() > 0 {
         ui.add_space(space::XS);
@@ -1448,5 +1655,72 @@ mod tests {
                 assert!(sim.state.is_finite(), "{choice:?} {env:?}");
             }
         }
+    }
+
+    #[test]
+    fn autopilot_commands_are_finite_and_bounded_for_all_types() {
+        for dt in [
+            DroneType::FixedWingConventional,
+            DroneType::Multirotor,
+            DroneType::VtolQuadplane,
+        ] {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
+            for start in [StartPosition::Ground, StartPosition::Air] {
+                let sim = sim::sim_for_project(&p, &m, start);
+                let (roll, pitch, yaw, throttle) = compute_autopilot_input(&sim);
+                assert!(
+                    roll.is_finite() && (-1.0..=1.0).contains(&roll),
+                    "{dt:?} {start:?} roll={roll}"
+                );
+                assert!(
+                    pitch.is_finite() && (-1.0..=1.0).contains(&pitch),
+                    "{dt:?} {start:?} pitch={pitch}"
+                );
+                assert!(
+                    yaw.is_finite() && (-1.0..=1.0).contains(&yaw),
+                    "{dt:?} {start:?} yaw={yaw}"
+                );
+                assert!(
+                    throttle.is_finite() && (0.0..=1.0).contains(&throttle),
+                    "{dt:?} {start:?} throttle={throttle}"
+                );
+                if dt == DroneType::Multirotor && start == StartPosition::Ground {
+                    assert!(
+                        throttle > 0.55,
+                        "multirotor autopilot should lift off from ground (thr={throttle})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nose_gimbal_and_autopilot_render_headless() {
+        let (p, m, mut st) = sim_state();
+        st.start = StartPosition::Air;
+        st.reset();
+        st.view.cam_mode = view::CameraMode::NoseGimbal;
+        st.autopilot = true;
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx, crate::ui::theme::ThemeChoice::Dark);
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1100.0, 700.0),
+            ));
+            if frame == 2 {
+                st.view.force_gl_failure();
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| show(ui, &p, &m, &mut st));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(st.autopilot);
+        assert_eq!(st.view.cam_mode, view::CameraMode::NoseGimbal);
+        assert!(st.sim().unwrap().state.is_finite());
     }
 }

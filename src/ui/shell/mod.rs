@@ -38,6 +38,7 @@ pub struct ShellState {
     pub prefs: ShellPrefs,
     pub viewport: ViewportState,
     pub show_info_notes: bool,
+    pub show_sandbox: bool,
     pub theme: ThemeChoice,
     /// Sol gezinmedeki fazların açık/kapalı durumu (AppSettings ile kalıcıdır).
     pub nav_phases_open: BTreeMap<String, bool>,
@@ -74,6 +75,7 @@ impl ShellState {
             prefs: ShellPrefs::default(),
             viewport: ViewportState::default(),
             show_info_notes: false,
+            show_sandbox: false,
             theme,
             nav_phases_open,
             persist_settings,
@@ -339,7 +341,8 @@ impl App {
                 )
                 .clicked()
             {
-                self.undo();
+                self.pending_undo = true;
+                ui.ctx().request_repaint();
                 ui.close();
             }
             if ui
@@ -349,7 +352,8 @@ impl App {
                 )
                 .clicked()
             {
-                self.redo();
+                self.pending_redo = true;
+                ui.ctx().request_repaint();
                 ui.close();
             }
             ui.separator();
@@ -754,6 +758,7 @@ impl App {
     fn draw_viewport(&mut self, ui: &mut Ui, model: &Model) {
         let screen = super::steps::current_screen(&self.project, self.tab);
         let mut hide = false;
+        let mut show_sandbox = self.shell.show_sandbox;
         let proj = &self.project;
         let mut draw = |ui: &mut Ui, h: f32| super::steps::chart(ui, screen, proj, model, h);
         let chart = super::steps::chart_label(screen).map(|l| viewport3d::ChartSpec {
@@ -779,11 +784,186 @@ impl App {
                 if components::tool_button(ui, t("ui.view.hide"), t("ui.view.hide_tip")).clicked() {
                     hide = true;
                 }
+                components::toggle_chip(
+                    ui,
+                    &mut show_sandbox,
+                    t("ui.view.sandbox"),
+                    t("ui.view.sandbox_tip"),
+                );
             },
         );
+        self.shell.show_sandbox = show_sandbox;
         if hide {
             self.shell.prefs.viewport_open = false;
         }
+    }
+
+    /// Canlı "Ne Olursa?" (What-If) kum havuzu şeridi: temel tasarım parametrelerini anında oynatır.
+    fn draw_whatif_sandbox(&mut self, ui: &mut Ui) {
+        const INCH_M: f64 = 0.0254;
+        let tk = theme::tokens(ui);
+        let p = &mut self.project;
+        egui::Frame::new()
+            .fill(tk.surface)
+            .stroke(egui::Stroke::new(1.0, tk.border))
+            .corner_radius(theme::corner(radius::M))
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    ui.label(
+                        RichText::new(t("ui.view.sandbox"))
+                            .size(font::CAPTION)
+                            .strong()
+                            .color(tk.accent),
+                    );
+                    ui.separator();
+
+                    let lbl = |ui: &mut Ui, key: &'static str| {
+                        ui.label(
+                            RichText::new(t(key))
+                                .size(font::CAPTION)
+                                .color(tk.text_weak),
+                        );
+                    };
+
+                    if p.drone_type == DroneType::Multirotor {
+                        lbl(ui, "ui.sandbox.frame");
+                        let mut frame_mm = p.mr_frame_size * 1000.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut frame_mm)
+                                    .range(80.0..=2500.0)
+                                    .speed(5.0)
+                                    .max_decimals(0)
+                                    .suffix(" mm"),
+                            )
+                            .changed()
+                        {
+                            p.mr_frame_size = frame_mm / 1000.0;
+                        }
+
+                        lbl(ui, "ui.sandbox.payload");
+                        let mut payload_g = p.m_payload * 1000.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut payload_g)
+                                    .range(0.0..=25000.0)
+                                    .speed(10.0)
+                                    .max_decimals(0)
+                                    .suffix(" g"),
+                            )
+                            .changed()
+                        {
+                            p.m_payload = payload_g / 1000.0;
+                        }
+
+                        lbl(ui, "ui.sandbox.cells");
+                        ui.add(
+                            egui::DragValue::new(&mut p.n_series)
+                                .range(1..=16)
+                                .speed(0.1)
+                                .suffix("S"),
+                        );
+
+                        lbl(ui, "ui.sandbox.prop");
+                        let mut prop_in = p.mr_d_prop / INCH_M;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut prop_in)
+                                    .range(2.0..=36.0)
+                                    .speed(0.1)
+                                    .fixed_decimals(1)
+                                    .suffix(" in"),
+                            )
+                            .changed()
+                        {
+                            p.mr_d_prop = prop_in * INCH_M;
+                        }
+
+                        lbl(ui, "ui.sandbox.wind");
+                        ui.add(
+                            egui::DragValue::new(&mut p.mission_wind_ms)
+                                .range(0.0..=25.0)
+                                .speed(0.25)
+                                .fixed_decimals(1)
+                                .suffix(" m/s"),
+                        );
+                    } else if p.drone_type.has_wing() {
+                        lbl(ui, "ui.sandbox.span");
+                        ui.add(
+                            egui::DragValue::new(&mut p.b)
+                                .range(0.3..=8.0)
+                                .speed(0.02)
+                                .fixed_decimals(2)
+                                .suffix(" m"),
+                        );
+
+                        lbl(ui, "ui.sandbox.payload");
+                        let mut payload_g = p.m_payload * 1000.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut payload_g)
+                                    .range(0.0..=25000.0)
+                                    .speed(10.0)
+                                    .max_decimals(0)
+                                    .suffix(" g"),
+                            )
+                            .changed()
+                        {
+                            p.m_payload = payload_g / 1000.0;
+                        }
+
+                        lbl(ui, "ui.sandbox.cells");
+                        ui.add(
+                            egui::DragValue::new(&mut p.n_series)
+                                .range(1..=16)
+                                .speed(0.1)
+                                .suffix("S"),
+                        );
+
+                        lbl(ui, "ui.sandbox.prop");
+                        let mut prop_in = p.d_prop / INCH_M;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut prop_in)
+                                    .range(2.0..=36.0)
+                                    .speed(0.1)
+                                    .fixed_decimals(1)
+                                    .suffix(" in"),
+                            )
+                            .changed()
+                        {
+                            p.d_prop = prop_in * INCH_M;
+                        }
+
+                        lbl(ui, "ui.sandbox.dihedral");
+                        let mut dih = p.wing_dihedral_deg.unwrap_or(0.0);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut dih)
+                                    .range(-10.0..=20.0)
+                                    .speed(0.25)
+                                    .fixed_decimals(1)
+                                    .suffix("°"),
+                            )
+                            .changed()
+                        {
+                            p.wing_dihedral_deg = Some(dih);
+                        }
+
+                        lbl(ui, "ui.sandbox.wind");
+                        ui.add(
+                            egui::DragValue::new(&mut p.mission_wind_ms)
+                                .range(0.0..=25.0)
+                                .speed(0.25)
+                                .fixed_decimals(1)
+                                .suffix(" m/s"),
+                        );
+                    }
+                });
+            });
     }
 
     /// Merkez: üstte adım başlığı (İleri/Geri/Öğret, doğrulama), altında görünüm. Görünüm merkezi
@@ -843,6 +1023,15 @@ impl App {
                 });
             self.workspace(ui, model, needs, act);
             return;
+        }
+        if self.shell.show_sandbox {
+            egui::Panel::top("center_whatif_sandbox")
+                .frame(
+                    egui::Frame::new()
+                        .fill(tk.bg)
+                        .inner_margin(egui::Margin::symmetric(8, 2)),
+                )
+                .show(ui, |ui| self.draw_whatif_sandbox(ui));
         }
         if !needs.any() {
             egui::CentralPanel::default()
@@ -1644,5 +1833,26 @@ mod tests {
         assert_eq!(active_step(&p, Tab::ThrustStand), None);
         assert_eq!(active_step(&p, Tab::Swarm), None);
         assert_eq!(active_step(&p, Tab::Competition), None);
+    }
+
+    #[test]
+    fn whatif_sandbox_defaults_off_and_renders_for_both_platforms() {
+        let state = ShellState::new(ThemeChoice::Dark);
+        assert!(!state.show_sandbox);
+
+        for dt in [DroneType::FixedWingConventional, DroneType::Multirotor] {
+            let ctx = egui::Context::default();
+            let mut app = App::new_headless(&ctx, dt);
+            app.shell.show_sandbox = true;
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 200.0),
+            ));
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.draw_whatif_sandbox(ui));
+            });
+            out.textures_delta.clear();
+        }
     }
 }

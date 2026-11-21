@@ -17,6 +17,15 @@ use crate::geom3d::{Mat4, Mesh, PartKind, Scene};
 use eframe::glow::{self, HasContext};
 use std::sync::Arc;
 
+/// 3D viewport lighting & presentation preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LightingPreset {
+    #[default]
+    Studio,
+    Outdoor,
+    Blueprint,
+}
+
 /// Per-frame transforms and visibility for individual moving parts (flight simulator).
 #[derive(Clone, Default)]
 pub struct DynamicParts {
@@ -70,6 +79,8 @@ pub struct FrameData {
     pub sky_mid: [f32; 3],
     pub fog_color: [f32; 3],
     pub fog_range: [f32; 2],
+    /// Lighting / presentation preset (Studio, Outdoor, Blueprint).
+    pub lighting_preset: LightingPreset,
 }
 
 #[derive(Default)]
@@ -141,6 +152,7 @@ pub struct Renderer {
     u_mat: Option<glow::UniformLocation>,
     u_scene_bounds: Option<glow::UniformLocation>,
     u_mode: Option<glow::UniformLocation>,
+    u_preset: Option<glow::UniformLocation>,
     u_shadow: Option<glow::UniformLocation>,
     u_ground: Option<glow::UniformLocation>,
     u_off: Option<glow::UniformLocation>,
@@ -231,6 +243,7 @@ uniform float u_world_kind;
 uniform vec4 u_mat;
 uniform vec4 u_scene_bounds;
 uniform float u_mode;
+uniform float u_preset;
 out vec4 o_color;
 
 float hash21(vec2 p) {
@@ -468,18 +481,53 @@ vec4 shade_aircraft(vec3 base, vec3 n, vec3 v, float base_alpha) {
     float fd = max(dot(n, u_fill), 0.0);
 
     vec3 diff_light = amb * (0.60 * ao)
-        + vec3(1.0, 0.97, 0.92) * (0.54 * kd)
-        + vec3(0.80, 0.88, 1.0) * (0.20 * fd);
+        + vec3(1.0, 0.98, 0.95) * (0.58 * kd)
+        + vec3(0.78, 0.87, 1.0) * (0.24 * fd);
+    float spec_boost = 1.0;
+    float env_boost = 1.0;
+    vec3 rim_col = vec3(0.85, 0.92, 1.0);
+    float rim_str = 0.10;
+
+    if (u_preset >= 0.5 && u_preset < 1.5) {
+        // Outdoor: warm golden-hour sun key + bright sky-blue hemisphere + punchy reflections
+        diff_light = amb * (0.66 * ao)
+            + vec3(1.0, 0.88, 0.70) * (0.76 * kd)
+            + vec3(0.62, 0.82, 1.0) * (0.22 * fd);
+        spec_boost = 1.28;
+        env_boost = 1.38;
+        rim_col = vec3(1.0, 0.90, 0.74);
+        rim_str = 0.14;
+    } else if (u_preset >= 1.5) {
+        // Blueprint: technical cobalt/cyan presentation with crisp rim & panel seams
+        float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
+        vec3 bp_base = mix(vec3(0.06, 0.18, 0.38), vec3(0.22, 0.56, 0.86), clamp(luma, 0.0, 1.0));
+        albedo = mix(bp_base, albedo, 0.16);
+        float spacing = max(sc_r * 0.28, 0.07);
+        float gw = clamp(0.024 + dist / (spacing * 460.0), 0.02, 0.14);
+        vec3 cell_d = abs(fract(v_local / spacing) - 0.5);
+        vec3 edge_d = 0.5 - cell_d;
+        vec3 groove = 1.0 - smoothstep(vec3(0.0), vec3(gw), edge_d);
+        vec3 axis_mask = clamp(1.0 - abs(n) * 0.85, 0.0, 1.0);
+        float p_fade = 1.0 - smoothstep(sc_r * 3.5, sc_r * 10.0, dist);
+        float bp_seam = max(groove.x * axis_mask.x, max(groove.y * axis_mask.y, groove.z * axis_mask.z)) * p_fade;
+        float rim_edge = pow(clamp(1.0 - nov, 0.0, 1.0), 2.0);
+        vec3 bp_light = vec3(0.32, 0.54, 0.82) * (0.48 * ao)
+            + vec3(0.62, 0.88, 1.0) * (0.62 * kd)
+            + vec3(0.34, 0.66, 0.94) * (0.24 * fd);
+        vec3 bp_col = albedo * bp_light
+            + vec3(0.32, 0.88, 1.0) * (0.68 * rim_edge + 0.34 * bp_seam);
+        return vec4(bp_col, base_alpha);
+    }
 
     vec3 refl_dir = reflect(-v, n);
     vec3 env = env_refl(refl_dir);
 
     if (mat_id >= 1.5 && mat_id < 2.5) {
         float fresnel = 0.06 + (1.0 - 0.06) * pow(clamp(1.0 - nov, 0.0, 1.0), 5.0);
-        vec3 spec1 = ggx_spec(n, v, u_light, r_eff, vec3(0.06)) * 1.65;
-        vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, vec3(0.06)) * 0.95;
+        vec3 spec1 = ggx_spec(n, v, u_light, r_eff, vec3(0.06)) * (1.65 * spec_boost);
+        vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, vec3(0.06)) * (0.95 * spec_boost);
         vec3 col = albedo * diff_light * (1.0 - fresnel * 0.7)
-            + env * (fresnel * 1.15 * ao)
+            + env * (fresnel * 1.15 * env_boost * ao)
             + (spec1 + spec2);
         float out_a = base_alpha > 0.35
             ? clamp(base_alpha + fresnel * 0.26, 0.0, 0.96)
@@ -489,13 +537,13 @@ vec4 shade_aircraft(vec3 base, vec3 n, vec3 v, float base_alpha) {
 
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
     vec3 fresnel_v = f0 + (vec3(1.0) - f0) * pow(clamp(1.0 - nov, 0.0, 1.0), 5.0);
-    vec3 spec1 = ggx_spec(n, v, u_light, r_eff, f0) * (1.10 * aniso_shift);
-    vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, f0) * (0.38 * aniso_shift);
+    vec3 spec1 = ggx_spec(n, v, u_light, r_eff, f0) * (1.10 * aniso_shift * spec_boost);
+    vec3 spec2 = ggx_spec(n, v, u_fill, r_eff, f0) * (0.38 * aniso_shift * spec_boost);
 
     float refl_amt = mix(0.18 * (1.0 - r_eff), 0.95 - 0.55 * r_eff, metallic);
-    vec3 env_term = env * fresnel_v * (refl_amt * ao);
+    vec3 env_term = env * fresnel_v * (refl_amt * env_boost * ao);
     vec3 diff_term = albedo * (1.0 - metallic) * diff_light;
-    vec3 rim = vec3(pow(clamp(1.0 - nov, 0.0, 1.0), 3.0) * 0.07 * ao);
+    vec3 rim = rim_col * (pow(clamp(1.0 - nov, 0.0, 1.0), 3.0) * rim_str * ao);
 
     return vec4(diff_term + env_term + (spec1 + spec2) * ao + rim, base_alpha);
 }
@@ -521,7 +569,7 @@ void main() {
     if (u_mode > 1.5) {
         // Süper elips uzaklığı: uçak izine yakın, kenarları yumuşak leke.
         vec2 q = abs(v_uv);
-        float d = pow(pow(q.x, 3.0) + pow(q.y, 3.0), 1.0 / 3.0);
+        float d = pow(max(q.x * q.x * q.x + q.y * q.y * q.y, 1e-12), 1.0 / 3.0);
         float a = 1.0 - smoothstep(0.35, 1.0, d);
         o_color = vec4(0.0, 0.0, 0.0, u_color.a * a * a);
         return;
@@ -658,6 +706,7 @@ impl Renderer {
                 u_mat: gl.get_uniform_location(program, "u_mat"),
                 u_scene_bounds: gl.get_uniform_location(program, "u_scene_bounds"),
                 u_mode: gl.get_uniform_location(program, "u_mode"),
+                u_preset: gl.get_uniform_location(program, "u_preset"),
                 u_shadow: gl.get_uniform_location(program, "u_shadow"),
                 u_ground: gl.get_uniform_location(program, "u_ground"),
                 u_off: gl.get_uniform_location(program, "u_off"),
@@ -1128,6 +1177,12 @@ impl Renderer {
                 gl.draw_elements(glow::TRIANGLES, world.count, glow::UNSIGNED_INT, 0);
             }
             gl.uniform_1_f32(self.u_world_kind.as_ref(), -1.0);
+            let preset_f = match f.lighting_preset {
+                LightingPreset::Studio => 0.0_f32,
+                LightingPreset::Outdoor => 1.0_f32,
+                LightingPreset::Blueprint => 2.0_f32,
+            };
+            gl.uniform_1_f32(self.u_preset.as_ref(), preset_f);
             gl.uniform_2_f32(self.u_fog_range.as_ref(), 0.0, 0.0);
             let sb = if f.scene_bounds.iter().all(|v| v.is_finite()) {
                 [
@@ -1395,5 +1450,12 @@ mod tests {
         assert_eq!(u32_bytes(&[7, 9]).len(), 8);
         let c = rgba(egui::Color32::from_rgb(255, 0, 51), 2.0);
         assert_eq!(c, [1.0, 0.0, 0.2, 1.0]);
+    }
+
+    #[test]
+    fn lighting_preset_and_shader_guards_are_configured() {
+        assert_eq!(LightingPreset::default(), LightingPreset::Studio);
+        assert!(FS.contains("uniform float u_preset;"));
+        assert!(FS.contains("max(q.x * q.x * q.x + q.y * q.y * q.y, 1e-12)"));
     }
 }

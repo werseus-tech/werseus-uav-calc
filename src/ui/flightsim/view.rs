@@ -19,9 +19,21 @@ use std::sync::{Arc, Mutex};
 /// 60 Hz Nyquist aliasing frequency so rotation speed differences remain clearly visible.
 const MAX_PROP_OMEGA_RAD_S: f32 = 34.0;
 
+/// Sentinel scene version used when hiding the airframe mesh in nose-gimbal FPV mode.
+const EMPTY_SCENE_VERSION: u64 = u64::MAX;
+
+/// Camera viewpoint for the flight simulator 3D view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CameraMode {
+    #[default]
+    Chase,
+    NoseGimbal,
+}
+
 pub struct ChaseView {
     pub scene: Arc<Scene>,
     pub scene_version: u64,
+    empty_scene: Arc<Scene>,
     renderer: Arc<Mutex<Option<gl::Renderer>>>,
     gl_failed: Arc<AtomicBool>,
     grid_version: u64,
@@ -32,6 +44,8 @@ pub struct ChaseView {
     world_version: u64,
     rotor_angles: Vec<f32>,
     last_sim_t: f64,
+    /// Active camera mode (chase vs. nose EO/IR gimbal FPV).
+    pub cam_mode: CameraMode,
     /// Camera heading (smoothed) [rad], orbit offsets and zoom set by the mouse.
     cam_heading: f64,
     pub yaw_offset: f32,
@@ -51,6 +65,7 @@ impl Default for ChaseView {
         Self {
             scene: Arc::new(Scene::default()),
             scene_version: 0,
+            empty_scene: Arc::new(Scene::default()),
             renderer: Arc::new(Mutex::new(None)),
             gl_failed: Arc::new(AtomicBool::new(false)),
             grid_version: 0,
@@ -61,6 +76,7 @@ impl Default for ChaseView {
             world_version: 0,
             rotor_angles: Vec::new(),
             last_sim_t: 0.0,
+            cam_mode: CameraMode::default(),
             cam_heading: 0.0,
             yaw_offset: 0.0,
             pitch: 0.28,
@@ -301,6 +317,52 @@ fn inv_rot(r: &[Vec3; 3], v: Vec3) -> Vec3 {
     Vec3::new(r[0].dot(v), r[1].dot(v), r[2].dot(v))
 }
 
+/// Computes `(eye, target, up)` in render-world coordinates for the nose EO/IR gimbal camera.
+///
+/// The eye sits slightly ahead of the nose tip and slightly below the centerline so it stays
+/// clear of the airframe; `yaw_offset` and `pitch` act as smooth gimbal pan and tilt.
+pub fn nose_gimbal_camera(
+    sim: &Sim,
+    scene: &Scene,
+    yaw_offset: f32,
+    pitch: f32,
+) -> (Vec3, Vec3, Vec3) {
+    let cg = sim.params.scene_cg;
+    let cg = Vec3::new(cg[0], cg[1], cg[2]);
+    let r = rotation(sim);
+    let pos = ned_to_render(sim.state.pos);
+    let nose_dx = if !scene.is_empty() && scene.bounds_max.x.is_finite() {
+        (scene.bounds_max.x - cg.x).max(0.15) + 0.20
+    } else {
+        0.45
+    };
+    let nose_dz = -0.08_f32;
+    let mut eye = pos + r[0] * nose_dx + r[2] * nose_dz;
+    let ground_z = sim.env.ground_height(eye.x as f64, -eye.y as f64) as f32 + 0.15;
+    eye.z = eye.z.max(ground_z);
+
+    let pan = if yaw_offset.is_finite() {
+        yaw_offset.clamp(-1.4, 1.4)
+    } else {
+        0.0
+    };
+    let tilt = if pitch.is_finite() {
+        (-(pitch - 0.28) - 0.06).clamp(-1.2, 0.5)
+    } else {
+        -0.06
+    };
+    // Body-frame look direction (scene axes: +X forward, +Y left, +Z up).
+    let dir_body = Vec3::new(tilt.cos() * pan.cos(), -tilt.cos() * pan.sin(), tilt.sin());
+    let look_dir = (r[0] * dir_body.x + r[1] * dir_body.y + r[2] * dir_body.z).normalized();
+    let up = if look_dir.dot(Vec3::Z).abs() > 0.96 {
+        r[2]
+    } else {
+        Vec3::Z
+    };
+    let target = eye + look_dir * 50.0;
+    (eye, target, up)
+}
+
 impl ChaseView {
     pub fn gl_failed(&self) -> bool {
         self.gl_failed.load(Ordering::Relaxed)
@@ -391,21 +453,34 @@ impl ChaseView {
         let pos = ned_to_render(sim.state.pos);
         let model = mat_from(&r, pos) * Mat4::translation(-cg);
 
-        // --- Chase camera (follows heading smoothly; mouse adds orbit/zoom).
-        let (_, _, psi) = sim.state.q.to_euler();
-        let k = 1.0 - (-(dt as f64) * 2.0).exp();
-        let d = crate::sim::math::wrap_pi(psi - self.cam_heading);
-        self.cam_heading = crate::sim::math::wrap_pi(self.cam_heading + d * k);
+        // --- Camera: chase orbit or nose EO/IR gimbal FPV.
         let radius = self.scene.radius().max(0.3);
-        let dist = (radius * 3.2).max(1.6) * self.zoom.clamp(0.3, 6.0);
-        let hd = self.cam_heading as f32 + self.yaw_offset;
-        let fwd = Vec3::new(hd.cos(), -hd.sin(), 0.0);
-        let pitch = self.pitch.clamp(-0.2, 1.4);
-        let eye = pos - fwd * (dist * pitch.cos()) + Vec3::Z * (dist * pitch.sin());
-        let target = pos + Vec3::Z * (radius * 0.15);
-        let eye = clear_terrain(sim.env, eye, target);
-        let view = Mat4::look_at(eye, target, Vec3::Z);
-        let proj = Mat4::perspective(50f32.to_radians(), aspect, 0.08, 3000.0);
+        let (eye, target, up, fov_rad) = match self.cam_mode {
+            CameraMode::Chase => {
+                let (_, _, psi) = sim.state.q.to_euler();
+                let k = 1.0 - (-(dt as f64) * 2.0).exp();
+                let d = crate::sim::math::wrap_pi(psi - self.cam_heading);
+                self.cam_heading = crate::sim::math::wrap_pi(self.cam_heading + d * k);
+                let dist = (radius * 3.2).max(1.6) * self.zoom.clamp(0.3, 6.0);
+                let hd = self.cam_heading as f32 + self.yaw_offset;
+                let fwd = Vec3::new(hd.cos(), -hd.sin(), 0.0);
+                let pitch = self.pitch.clamp(-0.2, 1.4);
+                let eye = pos - fwd * (dist * pitch.cos()) + Vec3::Z * (dist * pitch.sin());
+                let target = pos + Vec3::Z * (radius * 0.15);
+                let eye = clear_terrain(sim.env, eye, target);
+                (eye, target, Vec3::Z, 50f32.to_radians())
+            }
+            CameraMode::NoseGimbal => {
+                let (eye, target, up) =
+                    nose_gimbal_camera(sim, &self.scene, self.yaw_offset, self.pitch);
+                let fov = (52.0 / self.zoom.clamp(0.5, 4.0))
+                    .clamp(12.0, 75.0)
+                    .to_radians();
+                (eye, target, up, fov)
+            }
+        };
+        let view = Mat4::look_at(eye, target, up);
+        let proj = Mat4::perspective(fov_rad, aspect, 0.08, 3000.0);
         let world_vp_mat = proj * view;
         let vp = world_vp_mat * model;
 
@@ -511,7 +586,14 @@ impl ChaseView {
             Vec3::ZERO
         };
         let is_mr = sim.params.wing.is_none();
-        let dynamic = self.dynamic_parts(sim);
+        let (render_scene, render_scene_version, dynamic) = match self.cam_mode {
+            CameraMode::Chase => (
+                self.scene.clone(),
+                self.scene_version,
+                Some(self.dynamic_parts(sim)),
+            ),
+            CameraMode::NoseGimbal => (self.empty_scene.clone(), EMPTY_SCENE_VERSION, None),
+        };
         let frame = gl::FrameData {
             view_proj: vp.to_cols_array(),
             eye: [eye_m.x, eye_m.y, eye_m.z],
@@ -529,9 +611,9 @@ impl ChaseView {
             grid_minor: gl::rgba(tk.viewport_grid, 1.0),
             grid_major: gl::rgba(tk.viewport_grid_major, 1.0),
             colors: viewport3d::part_colors(tk, DisplayStyle::Solid),
-            scene: self.scene.clone(),
-            scene_version: self.scene_version,
-            dynamic: Some(dynamic),
+            scene: render_scene,
+            scene_version: render_scene_version,
+            dynamic,
             grid: Arc::new(grid),
             world: Some(self.world.clone()),
             world_kind,
@@ -544,6 +626,7 @@ impl ChaseView {
             sky_mid,
             fog_color,
             fog_range,
+            lighting_preset: gl::LightingPreset::Studio,
         };
         let renderer = self.renderer.clone();
         let failed_flag = self.gl_failed.clone();
@@ -1028,5 +1111,36 @@ mod tests {
             Vec3::new(0.0, 0.0, 2.0),
             Vec3::new(50.0, 10.0, 3.0)
         ));
+    }
+
+    #[test]
+    fn nose_gimbal_camera_places_eye_ahead_of_nose_and_responds_to_pan_tilt() {
+        let (p, sc) = build_scene(crate::project::DroneType::FixedWingConventional);
+        let m = crate::calc::evaluate(&p, &crate::calc::Library::embedded());
+        let mut sim = crate::sim::sim_for_project(&p, &m, crate::sim::StartPosition::Air);
+        sim.state.q = crate::sim::math::Quat::IDENTITY;
+        let pos = ned_to_render(sim.state.pos);
+
+        let (eye, target, up) = nose_gimbal_camera(&sim, &sc, 0.0, 0.28);
+        assert!(eye.is_finite() && target.is_finite() && up.is_finite());
+        // Eye is strictly ahead of the aircraft CG along +X (nose) and slightly below centerline.
+        assert!(eye.x > pos.x + 0.15, "eye {eye:?} not ahead of {pos:?}");
+        assert!(
+            eye.z < pos.z,
+            "eye {eye:?} should be slightly below CG {pos:?}"
+        );
+        // Target is straight ahead along +X.
+        assert!(
+            target.x > eye.x + 40.0,
+            "target {target:?} not ahead of eye {eye:?}"
+        );
+
+        // Panning right (positive yaw_offset) moves target toward -Y (right in render world).
+        let (_, target_right, _) = nose_gimbal_camera(&sim, &sc, 0.5, 0.28);
+        assert!(target_right.y < target.y - 10.0);
+
+        // Increasing pitch tilts gimbal downward (-Z).
+        let (_, target_down, _) = nose_gimbal_camera(&sim, &sc, 0.0, 0.8);
+        assert!(target_down.z < target.z - 10.0);
     }
 }

@@ -153,6 +153,9 @@ fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 }
 
 fn fmt_tick(x: f64) -> String {
+    if !x.is_finite() {
+        return "—".into();
+    }
     let a = x.abs();
     if a < 1e-9 {
         "0".into()
@@ -328,10 +331,14 @@ fn hbar_chart(title: &str, unit: &str, items: &[(String, f64)]) -> String {
         } else {
             0.0
         };
-        let pct = if total > 0.0 { v / total * 100.0 } else { 0.0 };
+        let pct_str = if v.is_finite() && total > 0.0 {
+            format!("{:.0} %", v / total * 100.0)
+        } else {
+            "—".into()
+        };
         let _ = write!(
             s,
-            r##"<text x="{}" y="{}" text-anchor="end">{}</text><rect x="{l}" y="{y}" width="{bw:.1}" height="{}" fill="{}"/><text x="{:.1}" y="{}">{} {unit} ({pct:.0} %)</text>"##,
+            r##"<text x="{}" y="{}" text-anchor="end">{}</text><rect x="{l}" y="{y}" width="{bw:.1}" height="{}" fill="{}"/><text x="{:.1}" y="{}">{} {unit} ({pct_str})</text>"##,
             l - 6.0,
             y + 14.0,
             esc(name),
@@ -1672,5 +1679,24 @@ mod tests {
                 write_package(&out, &p, &eval(&p), lang, tpl, &Default::default()).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn non_finite_ticks_and_hbar_render_dash() {
+        assert_eq!(fmt_tick(f64::NAN), "—");
+        assert_eq!(fmt_tick(f64::INFINITY), "—");
+        assert_eq!(fmt_tick(f64::NEG_INFINITY), "—");
+        let svg = hbar_chart(
+            "Test",
+            "kg",
+            &[
+                ("Valid".into(), 1.5),
+                ("WingMass".into(), f64::NAN),
+                ("BoomMass".into(), f64::INFINITY),
+            ],
+        );
+        assert!(!svg.contains("NaN"));
+        assert!(!svg.contains("inf"));
+        assert!(svg.contains("—"));
     }
 }

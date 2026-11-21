@@ -335,6 +335,7 @@ fn test_freecad_headless_integration() {
             shaft_hole_dia_mm: 8.0,
             firewall_bolt_spacing_mm: 40.0,
             firewall_bolt_dia_mm: 3.5,
+            bolt_phase_deg: 0.0,
         };
         let opts = ExportOptions {
             export_fcstd: true,
