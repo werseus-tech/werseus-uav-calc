@@ -2,15 +2,21 @@
 //! FreeCAD 1.1 uyumlu parametrik Python betiği üreticileri.
 //! Tüm fonksiyonlar saf Rust string'i üretir ve bağımsız olarak birim testlerine tabi tutulabilir.
 
-use super::geom::{Frame, FuseProfile, Profile, SparAxis, SurfaceGeom};
+use super::geom::{
+    ArmHoleLayout, CanopyHatch, FUSELAGE_STATION_FRACS, Frame, FuseProfile, MotorMountHoleLayout,
+    PlateHoleLayout, Profile, SparAxis, SurfaceGeom, compute_arm_hole_layout,
+    compute_motor_mount_hole_layout, compute_plate_hole_layout, fuselage_cabin_blend,
+    fuselage_contour_unit_points,
+};
 use super::structure::{
-    FuselageStructure, INNER_SEGMENTS_PER_SIDE, SECTION_SEGMENTS_PER_SIDE, SurfaceStructure,
-    TAIL_RIB_PITCH_MM, WING_RIB_PITCH_MM,
+    CableChannelSpec, ControlCutoutSpec, FuselageStructure, INNER_SEGMENTS_PER_SIDE,
+    SECTION_SEGMENTS_PER_SIDE, ServoPocketSpec, SurfaceStructure, TAIL_RIB_PITCH_MM,
+    WING_RIB_PITCH_MM, web_thickness_mm,
 };
 use crate::calc::Model;
 use crate::calc::geometry::TailKind;
 use crate::calc::multirotor::MultirotorLayout;
-use crate::project::Project;
+use crate::project::{DroneType, Project};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +40,24 @@ impl Default for ExportOptions {
     }
 }
 
+fn surface_structure_for(
+    g: &SurfaceGeom,
+    span_mm: f64,
+    wall_mm: f64,
+    spar: Option<SparAxis>,
+    pitch_mm: f64,
+    cutouts: &[ControlCutoutSpec],
+) -> SurfaceStructure {
+    let c_min = g.chord_at(g.span - wall_mm).min(g.c_root).max(1e-6);
+    let max_inner_x_frac = cutouts
+        .iter()
+        .map(|c| c.x_h)
+        .filter(|x| x.is_finite())
+        .reduce(f64::min)
+        .map(|x_h| (x_h - web_thickness_mm(wall_mm) / c_min).clamp(0.25, 0.95));
+    SurfaceStructure::new(span_mm, wall_mm, spar, pitch_mm).with_max_inner_x_frac(max_inner_x_frac)
+}
+
 /// Kanat parametreleri (tüm uzunluklar mm cinsindedir). Yerel çerçeve: X kord, Y kalınlık,
 /// Z açıklık (kökten uca); kök hücum kenarı orijin. Betik sol yarıyı ve parametrik ayna
 /// kopyasını (sağ yarı) üretir.
@@ -53,17 +77,27 @@ pub struct WingCadParams {
     pub wall_mm: f64,
     pub root_profile: Vec<[f64; 2]>,
     pub tip_profile: Vec<[f64; 2]>,
+    pub cutouts: Vec<ControlCutoutSpec>,
+    pub servo_pockets: Vec<ServoPocketSpec>,
+    pub cable_channel: Option<CableChannelSpec>,
 }
 
 impl WingCadParams {
     pub fn from_project(p: &Project, m: &Model) -> Self {
+        Self::from_project_chords(p, m.wing.c_r * 1000.0, m.wing.c_t * 1000.0)
+    }
+
+    pub(crate) fn from_project_chords(p: &Project, root_chord_mm: f64, tip_chord_mm: f64) -> Self {
         let half_span_mm = (p.b / 2.0) * 1000.0;
-        let root_chord_mm = m.wing.c_r * 1000.0;
-        let tip_chord_mm = m.wing.c_t * 1000.0;
         let spar_od_mm = p.d_spar_o * 1000.0;
 
         let root_profile = p.airfoil.points.clone();
         let tip_profile = p.airfoil.points.clone();
+        let (dihedral_deg, twist_deg) = if p.drone_type == DroneType::FlyingWing {
+            (2.0, -3.0)
+        } else {
+            (3.0, -2.0)
+        };
 
         Self {
             name: format!("{}_Kanat", sanitize_ident(&p.name)),
@@ -71,14 +105,17 @@ impl WingCadParams {
             tip_chord_mm,
             half_span_mm,
             sweep_le_deg: p.sweep_le_deg,
-            dihedral_deg: 0.0,
-            twist_deg: 0.0,
+            dihedral_deg,
+            twist_deg,
             spar_od_mm: spar_od_mm.max(4.0),
             spar_id_mm: (p.d_spar_i * 1000.0).max(0.0),
             spar_x_frac: 0.25,
             wall_mm: wall_mm_from(p),
             root_profile,
             tip_profile,
+            cutouts: Vec::new(),
+            servo_pockets: Vec::new(),
+            cable_channel: None,
         }
     }
 
@@ -96,21 +133,25 @@ impl WingCadParams {
 
     /// Kiriş ekseni (iç boşluğa sığmıyorsa `None`).
     pub fn spar(&self) -> Option<SparAxis> {
-        self.geom().spar_axis(
+        self.geom().spar_axis_with_attitude(
             self.spar_x_frac,
             self.spar_od_mm,
             self.spar_id_mm,
             self.wall_mm,
+            self.dihedral_deg,
+            self.twist_deg,
         )
     }
 
     /// İç yapı (kabuk, kaburgalar, kiriş kanalı) — tek kaynak: `cad::structure`.
     pub fn structure(&self) -> SurfaceStructure {
-        SurfaceStructure::new(
+        surface_structure_for(
+            &self.geom(),
             self.half_span_mm,
             self.wall_mm,
             self.spar(),
             WING_RIB_PITCH_MM,
+            &self.cutouts,
         )
     }
 }
@@ -150,10 +191,17 @@ pub struct TailCadParams {
     /// Sol/sağ çift mi (sağ yarı parametrik ayna kopyası olarak üretilir)?
     pub mirrored_pair: bool,
     pub profile: Vec<[f64; 2]>,
+    pub cutouts: Vec<ControlCutoutSpec>,
+    pub servo_pockets: Vec<ServoPocketSpec>,
+    pub cable_channel: Option<CableChannelSpec>,
 }
 
 impl TailCadParams {
     pub fn from_project(p: &Project, _m: &Model, kind: TailKind) -> Self {
+        Self::from_project_only(p, kind)
+    }
+
+    pub(crate) fn from_project_only(p: &Project, kind: TailKind) -> Self {
         // NACA 0009 simetrik varsayılan
         let sym_pts =
             crate::cad::airfoil::generate_naca4_points("0009", 80, true).unwrap_or_default();
@@ -186,6 +234,9 @@ impl TailCadParams {
                     wall_mm: wall,
                     mirrored_pair: true,
                     profile,
+                    cutouts: Vec::new(),
+                    servo_pockets: Vec::new(),
+                    cable_channel: None,
                 }
             }
             TailKind::VTail => {
@@ -215,13 +266,24 @@ impl TailCadParams {
                     wall_mm: wall,
                     mirrored_pair: true,
                     profile,
+                    cutouts: Vec::new(),
+                    servo_pockets: Vec::new(),
+                    cable_channel: None,
                 }
             }
             TailKind::FlyingWing => {
                 // Dikey kanatçık (winglet): kökü kanat ucu kesitine oturur, kök kordu kanat uç
                 // kordu kadardır. Profil: `tail_airfoil_v`, boşsa ana kanat profili, o da
                 // yoksa simetrik NACA 0009.
-                let wing = WingCadParams::from_project(p, _m);
+                let w_in = crate::calc::geometry::WingIn {
+                    b: p.b,
+                    s: p.s,
+                    taper: p.taper,
+                    sweep_le_deg: p.sweep_le_deg,
+                };
+                let w_out = crate::calc::geometry::wing(&w_in);
+                let wing =
+                    WingCadParams::from_project_chords(p, w_out.c_r * 1000.0, w_out.c_t * 1000.0);
                 let root_chord_mm = wing.tip_chord_mm.max(40.0);
                 let profile = if !p.tail_airfoil_v.points.is_empty() {
                     p.tail_airfoil_v.points.clone()
@@ -243,6 +305,9 @@ impl TailCadParams {
                     wall_mm: wall,
                     mirrored_pair: true,
                     profile,
+                    cutouts: Vec::new(),
+                    servo_pockets: Vec::new(),
+                    cable_channel: None,
                 }
             }
         }
@@ -251,6 +316,10 @@ impl TailCadParams {
     /// Konvansiyonel dikey kuyruk parametrelerini projeden üretir.
     /// Dikey kuyruk profili olarak `p.tail_airfoil_v` kullanılır (tanımsızsa simetrik NACA 0009).
     pub fn from_project_vertical(p: &Project, _m: &Model) -> Self {
+        Self::from_project_vertical_only(p)
+    }
+
+    pub(crate) fn from_project_vertical_only(p: &Project) -> Self {
         let sym_pts =
             crate::cad::airfoil::generate_naca4_points("0009", 80, true).unwrap_or_default();
         let root_chord_mm = p.c_tail * 1000.0;
@@ -279,6 +348,9 @@ impl TailCadParams {
             wall_mm: wall_mm_from(p),
             mirrored_pair: false,
             profile,
+            cutouts: Vec::new(),
+            servo_pockets: Vec::new(),
+            cable_channel: None,
         }
     }
 
@@ -294,8 +366,35 @@ impl TailCadParams {
 
     /// İç yapı (kabuk ve kaburgalar; kuyrukta kiriş yok) — tek kaynak: `cad::structure`.
     pub fn structure(&self) -> SurfaceStructure {
-        SurfaceStructure::new(self.span_mm, self.wall_mm, None, TAIL_RIB_PITCH_MM)
+        surface_structure_for(
+            &self.geom(),
+            self.span_mm,
+            self.wall_mm,
+            None,
+            TAIL_RIB_PITCH_MM,
+            &self.cutouts,
+        )
     }
+}
+
+/// Ayrı kontrol yüzeyi (kanatçık, irtifa/istikamet dümeni, elevon, ruddervator, flap)
+/// parametreleri (mm). Ebeveyn yüzeyin yerel çerçevesinde `[z_a + gap_z .. z_b - gap_z]`
+/// aralığında, `x >= x_h` menteşe pahıyla üretilir.
+#[derive(Clone, Debug)]
+pub struct ControlSurfaceCadParams {
+    pub name: String,
+    pub surface_geom: SurfaceGeom,
+    pub parent_span_mm: f64,
+    pub z_a_mm: f64,
+    pub z_b_mm: f64,
+    pub gap_z_mm: f64,
+    pub chord_frac: f64,
+    pub hinge_bevel_deg: f64,
+    pub sweep_le_deg: f64,
+    pub dihedral_deg: f64,
+    pub twist_deg: f64,
+    pub mirrored_pair: bool,
+    pub parent_profile: Vec<[f64; 2]>,
 }
 
 /// Bir taşıyıcı yüzeyin başka bir parçayı kesen "yuva tıkacı": yüzeyin [z0, z1] açıklık
@@ -379,6 +478,7 @@ pub struct FuselageCadParams {
     /// Kanat/kuyruk yuvaları (gövdeden çıkarılan yüzey parçaları).
     pub plugs: Vec<PlugSpec>,
     pub pad: Option<GearPad>,
+    pub canopy_hatch: Option<CanopyHatch>,
 }
 
 impl FuselageCadParams {
@@ -426,6 +526,18 @@ impl MultirotorArmCadParams {
     pub fn from_project(p: &Project, m: &Model) -> Self {
         crate::cad::layout::Layout::new(p, m).mr_arm
     }
+
+    pub fn hole_layout(&self) -> ArmHoleLayout {
+        compute_arm_hole_layout(
+            self.arm_length_mm,
+            self.width_mm,
+            self.motor_mount_pattern_mm,
+            self.motor_bolt_dia_mm,
+            self.chassis_hole_x0_mm,
+            self.chassis_bolt_spacing_mm,
+            self.chassis_bolt_dia_mm,
+        )
+    }
 }
 
 /// Multirotor merkez plaka parametreleri (tüm uzunluklar mm cinsindedir).
@@ -438,15 +550,32 @@ pub struct MultirotorPlateCadParams {
     pub thickness_mm: f64,
     pub arm_width_mm: f64,
     pub chassis_bolt_dia_mm: f64,
-    pub fc_mount_pattern_mm: f64, // 30.5 veya 20.0 mm
+    pub fc_mount_pattern_mm: f64, // 30.5 mm (M3)
+    pub fc_20_pattern_mm: f64,    // 20.0 mm (M2)
     pub center_hole_dia_mm: f64,
     /// Kol bağlantı deliklerinin yarıçapları (kolun şasi delikleriyle aynı).
     pub arm_hole_r_mm: [f64; 2],
+    pub standoff_r_mm: f64,
+    pub standoff_angles_deg: Vec<f64>,
+    pub is_top_plate: bool,
 }
 
 impl MultirotorPlateCadParams {
     pub fn from_project(p: &Project, m: &Model) -> Self {
         crate::cad::layout::Layout::new(p, m).mr_plate
+    }
+
+    pub fn hole_layout(&self) -> PlateHoleLayout {
+        let angles = mr_arm_angles(self.layout, self.arm_count);
+        compute_plate_hole_layout(
+            self.fc_mount_pattern_mm,
+            self.fc_20_pattern_mm,
+            &angles,
+            self.arm_hole_r_mm,
+            self.standoff_r_mm,
+            &self.standoff_angles_deg,
+            self.is_top_plate,
+        )
     }
 }
 
@@ -482,6 +611,10 @@ pub struct MotorMountCadParams {
 
 impl MotorMountCadParams {
     pub fn from_project(p: &Project, _m: &Model) -> Self {
+        Self::from_project_only(p)
+    }
+
+    pub(crate) fn from_project_only(p: &Project) -> Self {
         let mount_type = if matches!(
             p.drone_type,
             crate::project::DroneType::FlyingWing | crate::project::DroneType::VtolQuadplane
@@ -509,6 +642,10 @@ impl MotorMountCadParams {
         self.firewall_bolt_spacing_mm * std::f64::consts::FRAC_1_SQRT_2
             + self.firewall_bolt_dia_mm / 2.0
             + 2.0
+    }
+
+    pub fn hole_layout(&self) -> MotorMountHoleLayout {
+        compute_motor_mount_hole_layout(self.motor_bolt_pattern_mm, self.firewall_bolt_spacing_mm)
     }
 }
 
@@ -749,10 +886,19 @@ except Exception as e:
 pub(crate) const PY_SURF_HELPERS: &str = r#"
 def _surf_section(sp, z):
     s = abs(z)
-    c = sp["c_r"] + (sp["c_t"] - sp["c_r"]) * s / sp["span"]
-    x0 = s * math.tan(math.radians(sp["sweep"]))
+    span = max(float(sp["span"]), 1e-9)
+    sf = s / span
+    a = (1.0 - sf) * sp["c_r"]
+    b = sf * sp["c_t"]
+    th = math.radians(sp.get("twist", 0.0))
+    ct, st = math.cos(th), math.sin(th)
+    c = math.sqrt(max(0.0, a * a + b * b + 2.0 * a * b * ct))
+    bx = s * math.tan(math.radians(sp["sweep"])) + sf * 0.25 * sp["c_t"] * (1.0 - ct)
+    by = s * math.tan(math.radians(sp.get("dihedral", 0.0))) + sf * 0.25 * sp["c_t"] * st
+    yaw = -math.atan2(b * st, a + b * ct)
+    cy, sy = math.cos(yaw), math.sin(yaw)
     mtx = FreeCAD.Matrix(*sp["m"])
-    vs = [mtx.multVec(FreeCAD.Vector(x0 + q[0] * c, q[1] * c, z)) for q in sp["pts"]]
+    vs = [mtx.multVec(FreeCAD.Vector(bx + q[0] * c * cy - q[1] * c * sy, by + q[0] * c * sy + q[1] * c * cy, z)) for q in sp["pts"]]
     bs = Part.BSplineCurve()
     bs.interpolate(vs)
     edges = [bs.toShape()]
@@ -761,7 +907,8 @@ def _surf_section(sp, z):
     return Part.Wire(edges)
 
 def surf_plug(sp):
-    return Part.makeLoft([_surf_section(sp, sp["z0"]), _surf_section(sp, sp["z1"])], True, True)
+    zs = [sp["z0"], 0.0, sp["z1"]] if sp["z0"] < 0.0 < sp["z1"] else [sp["z0"], sp["z1"]]
+    return Part.makeLoft([_surf_section(sp, z) for z in zs], True, True)
 "#;
 
 /// PartDesign yardımcıları (FreeCAD Python): tam kısıtlı çizimler. Her köşe/kutup (pole)
@@ -788,11 +935,11 @@ def _bind(sk, exprs):
     for i, e in exprs:
         sk.setExpression("Constraints[%d]" % i, e)
 
-def pole_sketch(body, name, poles, knots, mults, te_line, place):
+def pole_sketch(body, name, poles, knots, mults, te_line, place, plane="XY_Plane"):
     """Tek B-spline kesit; kutuplar [x0, y0, ifade_x, ifade_y]. Kutup daireleri yardimci
     geometri (agirlik 1), firar acik ise kapatan cizgi."""
     sk = body.newObject("Sketcher::SketchObject", name)
-    _attach(sk, body, "XY_Plane", place)
+    _attach(sk, body, plane, place)
     bs = Part.BSplineCurve()
     bs.buildFromPolesMultsKnots([_V(p[0], p[1], 0) for p in poles], mults, knots, False, 3)
     sk.addGeometry([bs], False)
@@ -816,6 +963,57 @@ def pole_sketch(body, name, poles, knots, mults, te_line, place):
     _bind(sk, ex)
     return sk
 
+def contour_sketch(body, name, unit_pts, r0, r_e, place, plane="YZ_Plane"):
+    """Kapali konturlu B-spline kesit: birim kontur noktalarindan gecen B-spline kutuplari
+    yaricap ifadesi `r_e` ile olceklenir."""
+    b = Part.BSplineCurve()
+    b.interpolate([_V(q[0], q[1], 0) for q in unit_pts])
+    poles = [[p.x * r0, p.y * r0, "%.12f * (%s)" % (p.x, r_e), "%.12f * (%s)" % (p.y, r_e)] for p in b.getPoles()]
+    return pole_sketch(body, name, poles, b.getKnots(), b.getMultiplicities(), False, place, plane)
+
+def former_sketch(body, name, unit_pts, r0, r_e, big0, big_e, place):
+    """Iki halkali posta kesiti (YZ_Plane): dis buyuk kare eksi ic konturlu B-spline."""
+    sk = body.newObject("Sketcher::SketchObject", name)
+    _attach(sk, body, "YZ_Plane", place)
+    outer = [[-big0, -big0, "-(" + big_e + ")", "-(" + big_e + ")"],
+             [ big0, -big0,  "(" + big_e + ")", "-(" + big_e + ")"],
+             [ big0,  big0,  "(" + big_e + ")",  "(" + big_e + ")"],
+             [-big0,  big0, "-(" + big_e + ")",  "(" + big_e + ")"]]
+    geo = []
+    cons = []
+    ex = []
+    for i in range(4):
+        a = outer[i]
+        c = outer[(i + 1) % 4]
+        geo.append(Part.LineSegment(_V(a[0], a[1], 0), _V(c[0], c[1], 0)))
+        cons.append(_C("Coincident", i, 2, (i + 1) % 4, 1))
+        cons.append(_C("DistanceX", i, 1, a[0]))
+        ex.append((len(cons) - 1, a[2]))
+        cons.append(_C("DistanceY", i, 1, a[1]))
+        ex.append((len(cons) - 1, a[3]))
+    b = Part.BSplineCurve()
+    b.interpolate([_V(q[0], q[1], 0) for q in unit_pts])
+    unit_poles = b.getPoles()
+    poles = [p * r0 for p in unit_poles]
+    bs = Part.BSplineCurve()
+    bs.buildFromPolesMultsKnots(poles, b.getMultiplicities(), b.getKnots(), False, 3)
+    bi = len(geo)
+    geo.append(bs)
+    sk.addGeometry(geo, False)
+    c_base = bi + 1
+    sk.addGeometry([Part.Circle(p, _V(0, 0, 1), 1.0) for p in poles], True)
+    for j, p in enumerate(unit_poles):
+        g = c_base + j
+        cons.append(_C("InternalAlignment:Sketcher::BSplineControlPoint", g, 3, bi, j))
+        cons.append(_C("Weight", g, 1.0))
+        cons.append(_C("DistanceX", g, 3, p.x * r0))
+        ex.append((len(cons) - 1, "%.12f * (%s)" % (p.x, r_e)))
+        cons.append(_C("DistanceY", g, 3, p.y * r0))
+        ex.append((len(cons) - 1, "%.12f * (%s)" % (p.y, r_e)))
+    sk.addConstraint(cons)
+    _bind(sk, ex)
+    return sk
+
 def airfoil_sketch(body, name, pts, chord0, chord_e, place):
     """Profil kesiti: normalize noktalardan gecen B-spline. Interpolasyon olcekten bagimsiz
     oldugu icin kutuplar kord ifadesiyle carpilarak tam olarak olceklenir."""
@@ -825,10 +1023,10 @@ def airfoil_sketch(body, name, pts, chord0, chord_e, place):
     poles = [[p.x * chord0, p.y * chord0, "%s * %.12f" % (chord_e, p.x), "%s * %.12f" % (chord_e, p.y)] for p in b.getPoles()]
     return pole_sketch(body, name, poles, b.getKnots(), b.getMultiplicities(), te_open, place)
 
-def poly_sketch(body, name, plane, loops):
+def poly_sketch(body, name, plane, loops, place=None):
     """Kapali cokgenler; her kose [x0, y0, ifade_x, ifade_y]."""
     sk = body.newObject("Sketcher::SketchObject", name)
-    _attach(sk, body, plane, [])
+    _attach(sk, body, plane, place or [])
     cons = []
     ex = []
     geo = []
@@ -916,7 +1114,78 @@ struct SurfaceScript<'a> {
     /// Kanatta dihedral ve burulma (uç kesit yerleşimi) Spreadsheet'ten sürülür.
     attitude: bool,
     extra_sheet: Vec<(&'a str, String)>,
+    cutouts: &'a [ControlCutoutSpec],
+    servo_pockets: &'a [ServoPocketSpec],
+    cable_channel: Option<CableChannelSpec>,
     test_val: String,
+}
+
+fn surface_chord_expr(z: &str, span_alias: &str, attitude: bool) -> String {
+    if attitude {
+        let a = format!("(1 - ({z}) / Params.{span_alias}) * Params.root_chord");
+        let b = format!("({z}) / Params.{span_alias} * Params.tip_chord");
+        format!("sqrt(({a}) ^ 2 + ({b}) ^ 2 + 2 * ({a}) * ({b}) * cos(Params.twist_deg))")
+    } else {
+        format!(
+            "(Params.root_chord + (Params.tip_chord - Params.root_chord) * ({z}) / Params.{span_alias})"
+        )
+    }
+}
+
+fn surface_place_expr(
+    z: &str,
+    span_alias: &str,
+    sweep_alias: &str,
+    attitude: bool,
+) -> Vec<[String; 2]> {
+    if !attitude {
+        return vec![
+            ["Base.z".to_string(), z.to_string()],
+            [
+                "Base.x".to_string(),
+                format!("({z}) * tan(Params.{sweep_alias})"),
+            ],
+        ];
+    }
+    let sf = format!("({z}) / Params.{span_alias}");
+    let a = format!("(1 - {sf}) * Params.root_chord");
+    let b = format!("{sf} * Params.tip_chord");
+    vec![
+        ["Base.z".to_string(), z.to_string()],
+        [
+            "Base.x".to_string(),
+            format!(
+                "({z}) * tan(Params.{sweep_alias}) + {sf} * 0.25 * Params.tip_chord * (1 - cos(Params.twist_deg))"
+            ),
+        ],
+        [
+            "Base.y".to_string(),
+            format!(
+                "({z}) * tan(Params.dihedral_deg) + {sf} * 0.25 * Params.tip_chord * sin(Params.twist_deg)"
+            ),
+        ],
+        [
+            "Rotation.Yaw".to_string(),
+            format!("-atan2(({b}) * sin(Params.twist_deg); ({a}) + ({b}) * cos(Params.twist_deg))"),
+        ],
+    ]
+}
+
+pub(crate) fn cutout_y_bounds(profile: &Profile, x_h: f64) -> (f64, f64) {
+    let mut min_yl = f64::INFINITY;
+    let mut max_yu = f64::NEG_INFINITY;
+    for i in 0..=32 {
+        let x = x_h + (1.0 - x_h) * (i as f64) / 32.0;
+        min_yl = min_yl.min(profile.yl(x));
+        max_yu = max_yu.max(profile.yu(x));
+    }
+    for &[x, y] in &profile.pts {
+        if x >= x_h - 1e-6 {
+            min_yl = min_yl.min(y);
+            max_yu = max_yu.max(y);
+        }
+    }
+    (min_yl - 0.15, max_yu + 0.15)
 }
 
 fn surface_script(s: SurfaceScript, options: &ExportOptions) -> String {
@@ -940,49 +1209,8 @@ fn surface_script(s: SurfaceScript, options: &ExportOptions) -> String {
     // doğrusal karışımıdır: ölçekli dönme a + b·e^(-i·burulma), a = (1-s)·c_kök, b = s·c_uç.
     // İç boşluk kesitleri tam bu kord (|a + b·e^(-iθ)|) ve açıyla yerleşir; böylece burulma ve
     // daralma birlikteyken de kabuk kalınlığı korunur.
-    let chord_e = |z: &str| -> String {
-        if s.attitude {
-            let a = format!("(1 - ({z}) / Params.{span}) * Params.root_chord");
-            let b = format!("({z}) / Params.{span} * Params.tip_chord");
-            format!("sqrt(({a}) ^ 2 + ({b}) ^ 2 + 2 * ({a}) * ({b}) * cos(Params.twist_deg))")
-        } else {
-            format!(
-                "(Params.root_chord + (Params.tip_chord - Params.root_chord) * ({z}) / Params.{span})"
-            )
-        }
-    };
-    let place = |z: &str| -> Vec<[String; 2]> {
-        if !s.attitude {
-            return vec![
-                ["Base.z".to_string(), z.to_string()],
-                ["Base.x".to_string(), format!("({z}) * tan(Params.{sweep})")],
-            ];
-        }
-        let sf = format!("({z}) / Params.{span}");
-        let a = format!("(1 - {sf}) * Params.root_chord");
-        let b = format!("{sf} * Params.tip_chord");
-        vec![
-            ["Base.z".to_string(), z.to_string()],
-            [
-                "Base.x".to_string(),
-                format!(
-                    "({z}) * tan(Params.{sweep}) + {sf} * 0.25 * Params.tip_chord * (1 - cos(Params.twist_deg))"
-                ),
-            ],
-            [
-                "Base.y".to_string(),
-                format!(
-                    "({z}) * tan(Params.dihedral_deg) + {sf} * 0.25 * Params.tip_chord * sin(Params.twist_deg)"
-                ),
-            ],
-            [
-                "Rotation.Yaw".to_string(),
-                format!(
-                    "-atan2(({b}) * sin(Params.twist_deg); ({a}) + ({b}) * cos(Params.twist_deg))"
-                ),
-            ],
-        ]
-    };
+    let chord_e = |z: &str| surface_chord_expr(z, span, s.attitude);
+    let place = |z: &str| surface_place_expr(z, span, sweep, s.attitude);
 
     let mut rows: Vec<(String, String, &str)> = vec![
         ("root_chord".into(), qty(g.c_root, "mm"), ""),
@@ -996,8 +1224,11 @@ fn surface_script(s: SurfaceScript, options: &ExportOptions) -> String {
     // konumları en küçük kordla (uç) seçilir, böylece tüm bölmelerde aynı kutup sayısı olur.
     let c_min = g.chord_at(g.span - st.wall_mm).min(g.c_root).max(1e-6);
     let terms = if st.is_hollow() {
-        g.profile
-            .inner_terms(st.wall_mm / c_min, INNER_SEGMENTS_PER_SIDE)
+        g.profile.inner_terms_up_to(
+            st.wall_mm / c_min,
+            INNER_SEGMENTS_PER_SIDE,
+            st.max_inner_x_frac,
+        )
     } else {
         None
     };
@@ -1058,6 +1289,125 @@ fn surface_script(s: SurfaceScript, options: &ExportOptions) -> String {
     for (a, v) in &s.extra_sheet {
         rows.push(((*a).into(), v.clone(), ""));
     }
+
+    let mut cutouts_json = Vec::new();
+    for (k, c) in s.cutouts.iter().enumerate() {
+        if !(c.z_a.is_finite() && c.z_b.is_finite() && c.x_h.is_finite() && c.z_b > c.z_a + 1.0) {
+            continue;
+        }
+        let x_h = c.x_h.clamp(0.30, 0.95);
+        let (y_lo, y_hi) = cutout_y_bounds(&g.profile, x_h);
+        let x_te = 1.08_f64;
+        let span_den = g.span.max(1e-9);
+        rows.push((
+            format!("cutout{k}_za"),
+            format!("={span} * {:.10}", (c.z_a / span_den).clamp(0.0, 1.0)),
+            "",
+        ));
+        rows.push((
+            format!("cutout{k}_zb"),
+            format!("={span} * {:.10}", (c.z_b / span_den).clamp(0.0, 1.0)),
+            "",
+        ));
+        rows.push((format!("cutout{k}_xh"), format!("{x_h:.6}"), ""));
+        let sec = |z: f64, z_e: &str| -> serde_json::Value {
+            let chord = g.chord_at(z);
+            let c_e = chord_e(z_e);
+            let xh_e = format!("Params.cutout{k}_xh");
+            let pts = serde_json::json!([
+                [
+                    chord * x_h,
+                    chord * y_lo,
+                    format!("{c_e} * {xh_e}"),
+                    format!("{c_e} * {y_lo:.10}")
+                ],
+                [
+                    chord * x_te,
+                    chord * y_lo,
+                    format!("{c_e} * {x_te:.6}"),
+                    format!("{c_e} * {y_lo:.10}")
+                ],
+                [
+                    chord * x_te,
+                    chord * y_hi,
+                    format!("{c_e} * {x_te:.6}"),
+                    format!("{c_e} * {y_hi:.10}")
+                ],
+                [
+                    chord * x_h,
+                    chord * y_hi,
+                    format!("{c_e} * {xh_e}"),
+                    format!("{c_e} * {y_hi:.10}")
+                ],
+            ]);
+            serde_json::json!({"pts": pts, "place": place(z_e)})
+        };
+        cutouts_json.push(serde_json::json!({
+            "a": sec(c.z_a, &format!("Params.cutout{k}_za")),
+            "b": sec(c.z_b, &format!("Params.cutout{k}_zb")),
+        }));
+    }
+
+    let servo_pockets_json: Vec<serde_json::Value> = s
+        .servo_pockets
+        .iter()
+        .filter(|sp| {
+            [
+                sp.x_center,
+                sp.z_center,
+                sp.len_x,
+                sp.width_z,
+                sp.depth_y,
+                sp.y_bottom,
+                sp.yaw_rad,
+                sp.bx,
+                sp.by,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+                && sp.len_x > 0.0
+                && sp.width_z > 0.0
+                && sp.depth_y > 0.0
+        })
+        .map(|sp| {
+            let (sy, cy) = sp.yaw_rad.sin_cos();
+            let x0_l = sp.x_center - 0.5 * sp.len_x;
+            let y0_l = sp.y_bottom;
+            let ox = sp.bx + x0_l * cy - y0_l * sy;
+            let oy = sp.by + x0_l * sy + y0_l * cy;
+            let oz = sp.z_center - 0.5 * sp.width_z;
+            serde_json::json!({
+                "len_x": sp.len_x,
+                "depth_y": sp.depth_y,
+                "width_z": sp.width_z,
+                "ox": ox,
+                "oy": oy,
+                "oz": oz,
+                "yaw_deg": sp.yaw_rad.to_degrees(),
+            })
+        })
+        .collect();
+
+    let cable_json = s
+        .cable_channel
+        .filter(|ch| {
+            ch.start.iter().all(|v| v.is_finite())
+                && ch.dir.iter().all(|v| v.is_finite())
+                && ch.length.is_finite()
+                && ch.dia_mm.is_finite()
+                && ch.length > 0.0
+                && ch.dia_mm > 0.0
+        })
+        .map(|ch| {
+            rows.push(("cable_dia".into(), qty(ch.dia_mm, "mm"), ""));
+            serde_json::json!({
+                "start": ch.start,
+                "dir": ch.dir,
+                "len": ch.length,
+                "r": ch.dia_mm / 2.0,
+            })
+        });
+
     let n_in = terms.as_ref().map(|t| t.len() + 1).unwrap_or(4);
     let in_knots: Vec<f64> = (0..n_in.saturating_sub(2)).map(|i| i as f64).collect();
     let mut in_mults = vec![1u32; in_knots.len()];
@@ -1078,6 +1428,9 @@ fn surface_script(s: SurfaceScript, options: &ExportOptions) -> String {
         "in_knots": in_knots,
         "in_mults": in_mults,
         "spar": spar,
+        "cutouts": cutouts_json,
+        "servo_pockets": servo_pockets_json,
+        "cable_channel": cable_json,
     });
     let spec_py = py_str_literal(&spec.to_string());
 
@@ -1103,7 +1456,8 @@ doc.recompute()
 # FreeCAD 1.1 Parametrik {title} - WerSeuS UAV Calc
 # Yerel cerceve: X kord (hucum kenarindan firara), Y kalinlik, Z aciklik (kokten uca); kok hucum kenari orijin.
 # Agac: PartDesign Body -> kok/uc profil cizimleri (tam kisitli B-spline, kutuplar Params'a bagli)
-# -> AdditiveLoft -> kabuk bolmeleri (SubtractiveLoft; aralarda kaburgalar kalir) -> kiris kanali.
+# -> AdditiveLoft -> kabuk bolmeleri (SubtractiveLoft; aralarda kaburgalar kalir) -> kiris kanali
+# -> kontrol yuzeyi firar kesimleri -> mikro servo yuvasi -> kablo kanali.
 # Params hucresini degistirip yeniden hesaplayin (Ctrl+R): parca yeniden uretilir.
 import FreeCAD, Part, Sketcher, math, json
 
@@ -1142,6 +1496,32 @@ if sp:
     hole.setExpression("Radius", "Params.spar_od / 2")
     hole.setExpression(".Placement.Base.x", sp["ex"])
     hole.setExpression(".Placement.Base.y", sp["ey"])
+
+# Firar kenari kontrol yuzeyi bosluklari: her biri iki tam kisitli dikdortgen cizimden SubtractiveLoft.
+for k, co in enumerate(spec["cutouts"]):
+    sa = poly_sketch(body, "{prefix}Cutout%dASk" % k, "XY_Plane", [co["a"]["pts"]], co["a"]["place"])
+    sb = poly_sketch(body, "{prefix}Cutout%dBSk" % k, "XY_Plane", [co["b"]["pts"]], co["b"]["place"])
+    cut = body.newObject("PartDesign::SubtractiveLoft", "{prefix}Cutout%d" % k)
+    cut.Profile = sa
+    cut.Sections = [sb]
+    cut.Ruled = True
+
+# Alt yuzey 23x12 mm mikro servo yuvalari
+for k, sv in enumerate(spec["servo_pockets"]):
+    pkt = body.newObject("PartDesign::SubtractiveBox", "{prefix}ServoPocket%d" % k)
+    pkt.Length = sv["len_x"]
+    pkt.Width = sv["depth_y"]
+    pkt.Height = sv["width_z"]
+    pkt.Placement = FreeCAD.Placement(FreeCAD.Vector(sv["ox"], sv["oy"], sv["oz"]), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), sv["yaw_deg"]))
+
+# Aciklik ici kablo gecis kanali (cap Params.cable_dia)
+cc = spec["cable_channel"]
+if cc:
+    ch = body.newObject("PartDesign::SubtractiveCylinder", "CableChannel")
+    ch.Height = cc["len"]
+    ch.Radius = cc["r"]
+    ch.Placement = FreeCAD.Placement(FreeCAD.Vector(*cc["start"]), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), FreeCAD.Vector(*cc["dir"])))
+    ch.setExpression("Radius", "Params.cable_dia / 2")
 
 doc.recompute()
 check_sketches(doc)
@@ -1210,6 +1590,9 @@ pub fn generate_wing_script(params: &WingCadParams, options: &ExportOptions) -> 
                 ("spar_od", qty(params.spar_od_mm, "mm")),
                 ("spar_x_frac", format!("{:.4}", params.spar_x_frac)),
             ],
+            cutouts: &params.cutouts,
+            servo_pockets: &params.servo_pockets,
+            cable_channel: params.cable_channel,
             test_val: format!("{:.1} mm", params.half_span_mm + 50.0),
         },
         options,
@@ -1231,16 +1614,236 @@ pub fn generate_tail_script(params: &TailCadParams, options: &ExportOptions) -> 
             sweep_alias: "sweep_deg",
             attitude: false,
             extra_sheet: vec![("angle_deg", qty(params.angle_deg, "deg"))],
+            cutouts: &params.cutouts,
+            servo_pockets: &params.servo_pockets,
+            cable_channel: params.cable_channel,
             test_val: format!("{:.1} mm", params.span_mm + 40.0),
         },
         options,
     )
 }
 
-/// Gövde betiği: PartDesign gövdesi. Dış profil (tam kısıtlı çizim, Params'a bağlı) döndürülür;
-/// iç boşluk ayrı bir gövdede (dış profilden `wall` kadar içe kaydırılmış çizim, halka posta
-/// yuvaları ve iniş takımı tabanı) üretilip Boolean ile çıkarılır. Düz burun yüzü (firewall),
-/// iniş takımı oturma yüzeyi ve kanat/kuyruk yuvaları korunur.
+fn control_surface_parametric_pts(
+    profile: &Profile,
+    chord_frac: f64,
+    hinge_bevel_deg: f64,
+    samples: usize,
+) -> Vec<([f64; 2], [String; 2])> {
+    let x_h0 = (1.0 - chord_frac).clamp(0.40, 0.90);
+    let bevel0 = if hinge_bevel_deg.is_finite() {
+        hinge_bevel_deg.clamp(20.0, 60.0)
+    } else {
+        45.0
+    };
+    let th0 = profile.thickness(x_h0).max(0.0);
+    let dx_bev0 = 0.5 * th0 * bevel0.to_radians().tan();
+    let x_bev0 = (x_h0 + dx_bev0).clamp(x_h0 + 0.01, 0.94);
+
+    let x_lo = (x_h0 - 0.01).max(0.30);
+    let x_hi = (x_h0 + 0.01).min(0.98);
+    let dx_h = (x_hi - x_lo).max(1e-6);
+    let ym = |x: f64| 0.5 * (profile.yu(x) + profile.yl(x));
+    let y_m0 = ym(x_h0);
+    let d_ym = (ym(x_hi) - ym(x_lo)) / dx_h;
+    let d_th = (profile.thickness(x_hi).max(0.0) - profile.thickness(x_lo).max(0.0)) / dx_h;
+
+    let x_h_e = "max(0.40; min(0.90; 1 - Params.chord_frac))";
+    let bevel_e = "max(20 deg; min(60 deg; Params.hinge_bevel_deg))";
+    let th_e = format!("max(0.001; {th0:.10} + {d_th:.10} * ({x_h_e} - {x_h0:.10}))");
+    let x_bev_e =
+        format!("min(0.94; max({x_h_e} + 0.01; {x_h_e} + 0.5 * ({th_e}) * tan({bevel_e})))");
+
+    let slope = |f: &dyn Fn(f64) -> f64, x: f64| -> f64 {
+        let a = (x - 0.005).max(0.30);
+        let b = (x + 0.005).min(1.0);
+        (f(b) - f(a)) / (b - a).max(1e-6)
+    };
+
+    let n = samples.max(4);
+    let mut out = Vec::with_capacity(2 * n + 3);
+    out.push((
+        [x_h0, y_m0],
+        [
+            x_h_e.to_string(),
+            format!("({y_m0:.10} + {d_ym:.10} * ({x_h_e} - {x_h0:.10}))"),
+        ],
+    ));
+    for i in 0..=n {
+        let u = i as f64 / n as f64;
+        let x0 = x_bev0 + (1.0 - x_bev0) * u;
+        let y0 = profile.yu(x0);
+        if i == n {
+            out.push(([1.0, y0], ["1.0".to_string(), format!("{y0:.10}")]));
+        } else {
+            let x_e = format!("({x_bev_e} + (1 - {x_bev_e}) * {u:.10})");
+            let dy = slope(&|x| profile.yu(x), x0);
+            let y_e = format!("({y0:.10} + {dy:.10} * ({x_e} - {x0:.10}))");
+            out.push(([x0, y0], [x_e, y_e]));
+        }
+    }
+    let te_open = (profile.yu(1.0) - profile.yl(1.0)).abs() > 1e-7;
+    let start_j = if te_open { 0 } else { 1 };
+    for j in start_j..=n {
+        let u = 1.0 - j as f64 / n as f64;
+        let x0 = x_bev0 + (1.0 - x_bev0) * u;
+        let y0 = profile.yl(x0);
+        if j == 0 {
+            out.push(([1.0, y0], ["1.0".to_string(), format!("{y0:.10}")]));
+        } else {
+            let x_e = format!("({x_bev_e} + (1 - {x_bev_e}) * {u:.10})");
+            let dy = slope(&|x| profile.yl(x), x0);
+            let y_e = format!("({y0:.10} + {dy:.10} * ({x_e} - {x0:.10}))");
+            out.push(([x0, y0], [x_e, y_e]));
+        }
+    }
+    out
+}
+
+/// Ayrik kontrol yuzeyi (kanatcik, irtifa/istikamet dumeni, elevon, ruddervator, flap)
+/// icin 45 deg mentese pahli parametrik FreeCAD Python betigi uretir.
+pub fn generate_control_surface_script(
+    params: &ControlSurfaceCadParams,
+    options: &ExportOptions,
+) -> String {
+    let clean_name = sanitize_ident(&params.name);
+    let g = &params.surface_geom;
+    let span_alias = "parent_span";
+    let sweep_alias = "sweep_le_deg";
+    let z0 = (params.z_a_mm + params.gap_z_mm).min(params.z_b_mm - 1.0);
+    let z1 = (params.z_b_mm - params.gap_z_mm).max(z0 + 1.0);
+    let cs_span = (params.z_b_mm - params.z_a_mm).max(1.0);
+    let test_span = cs_span + 12.0;
+    let footer = common_python_footer(
+        &clean_name,
+        &options.out_dir,
+        options,
+        "span",
+        &format!("{test_span:.1} mm"),
+        &[],
+        "ControlSurfaceSolid",
+    );
+
+    let profile = Profile::new(&params.parent_profile).unwrap_or_else(|| g.profile.clone());
+    let cs_pts =
+        control_surface_parametric_pts(&profile, params.chord_frac, params.hinge_bevel_deg, 16);
+
+    let z_a_e = "Params.z_a + Params.gap_z";
+    let z_b_e = "Params.z_b - Params.gap_z";
+    let sec_json = |z: f64, z_e: &str| -> serde_json::Value {
+        let sec = g.section_at(z, params.dihedral_deg, params.twist_deg);
+        let c_e = surface_chord_expr(z_e, span_alias, true);
+        let pts: Vec<serde_json::Value> = cs_pts
+            .iter()
+            .map(|([px, py], [ex, ey])| {
+                serde_json::json!([
+                    sec.chord * px,
+                    sec.chord * py,
+                    format!("{c_e} * ({ex})"),
+                    format!("{c_e} * ({ey})"),
+                ])
+            })
+            .collect();
+        serde_json::json!({
+            "pts": pts,
+            "place": surface_place_expr(z_e, span_alias, sweep_alias, true),
+        })
+    };
+
+    let spec = serde_json::json!({
+        "a": sec_json(z0, z_a_e),
+        "b": sec_json(z1, z_b_e),
+    });
+    let spec_py = py_str_literal(&spec.to_string());
+
+    let rows: Vec<(String, String, &str)> = vec![
+        ("root_chord".into(), qty(g.c_root, "mm"), ""),
+        ("tip_chord".into(), qty(g.c_tip, "mm"), ""),
+        (
+            span_alias.into(),
+            qty(params.parent_span_mm.max(g.span), "mm"),
+            "",
+        ),
+        ("z_a".into(), qty(params.z_a_mm, "mm"), ""),
+        ("span".into(), qty(cs_span, "mm"), ""),
+        ("z_b".into(), "=z_a + span".into(), ""),
+        ("gap_z".into(), qty(params.gap_z_mm, "mm"), ""),
+        (sweep_alias.into(), qty(params.sweep_le_deg, "deg"), ""),
+        ("dihedral_deg".into(), qty(params.dihedral_deg, "deg"), ""),
+        ("twist_deg".into(), qty(params.twist_deg, "deg"), ""),
+        ("chord_frac".into(), format!("{:.4}", params.chord_frac), ""),
+        (
+            "hinge_bevel_deg".into(),
+            qty(params.hinge_bevel_deg, "deg"),
+            "",
+        ),
+    ];
+
+    let mirror = if params.mirrored_pair {
+        r#"
+mir = doc.addObject("Part::Mirroring", "ControlSurfaceSolid_Mirror")
+mir.Source = body
+mir.Normal = FreeCAD.Vector(0, 0, 1)
+mir.Base = FreeCAD.Vector(0, 0, 0)
+doc.recompute()
+"#
+    } else {
+        ""
+    };
+
+    format!(
+        r#"# -*- coding: utf-8 -*-
+# FreeCAD 1.1 Parametrik Kontrol Yuzeyi - WerSeuS UAV Calc
+import FreeCAD, Part, Sketcher, math, json
+
+doc = FreeCAD.newDocument("{part_name}")
+doc.UseHasher = False
+
+sheet = doc.addObject("Spreadsheet::Sheet", "Params")
+{sheet}doc.recompute()
+{helpers}
+spec = json.loads({spec_py})
+body = doc.addObject("PartDesign::Body", "ControlSurfaceSolid")
+
+sk_a = poly_sketch(body, "SkA", "XY_Plane", [spec["a"]["pts"]], spec["a"]["place"])
+sk_b = poly_sketch(body, "SkB", "XY_Plane", [spec["b"]["pts"]], spec["b"]["place"])
+loft = body.newObject("PartDesign::AdditiveLoft", "ControlSurfaceLoft")
+loft.Profile = sk_a
+loft.Sections = [sk_b]
+loft.Ruled = True
+
+doc.recompute()
+check_sketches(doc)
+{mirror}
+{footer}
+"#,
+        part_name = clean_name,
+        sheet = sheet_lines(&rows),
+        helpers = PY_PD_HELPERS,
+        spec_py = spec_py,
+        mirror = mirror,
+        footer = footer,
+    )
+}
+
+fn fuse_r_expr(frac: f64, nose_ratio: f64, tail_ratio: f64) -> String {
+    let w = FuseProfile::r_weights_at_frac(frac, nose_ratio, tail_ratio);
+    if (w[1] - 1.0).abs() < 1e-12 && w[0].abs() < 1e-12 && w[2].abs() < 1e-12 {
+        "Params.diameter / 2".to_string()
+    } else if (w[0] - 1.0).abs() < 1e-12 && w[1].abs() < 1e-12 && w[2].abs() < 1e-12 {
+        "Params.nose_r".to_string()
+    } else if (w[2] - 1.0).abs() < 1e-12 && w[0].abs() < 1e-12 && w[1].abs() < 1e-12 {
+        "Params.tail_r".to_string()
+    } else {
+        format!(
+            "{:.10} * Params.nose_r + {:.10} * Params.diameter / 2 + {:.10} * Params.tail_r",
+            w[0], w[1], w[2]
+        )
+    }
+}
+
+/// Gövde betiği: 8 istasyonlu (YZ_Plane) çoklu konturlu loft (`PartDesign::AdditiveLoft`),
+/// iç kabuk boşluğu (`FuselageVoid` + konturlu halka postalar + iniş takımı tabanı),
+/// üst güverte kanopi erişim kapağı (`CanopyHatch`) ve kanat/kuyruk yuvaları (`surf_plug`).
 pub fn generate_fuselage_script(params: &FuselageCadParams, options: &ExportOptions) -> String {
     let clean_name = sanitize_ident(&params.name);
     let footer = common_python_footer(
@@ -1257,85 +1860,94 @@ pub fn generate_fuselage_script(params: &FuselageCadParams, options: &ExportOpti
     let r_max = params.max_diameter_mm / 2.0;
     let l = params.length_mm;
 
-    // Dış profil köşeleri ve ifadeleri (FuseProfile::new ile aynı formül).
-    let n_pts = prof.pts.len();
-    let k_nose = n_pts.saturating_sub(3); // burun noktası aralığı sayısı
-    let mut outer: Vec<serde_json::Value> = Vec::new();
-    for (i, p) in prof.pts.iter().enumerate() {
-        let (ex, ey) = if i <= k_nose {
-            let s = i as f64 / k_nose.max(1) as f64;
-            let f = (1.0 - (1.0 - s) * (1.0 - s)).sqrt();
-            (
-                format!("Params.length * Params.nose_ratio * {s:.10}"),
-                format!("Params.nose_r + (Params.diameter / 2 - Params.nose_r) * {f:.10}"),
-            )
-        } else if i + 1 < n_pts {
-            (
-                "Params.length * (1 - Params.tail_ratio)".to_string(),
-                "Params.diameter / 2".to_string(),
-            )
-        } else {
-            ("Params.length".to_string(), "Params.tail_r".to_string())
-        };
-        outer.push(serde_json::json!([p[0], p[1], ex, ey]));
-    }
-    let mut loop_outer = vec![serde_json::json!([0.0, 0.0, "0 mm", "0 mm"])];
-    loop_outer.extend(outer.iter().cloned());
-    loop_outer.push(serde_json::json!([l, 0.0, "Params.length", "0 mm"]));
+    let outer_stations: Vec<serde_json::Value> = FUSELAGE_STATION_FRACS
+        .iter()
+        .enumerate()
+        .map(|(i, &frac)| {
+            let blend = fuselage_cabin_blend(frac, params.nose_ratio, params.tail_ratio);
+            let unit_pts = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
+            let r0 = prof.r_at(frac * l);
+            let r_e = fuse_r_expr(frac, params.nose_ratio, params.tail_ratio);
+            let x_e = format!("Params.length * {frac:.10}");
+            serde_json::json!({
+                "name": format!("SkOut_{i}"),
+                "unit": unit_pts,
+                "r0": r0,
+                "r_e": r_e,
+                "place": [["Base.z", x_e]],
+            })
+        })
+        .collect();
 
-    let inner = if st.wall_mm > 0.0 {
-        Some(prof.inner(st.wall_mm))
+    let inner_stations: Vec<serde_json::Value> = if st.wall_mm > 0.0 {
+        FUSELAGE_STATION_FRACS
+            .iter()
+            .enumerate()
+            .map(|(i, &frac)| {
+                let blend = fuselage_cabin_blend(frac, params.nose_ratio, params.tail_ratio);
+                let unit_pts = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
+                let r_out = prof.r_at(frac * l);
+                let r_e = fuse_r_expr(frac, params.nose_ratio, params.tail_ratio);
+                let min_in = if r_out - st.wall_mm >= 2.5 { 2.5 } else { 0.5 };
+                let r0 = (r_out - st.wall_mm).max(min_in);
+                let r_in_e = format!("max({r_e} - Params.wall; {min_in:.4} mm)");
+                let x_e = if i == 0 {
+                    "Params.wall".to_string()
+                } else if i + 1 == FUSELAGE_STATION_FRACS.len() {
+                    "Params.length - Params.wall".to_string()
+                } else {
+                    let rem = FUSELAGE_STATION_FRACS.len() - 1 - i;
+                    format!(
+                        "min(max(Params.length * {frac:.10}; Params.wall + {i} * 0.5 mm); Params.length - Params.wall - {rem} * 0.5 mm)"
+                    )
+                };
+                serde_json::json!({
+                    "name": format!("SkIn_{i}"),
+                    "unit": unit_pts,
+                    "r0": r0,
+                    "r_e": r_in_e,
+                    "place": [["Base.z", x_e]],
+                })
+            })
+            .collect()
     } else {
-        None
+        Vec::new()
     };
-    // Halka postalar: iç boşluktan çıkarılan dikdörtgen kesitli halkalar. Delik yarıçapı,
-    // postanın bulunduğu x'teki dış yarıçapın (burun/kuyruk/silindir bölgesine göre doğrusal
-    // bileşimi) wall + former_depth eksiğidir.
+
+    let big_former0 = 2.0 * params.max_diameter_mm;
     let formers: Vec<serde_json::Value> = st
         .former_fracs
         .iter()
-        .map(|&f| {
+        .enumerate()
+        .map(|(fi, &f)| {
             let x = f * l;
-            let (a, b, c) = if f <= params.nose_ratio {
-                let s = f / params.nose_ratio.max(1e-9);
-                let q = (1.0 - (1.0 - s) * (1.0 - s)).sqrt();
-                (1.0 - q, q, 0.0)
-            } else if f >= 1.0 - params.tail_ratio {
-                let t = (f - (1.0 - params.tail_ratio)) / params.tail_ratio.max(1e-9);
-                (0.0, 1.0 - t, t)
+            let r_out = prof.r_at(x);
+            let r_e = fuse_r_expr(f, params.nose_ratio, params.tail_ratio);
+            let min_hole = if r_out - st.wall_mm - st.former_depth_mm >= 1.5 {
+                1.5
             } else {
-                (0.0, 1.0, 0.0)
+                0.25
             };
-            let r_hole = prof.r_at(x) - st.wall_mm - st.former_depth_mm;
-            let rh_e = format!(
-                "{a:.10} * Params.nose_r + {b:.10} * Params.diameter / 2 + {c:.10} * Params.tail_r - Params.wall - Params.former_depth"
-            );
+            let r_hole = (r_out - st.wall_mm - st.former_depth_mm).max(min_hole);
+            let rh_e = format!("max({r_e} - Params.wall - Params.former_depth; {min_hole:.4} mm)");
+            let blend = fuselage_cabin_blend(f, params.nose_ratio, params.tail_ratio);
+            let unit_pts = fuselage_contour_unit_points(blend, SECTION_SEGMENTS_PER_SIDE);
             let x0_e = format!("Params.length * {f:.10} - Params.former_t / 2");
-            let x1_e = format!("Params.length * {f:.10} + Params.former_t / 2");
-            let h = st.former_t_mm / 2.0;
-            let big = 2.0 * r_max;
-            serde_json::json!([
-                [x - h, r_hole, x0_e, rh_e],
-                [x + h, r_hole, x1_e, rh_e],
-                [x + h, big, x1_e, "Params.diameter"],
-                [x - h, big, x0_e, "Params.diameter"],
-            ])
+            serde_json::json!({
+                "name": format!("SkFormer_{fi}"),
+                "slot": format!("FormerSlot_{fi}"),
+                "unit": unit_pts,
+                "r0": r_hole,
+                "r_e": rh_e,
+                "big0": big_former0,
+                "big_e": "Params.diameter * 2",
+                "t0": st.former_t_mm,
+                "place": [["Base.z", x0_e]],
+            })
         })
         .collect();
-    let plugs: Vec<&PlugSpec> = params.plugs.iter().filter(|p| p.is_finite()).collect();
-    let spec = serde_json::json!({
-        "outer": loop_outer,
-        "outer_chain": outer,
-        "inner": inner,
-        "wall": st.wall_mm,
-        "length": l,
-        "r_max": r_max,
-        "pad": params.pad,
-        "formers": formers,
-        "plugs": plugs,
-    });
-    let spec_py = py_str_literal(&spec.to_string());
-    let rows: Vec<(String, String, &str)> = vec![
+
+    let mut rows: Vec<(String, String, &str)> = vec![
         ("length".into(), qty(l, "mm"), ""),
         ("diameter".into(), qty(params.max_diameter_mm, "mm"), ""),
         ("wall".into(), qty(st.wall_mm, "mm"), ""),
@@ -1352,15 +1964,98 @@ pub fn generate_fuselage_script(params: &FuselageCadParams, options: &ExportOpti
         ),
     ];
 
+    let hatch_json = params
+        .canopy_hatch
+        .filter(|h| h.is_finite())
+        .map(|h| {
+            let x0 = h.x0;
+            let x1 = h.x1;
+            let hw = h.half_width;
+            let z_floor = h.z_floor;
+            let z_top = params.max_diameter_mm;
+            let cr = h.corner_r.min(0.45 * hw).min(0.45 * (x1 - x0));
+            rows.push((
+                "hatch_x0".into(),
+                format!("=length * {:.10}", (x0 / l.max(1e-9)).clamp(0.0, 1.0)),
+                "",
+            ));
+            rows.push((
+                "hatch_x1".into(),
+                format!("=length * {:.10}", (x1 / l.max(1e-9)).clamp(0.0, 1.0)),
+                "",
+            ));
+            rows.push((
+                "hatch_hw".into(),
+                format!(
+                    "=diameter * {:.10}",
+                    (hw / params.max_diameter_mm.max(1e-9)).clamp(0.0, 0.5)
+                ),
+                "",
+            ));
+            rows.push((
+                "hatch_z_floor".into(),
+                format!(
+                    "=(diameter / 2) * {:.10}",
+                    (z_floor / r_max.max(1e-9)).clamp(0.05, 0.99)
+                ),
+                "",
+            ));
+            rows.push((
+                "hatch_cr".into(),
+                format!("=hatch_hw * {:.10}", (cr / hw.max(1e-9)).clamp(0.0, 0.45)),
+                "",
+            ));
+            rows.push(("hatch_z_top".into(), "=diameter".into(), ""));
+
+            let loop_pts = if cr >= 0.2 {
+                let cr_e = "min(Params.hatch_cr; min(0.45 * Params.hatch_hw; 0.45 * (Params.hatch_x1 - Params.hatch_x0)))";
+                serde_json::json!([
+                    [x0 + cr, -hw, format!("Params.hatch_x0 + {cr_e}"), "-Params.hatch_hw"],
+                    [x1 - cr, -hw, format!("Params.hatch_x1 - {cr_e}"), "-Params.hatch_hw"],
+                    [x1, -hw + cr, "Params.hatch_x1", format!("-Params.hatch_hw + {cr_e}")],
+                    [x1,  hw - cr, "Params.hatch_x1", format!("Params.hatch_hw - {cr_e}")],
+                    [x1 - cr,  hw, format!("Params.hatch_x1 - {cr_e}"), "Params.hatch_hw"],
+                    [x0 + cr,  hw, format!("Params.hatch_x0 + {cr_e}"), "Params.hatch_hw"],
+                    [x0,  hw - cr, "Params.hatch_x0", format!("Params.hatch_hw - {cr_e}")],
+                    [x0, -hw + cr, "Params.hatch_x0", format!("-Params.hatch_hw + {cr_e}")],
+                ])
+            } else {
+                serde_json::json!([
+                    [x0, -hw, "Params.hatch_x0", "-Params.hatch_hw"],
+                    [x1, -hw, "Params.hatch_x1", "-Params.hatch_hw"],
+                    [x1,  hw, "Params.hatch_x1", "Params.hatch_hw"],
+                    [x0,  hw, "Params.hatch_x0", "Params.hatch_hw"],
+                ])
+            };
+            serde_json::json!({
+                "loop": loop_pts,
+                "depth0": (z_top - z_floor).max(1.0),
+            })
+        });
+
+    let plugs: Vec<&PlugSpec> = params.plugs.iter().filter(|p| p.is_finite()).collect();
+    let spec = serde_json::json!({
+        "outer_stations": outer_stations,
+        "inner_stations": inner_stations,
+        "wall": st.wall_mm,
+        "length": l,
+        "r_max": r_max,
+        "pad": params.pad,
+        "formers": formers,
+        "canopy_hatch": hatch_json,
+        "plugs": plugs,
+    });
+    let spec_py = py_str_literal(&spec.to_string());
+
     format!(
         r#"# -*- coding: utf-8 -*-
 # FreeCAD 1.1 Govde Uretici - WerSeuS UAV Calc
 # Yerel cerceve = montaj cercevesi: X kuyruga dogru, Y saga, Z yukari; burun yuzu (firewall) x = 0.
-# Agac: FuselageSolid (PartDesign Body): dis profil cizimi -> Revolution -> inis takimi tabani
-# (SubtractiveBox) -> ic bosluk (FuselageVoid govdesi, Boolean Cut) -> kanat/kuyruk yuvalari.
-# FuselageVoid: ice kaydirilmis profil (paralel + mesafe kisitlari, mesafe = Params.wall)
-# -> Revolution -> halka posta yuvalari (Groove) -> taban kalinligi (SubtractiveBox).
-# Kanat ve kuyruk yuvalari yuzeylerin birebir parcalaridir (montaj yerlesiminden sabit).
+# Agac: FuselageSolid (PartDesign Body): 8 istasyonlu konturlu AdditiveLoft (YZ_Plane)
+# -> inis takimi tabani (SubtractiveBox) -> ic bosluk (FuselageVoid govdesi, Boolean Cut)
+# -> kanopi bakim kapagi (Pocket) -> kanat/kuyruk yuvalari (surf_plug).
+# FuselageVoid: 8 istasyonlu ice kaydirilmis konturlu AdditiveLoft -> halka posta yuvalari
+# (iki halkali YZ_Plane Pocket) -> taban kalinligi (SubtractiveBox).
 import FreeCAD, Part, Sketcher, math, json
 
 doc = FreeCAD.newDocument("{part_name}")
@@ -1372,75 +2067,6 @@ sheet = doc.addObject("Spreadsheet::Sheet", "Params")
 spec = json.loads({spec_py})
 {helpers}
 {pd_helpers}
-def void_sketch(body, chain, inner):
-    """Ic profil: dis profilin (yardimci geometri) her parcasina paralel ve Params.wall
-    uzakliginda cizgiler; uclarda x = wall ve x = length - wall kapaklari, eksen boyunca kapanis."""
-    sk = body.newObject("Sketcher::SketchObject", "SkVoid")
-    _attach(sk, body, "XZ_Plane", [])
-    n = len(chain) - 1
-    geo = [Part.LineSegment(_V(chain[i][0], chain[i][1], 0), _V(chain[i + 1][0], chain[i + 1][1], 0)) for i in range(n)]
-    sk.addGeometry(geo, True)
-    w = spec["wall"]
-    L = spec["length"]
-    p0 = _V(w, 0, 0)
-    p1 = _V(L - w, 0, 0)
-    q = [_V(a[0], a[1], 0) for a in inner]
-    lines = [Part.LineSegment(p0, q[0])]
-    lines += [Part.LineSegment(q[j], q[j + 1]) for j in range(n)]
-    lines += [Part.LineSegment(q[n], p1), Part.LineSegment(p1, p0)]
-    base = n
-    sk.addGeometry(lines, False)
-    m = len(lines)
-    cons = []
-    ex = []
-    for i in range(n - 1):
-        cons.append(_C("Coincident", i, 2, i + 1, 1))
-    for i in range(n + 1):
-        g, pos = (i, 1) if i < n else (n - 1, 2)
-        cons.append(_C("DistanceX", g, pos, chain[i][0]))
-        ex.append((len(cons) - 1, chain[i][2]))
-        cons.append(_C("DistanceY", g, pos, chain[i][1]))
-        ex.append((len(cons) - 1, chain[i][3]))
-    for k in range(m):
-        cons.append(_C("Coincident", base + k, 2, base + (k + 1) % m, 1))
-    # Isaretli ice kaydirma: her dis parcanin baslangicindan ice dogru (yon -90 deg, Angle
-    # kisiti yonludur) Params.wall boyunda yardimci normal; ic cizgi normalin ucundan gecer ve
-    # dis parcaya paraleldir. Isaretsiz nokta-dogru mesafesi parametre degisiminde dis tarafa
-    # sicrayabildigi icin kullanilmaz.
-    nb = base + m
-    normals = []
-    for j in range(n):
-        a = _V(chain[j][0], chain[j][1], 0)
-        d = _V(chain[j + 1][0] - chain[j][0], chain[j + 1][1] - chain[j][1], 0)
-        d.normalize()
-        normals.append(Part.LineSegment(a, a + _V(d.y, -d.x, 0) * w))
-    sk.addGeometry(normals, True)
-    for j in range(n):
-        cons.append(_C("Parallel", base + 1 + j, j))
-        cons.append(_C("Coincident", nb + j, 1, j, 1))
-        cons.append(_C("Angle", j, nb + j, -math.pi / 2))
-        cons.append(_C("Distance", nb + j, w))
-        ex.append((len(cons) - 1, "Params.wall"))
-        cons.append(_C("PointOnObject", nb + j, 2, base + 1 + j))
-    cons.append(_C("Vertical", base))
-    cons.append(_C("Vertical", base + n + 1))
-    cons.append(_C("DistanceX", base, 1, w))
-    ex.append((len(cons) - 1, "Params.wall"))
-    cons.append(_C("DistanceY", base, 1, 0.0))
-    cons.append(_C("DistanceX", base + n + 1, 2, L - w))
-    ex.append((len(cons) - 1, "Params.length - Params.wall"))
-    cons.append(_C("DistanceY", base + n + 1, 2, 0.0))
-    sk.addConstraint(cons)
-    _bind(sk, ex)
-    return sk
-
-def revolve(body, name, sk, groove=False):
-    f = body.newObject("PartDesign::Groove" if groove else "PartDesign::Revolution", name)
-    f.Profile = sk
-    f.ReferenceAxis = (sk, ["H_Axis"])
-    f.Angle = 360
-    return f
-
 def sub_box(body, name, x0, y0, z0, lx, ly, lz):
     b = body.newObject("PartDesign::SubtractiveBox", name)
     b.Length = lx
@@ -1450,27 +2076,52 @@ def sub_box(body, name, x0, y0, z0, lx, ly, lz):
     return b
 
 body = doc.addObject("PartDesign::Body", "FuselageSolid")
-sk_out = poly_sketch(body, "SkOuter", "XZ_Plane", [spec["outer"]])
-revolve(body, "FuseRevolution", sk_out)
+sk_outs = [contour_sketch(body, s["name"], s["unit"], s["r0"], s["r_e"], s["place"], "YZ_Plane") for s in spec["outer_stations"]]
+loft_out = body.newObject("PartDesign::AdditiveLoft", "FuseLoft")
+loft_out.Profile = sk_outs[0]
+loft_out.Sections = sk_outs[1:]
+loft_out.Ruled = True
+
 pad = spec["pad"]
 big = 4.0 * spec["r_max"]
 if pad:
     sub_box(body, "GearPadFlat", pad["x0"], -big, -big, pad["x1"] - pad["x0"], 2 * big, big + pad["z"])
 
-if spec["inner"]:
+if spec["inner_stations"]:
     vb = doc.addObject("PartDesign::Body", "FuselageVoid")
-    sk_v = void_sketch(vb, spec["outer_chain"], spec["inner"])
-    revolve(vb, "VoidRevolution", sk_v)
-    if spec["formers"]:
-        sk_f = poly_sketch(vb, "SkFormers", "XZ_Plane", spec["formers"])
-        revolve(vb, "FormerSlots", sk_f, groove=True)
+    sk_ins = [contour_sketch(vb, s["name"], s["unit"], s["r0"], s["r_e"], s["place"], "YZ_Plane") for s in spec["inner_stations"]]
+    loft_in = vb.newObject("PartDesign::AdditiveLoft", "VoidLoft")
+    loft_in.Profile = sk_ins[0]
+    loft_in.Sections = sk_ins[1:]
+    loft_in.Ruled = True
+    for fm in spec["formers"]:
+        sk_f = former_sketch(vb, fm["name"], fm["unit"], fm["r0"], fm["r_e"], fm["big0"], fm["big_e"], fm["place"])
+        pkt = vb.newObject("PartDesign::Pocket", fm["slot"])
+        pkt.Profile = sk_f
+        pkt.Type = "Length"
+        pkt.Length = fm["t0"]
+        pkt.Reversed = True
+        pkt.setExpression("Length", "Params.former_t")
     if pad:
         w = spec["wall"]
-        sub_box(vb, "GearPadFloor", pad["x0"] - w, -big, -big, pad["x1"] - pad["x0"] + 2 * w, 2 * big, big + pad["z"] + w)
+        gf = sub_box(vb, "GearPadFloor", pad["x0"] - w, -big, -big, pad["x1"] - pad["x0"] + 2 * w, 2 * big, big + pad["z"] + w)
+        gf.setExpression("Length", "%.6f mm + 2 * Params.wall" % (pad["x1"] - pad["x0"]))
+        gf.setExpression("Height", "%.6f mm + Params.wall" % (big + pad["z"]))
+        gf.setExpression(".Placement.Base.x", "%.6f mm - Params.wall" % pad["x0"])
     cv = body.newObject("PartDesign::Boolean", "CutVoid")
     cv.Type = "Cut"
     cv.addObjects([vb])
     vb.Visibility = False
+
+hatch = spec["canopy_hatch"]
+if hatch:
+    sk_h = poly_sketch(body, "SkHatch", "XY_Plane", [hatch["loop"]], [["Base.z", "Params.hatch_z_top"]])
+    hpkt = body.newObject("PartDesign::Pocket", "CanopyHatchPocket")
+    hpkt.Profile = sk_h
+    hpkt.Type = "Length"
+    hpkt.Length = hatch["depth0"]
+    hpkt.Reversed = False
+    hpkt.setExpression("Length", "Params.hatch_z_top - Params.hatch_z_floor")
 
 if spec["plugs"]:
     slots = []
@@ -1497,6 +2148,23 @@ check_sketches(doc)
     )
 }
 
+fn scaled_param_expr(offset: f64, param_val: f64, param_name: &str) -> String {
+    let u = if param_val.abs() > 1e-9 {
+        offset / param_val
+    } else {
+        0.0
+    };
+    if u.abs() < 1e-12 {
+        "0 mm".to_string()
+    } else if (u - 0.5).abs() < 1e-12 {
+        format!("Params.{param_name} / 2")
+    } else if (u + 0.5).abs() < 1e-12 {
+        format!("-Params.{param_name} / 2")
+    } else {
+        format!("({u:.12}) * Params.{param_name}")
+    }
+}
+
 /// Multirotor kolu için FreeCAD Python betiği üretir.
 pub fn generate_multirotor_arm_script(
     params: &MultirotorArmCadParams,
@@ -1512,11 +2180,57 @@ pub fn generate_multirotor_arm_script(
         std::slice::from_ref(&clean_name),
         &clean_name,
     );
+    let hole_layout = params.hole_layout();
+    let motor_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .motor_bolts
+        .iter()
+        .map(|&[x, y]| {
+            let dx_e = scaled_param_expr(
+                x - hole_layout.motor_center_x,
+                params.motor_mount_pattern_mm,
+                "motor_pattern",
+            );
+            let dy_e = scaled_param_expr(y, params.motor_mount_pattern_mm, "motor_pattern");
+            [
+                format!("Params.arm_length - Params.arm_width / 2 + ({dx_e})"),
+                dy_e,
+            ]
+        })
+        .collect();
+    let chassis_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .chassis_bolts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            [
+                format!("Params.chassis_x0 + {i} * Params.chassis_bolt_spacing"),
+                "0 mm".to_string(),
+            ]
+        })
+        .collect();
+    let spec = serde_json::json!({
+        "motor_center_x": hole_layout.motor_center_x,
+        "motor_bolts": hole_layout.motor_bolts,
+        "motor_bolt_exprs": motor_bolt_exprs,
+        "chassis_bolts": hole_layout.chassis_bolts,
+        "chassis_bolt_exprs": chassis_bolt_exprs,
+        "lightening_slot": hole_layout.lightening_slot,
+    });
+    let spec_py = py_str_literal(&spec.to_string());
+    let slot_sheet = match hole_layout.lightening_slot {
+        Some(slot) => format!(
+            "sheet.set(\"A10\", \"slot_x0\"); sheet.set(\"B10\", \"{:.4} mm\"); sheet.setAlias(\"B10\", \"slot_x0\")\n\
+             sheet.set(\"A11\", \"slot_len\"); sheet.set(\"B11\", \"{:.4} mm\"); sheet.setAlias(\"B11\", \"slot_len\")\n\
+             sheet.set(\"A12\", \"slot_w\"); sheet.set(\"B12\", \"{:.4} mm\"); sheet.setAlias(\"B12\", \"slot_w\")\n",
+            slot.x0, slot.length, slot.width
+        ),
+        None => String::new(),
+    };
 
     format!(
         r#"# -*- coding: utf-8 -*-
 # FreeCAD 1.1 Parametrik Multirotor Kolu - WerSeuS UAV Calc
-import FreeCAD, Part
+import FreeCAD, Part, json
 
 doc = FreeCAD.newDocument("{part_name}")
 doc.UseHasher = False
@@ -1531,6 +2245,8 @@ sheet.set("A6", "shaft_hole_dia"); sheet.set("B6", "{shaft:.2} mm"); sheet.setAl
 sheet.set("A7", "chassis_bolt_dia"); sheet.set("B7", "{ch_bolt:.2} mm"); sheet.setAlias("B7", "chassis_bolt_dia")
 sheet.set("A8", "chassis_bolt_spacing"); sheet.set("B8", "{ch_spacing:.2} mm"); sheet.setAlias("B8", "chassis_bolt_spacing")
 sheet.set("A9", "chassis_x0"); sheet.set("B9", "{ch_x0:.2} mm"); sheet.setAlias("B9", "chassis_x0")
+{slot_sheet}
+spec = json.loads({spec_py})
 
 # Ana kol govdesi
 box = doc.addObject("Part::Box", "ArmBody")
@@ -1552,21 +2268,24 @@ arm_solid.Base = box; arm_solid.Tool = pad
 shaft = doc.addObject("Part::Cylinder", "ShaftHole")
 shaft.setExpression("Radius", "Params.shaft_hole_dia / 2")
 shaft.setExpression("Height", "Params.arm_thickness + 2 mm")
+shaft.Placement.Base.x = spec["motor_center_x"]
 shaft.setExpression("Placement.Base.x", "Params.arm_length - Params.arm_width / 2")
 shaft.Placement.Base.z = -1.0
 
 cut1 = doc.addObject("Part::Cut", "CutShaft")
 cut1.Base = arm_solid; cut1.Tool = shaft
 
-# 4 motor montaj deligi
+# Motor montaj delikleri (tek kaynak hole_layout)
 holes = []
-for i, (dx, dy) in enumerate([(-1,-1), (-1,1), (1,-1), (1,1)]):
+for i, ((hx, hy), (ex, ey)) in enumerate(zip(spec["motor_bolts"], spec["motor_bolt_exprs"])):
     h = doc.addObject("Part::Cylinder", f"MotorBolt_{{i}}")
     h.setExpression("Radius", "Params.motor_bolt_dia / 2")
     h.setExpression("Height", "Params.arm_thickness + 2 mm")
-    h.setExpression("Placement.Base.x", f"Params.arm_length - Params.arm_width / 2 + {{dx}} * (Params.motor_pattern / 2)")
-    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.motor_pattern / 2)")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
     h.Placement.Base.z = -1.0
+    h.setExpression("Placement.Base.x", ex)
+    h.setExpression("Placement.Base.y", ey)
     holes.append(h)
 
 prev = cut1
@@ -1575,14 +2294,16 @@ for i, h in enumerate(holes):
     c.Base = prev; c.Tool = h
     prev = c
 
-# Sasi baglanti delikleri (2 adet): merkez plakadaki kol deliklerine denk gelir
+# Sasi baglanti delikleri (tek kaynak hole_layout)
 ch_holes = []
-for i in range(2):
+for i, ((hx, hy), (ex, _ey)) in enumerate(zip(spec["chassis_bolts"], spec["chassis_bolt_exprs"])):
     ch = doc.addObject("Part::Cylinder", f"ChassisBolt_{{i}}")
     ch.setExpression("Radius", "Params.chassis_bolt_dia / 2")
     ch.setExpression("Height", "Params.arm_thickness + 2 mm")
-    ch.setExpression("Placement.Base.x", f"Params.chassis_x0 + {{i}} * Params.chassis_bolt_spacing")
+    ch.Placement.Base.x = hx
+    ch.Placement.Base.y = hy
     ch.Placement.Base.z = -1.0
+    ch.setExpression("Placement.Base.x", ex)
     ch_holes.append(ch)
 
 for i, ch in enumerate(ch_holes):
@@ -1590,17 +2311,24 @@ for i, ch in enumerate(ch_holes):
     c.Base = prev; c.Tool = ch
     prev = c
 
-# Kablo kanali / hafifletme yuvasi
-slot = doc.addObject("Part::Box", "CableSlot")
-slot.setExpression("Length", "Params.arm_length * 0.45")
-slot.setExpression("Width", "Params.arm_width * 0.40")
-slot.setExpression("Height", "Params.arm_thickness + 2 mm")
-slot.setExpression("Placement.Base.x", "40.0 mm")
-slot.setExpression("Placement.Base.y", "-Params.arm_width * 0.20")
-slot.Placement.Base.z = -1.0
-
-main_part = doc.addObject("Part::Cut", "{part_name}")
-main_part.Base = prev; main_part.Tool = slot
+sl = spec["lightening_slot"]
+if sl:
+    slot = doc.addObject("Part::Box", "CableSlot")
+    slot.Length = sl["length"]
+    slot.Width = sl["width"]
+    slot.Placement.Base.x = sl["x0"]
+    slot.Placement.Base.y = sl["y0"]
+    slot.Placement.Base.z = -1.0
+    slot.setExpression("Length", "Params.slot_len")
+    slot.setExpression("Width", "Params.slot_w")
+    slot.setExpression("Height", "Params.arm_thickness + 2 mm")
+    slot.setExpression("Placement.Base.x", "Params.slot_x0")
+    slot.setExpression("Placement.Base.y", "-Params.slot_w / 2")
+    main_part = doc.addObject("Part::Cut", "{part_name}")
+    main_part.Base = prev; main_part.Tool = slot
+else:
+    main_part = doc.addObject("Part::Refine", "{part_name}")
+    main_part.Source = prev
 
 doc.recompute()
 
@@ -1616,6 +2344,8 @@ doc.recompute()
         ch_bolt = params.chassis_bolt_dia_mm,
         ch_spacing = params.chassis_bolt_spacing_mm,
         ch_x0 = params.chassis_hole_x0_mm,
+        slot_sheet = slot_sheet,
+        spec_py = spec_py,
         footer = footer,
     )
 }
@@ -1636,26 +2366,54 @@ pub fn generate_multirotor_plate_script(
         &clean_name,
     );
 
-    // Kolların açısal konumları (montajla aynı liste)
-    let arm_angles = mr_arm_angles(params.layout, params.arm_count);
-
-    let arm_r = format!(
-        "[{:.3}, {:.3}]",
-        params.arm_hole_r_mm[0], params.arm_hole_r_mm[1]
-    );
-    let angles_py = format!(
-        "[{}]",
-        arm_angles
-            .iter()
-            .map(|a| format!("{:.1}", a))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let hole_layout = params.hole_layout();
+    let fc_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .fc_bolts
+        .iter()
+        .map(|&[x, y]| {
+            [
+                scaled_param_expr(x, params.fc_mount_pattern_mm, "fc_pattern"),
+                scaled_param_expr(y, params.fc_mount_pattern_mm, "fc_pattern"),
+            ]
+        })
+        .collect();
+    let fc_20_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .fc_20_bolts
+        .iter()
+        .map(|&[x, y]| {
+            [
+                scaled_param_expr(x, params.fc_20_pattern_mm, "fc_20_pattern"),
+                scaled_param_expr(y, params.fc_20_pattern_mm, "fc_20_pattern"),
+            ]
+        })
+        .collect();
+    let standoff_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .standoff_bolts
+        .iter()
+        .map(|&[x, y]| {
+            [
+                scaled_param_expr(x, params.standoff_r_mm, "standoff_r"),
+                scaled_param_expr(y, params.standoff_r_mm, "standoff_r"),
+            ]
+        })
+        .collect();
+    let spec = serde_json::json!({
+        "is_top_plate": params.is_top_plate,
+        "center_hole_dia": params.center_hole_dia_mm,
+        "fc_bolts": hole_layout.fc_bolts,
+        "fc_bolt_exprs": fc_bolt_exprs,
+        "fc_20_bolts": hole_layout.fc_20_bolts,
+        "fc_20_bolt_exprs": fc_20_bolt_exprs,
+        "arm_bolts": hole_layout.arm_bolts,
+        "standoff_bolts": hole_layout.standoff_bolts,
+        "standoff_bolt_exprs": standoff_bolt_exprs,
+    });
+    let spec_py = py_str_literal(&spec.to_string());
 
     format!(
         r#"# -*- coding: utf-8 -*-
 # FreeCAD 1.1 Parametrik Merkez Plaka - WerSeuS UAV Calc
-import FreeCAD, Part, math
+import FreeCAD, Part, json
 
 doc = FreeCAD.newDocument("{part_name}")
 doc.UseHasher = False
@@ -1666,54 +2424,82 @@ sheet.set("A2", "thickness"); sheet.set("B2", "{thickness:.2} mm"); sheet.setAli
 sheet.set("A3", "chassis_bolt_dia"); sheet.set("B3", "{ch_bolt:.2} mm"); sheet.setAlias("B3", "chassis_bolt_dia")
 sheet.set("A4", "fc_pattern"); sheet.set("B4", "{fc_pattern:.2} mm"); sheet.setAlias("B4", "fc_pattern")
 sheet.set("A5", "center_hole_dia"); sheet.set("B5", "{center_hole:.2} mm"); sheet.setAlias("B5", "center_hole_dia")
+sheet.set("A6", "fc_20_pattern"); sheet.set("B6", "{fc_20_pattern:.2} mm"); sheet.setAlias("B6", "fc_20_pattern")
+sheet.set("A7", "standoff_r"); sheet.set("B7", "{standoff_r:.2} mm"); sheet.setAlias("B7", "standoff_r")
 
-# Ana dairesel / poligon plaka
+spec = json.loads({spec_py})
+
+# Ana dairesel plaka
 base_plate = doc.addObject("Part::Cylinder", "BasePlate")
 base_plate.setExpression("Radius", "Params.plate_radius")
 base_plate.setExpression("Height", "Params.thickness")
 
 # Merkez kablo gecis deligi
-center_hole = doc.addObject("Part::Cylinder", "CenterHole")
-center_hole.setExpression("Radius", "Params.center_hole_dia / 2")
-center_hole.setExpression("Height", "Params.thickness + 4.0 mm")
-center_hole.Placement.Base.z = -2.0
+all_holes = []
+if spec["center_hole_dia"] > 0.0:
+    center_hole = doc.addObject("Part::Cylinder", "CenterHole")
+    center_hole.setExpression("Radius", "Params.center_hole_dia / 2")
+    center_hole.setExpression("Height", "Params.thickness + 4.0 mm")
+    center_hole.Placement.Base.z = -2.0
+    all_holes.append(center_hole)
 
-# FC montaj delikleri (30.5x30.5 mm)
-fc_holes = []
-for i, (dx, dy) in enumerate([(-1,-1), (-1,1), (1,-1), (1,1)]):
+# FC montaj delikleri (30.5x30.5 mm M3 ve 20x20 mm M2)
+for i, ((hx, hy), (ex, ey)) in enumerate(zip(spec["fc_bolts"], spec["fc_bolt_exprs"])):
     h = doc.addObject("Part::Cylinder", f"FcHole_{{i}}")
     h.Radius = 1.6 # M3 delik
     h.setExpression("Height", "Params.thickness + 4.0 mm")
-    h.setExpression("Placement.Base.x", f"{{dx}} * (Params.fc_pattern / 2)")
-    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.fc_pattern / 2)")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
     h.Placement.Base.z = -2.0
-    fc_holes.append(h)
+    h.setExpression("Placement.Base.x", ex)
+    h.setExpression("Placement.Base.y", ey)
+    all_holes.append(h)
 
-# Kol montaj delik ciftleri
-angles = {angles_py}
-arm_mount_holes = []
-for arm_idx, ang_deg in enumerate(angles):
-    ang_rad = math.radians(ang_deg)
-    cos_a = math.cos(ang_rad)
-    sin_a = math.sin(ang_rad)
-    for pair_idx, r_abs in enumerate({arm_r}):
-        h = doc.addObject("Part::Cylinder", f"ArmHole_{{arm_idx}}_{{pair_idx}}")
-        h.setExpression("Radius", "Params.chassis_bolt_dia / 2")
-        h.setExpression("Height", "Params.thickness + 4.0 mm")
-        # Polar yerlesim (kolun sasi delikleriyle ayni yaricaplar)
-        h.Placement.Base.x = r_abs * cos_a
-        h.Placement.Base.y = r_abs * sin_a
-        h.Placement.Base.z = -2.0
-        arm_mount_holes.append(h)
+for i, ((hx, hy), (ex, ey)) in enumerate(zip(spec["fc_20_bolts"], spec["fc_20_bolt_exprs"])):
+    h = doc.addObject("Part::Cylinder", f"Fc20Hole_{{i}}")
+    h.Radius = 1.1 # M2 delik
+    h.setExpression("Height", "Params.thickness + 4.0 mm")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
+    h.Placement.Base.z = -2.0
+    h.setExpression("Placement.Base.x", ex)
+    h.setExpression("Placement.Base.y", ey)
+    all_holes.append(h)
 
-# Tum delikleri Compound altinda toplayip tek seferde kes (BRep NULL shape hatasini cozer)
-all_holes = [center_hole] + fc_holes + arm_mount_holes
-hole_comp = doc.addObject("Part::Compound", "HolesCompound")
-hole_comp.Links = all_holes
+# Kol montaj delikleri (tek kaynak hole_layout)
+for i, (hx, hy) in enumerate(spec["arm_bolts"]):
+    h = doc.addObject("Part::Cylinder", f"ArmHole_{{i}}")
+    h.setExpression("Radius", "Params.chassis_bolt_dia / 2")
+    h.setExpression("Height", "Params.thickness + 4.0 mm")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
+    h.Placement.Base.z = -2.0
+    all_holes.append(h)
 
-main_part = doc.addObject("Part::Cut", "{part_name}")
-main_part.Base = base_plate
-main_part.Tool = hole_comp
+# Standoff M3 gecis delikleri (tek kaynak hole_layout)
+for s_idx, ((hx, hy), (ex, ey)) in enumerate(zip(spec["standoff_bolts"], spec["standoff_bolt_exprs"])):
+    h = doc.addObject("Part::Cylinder", f"StandoffHole_{{s_idx}}")
+    h.Radius = 1.6 # M3 delik
+    h.setExpression("Height", "Params.thickness + 4.0 mm")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
+    h.Placement.Base.z = -2.0
+    if ex != "0 mm":
+        h.setExpression("Placement.Base.x", ex)
+    if ey != "0 mm":
+        h.setExpression("Placement.Base.y", ey)
+    all_holes.append(h)
+
+if all_holes:
+    # Tum delikleri Compound altinda toplayip tek seferde kes (BRep NULL shape hatasini cozer)
+    hole_comp = doc.addObject("Part::Compound", "HolesCompound")
+    hole_comp.Links = all_holes
+    main_part = doc.addObject("Part::Cut", "{part_name}")
+    main_part.Base = base_plate
+    main_part.Tool = hole_comp
+else:
+    main_part = doc.addObject("Part::Refine", "{part_name}")
+    main_part.Source = base_plate
 
 doc.recompute()
 
@@ -1725,8 +2511,9 @@ doc.recompute()
         ch_bolt = params.chassis_bolt_dia_mm,
         fc_pattern = params.fc_mount_pattern_mm,
         center_hole = params.center_hole_dia_mm,
-        angles_py = angles_py,
-        arm_r = arm_r,
+        fc_20_pattern = params.fc_20_pattern_mm,
+        standoff_r = params.standoff_r_mm,
+        spec_py = spec_py,
         footer = footer,
     )
 }
@@ -1737,6 +2524,9 @@ pub fn generate_motor_mount_script(
     options: &ExportOptions,
 ) -> String {
     let clean_name = sanitize_ident(&params.name);
+    let hole_layout = params.hole_layout();
+    debug_assert_eq!(hole_layout.motor_bolts.len(), 4);
+    debug_assert_eq!(hole_layout.firewall_bolts.len(), 4);
     let footer = common_python_footer(
         &clean_name,
         &options.out_dir,
@@ -1747,10 +2537,38 @@ pub fn generate_motor_mount_script(
         &clean_name,
     );
 
+    let motor_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .motor_bolts
+        .iter()
+        .map(|&[x, y]| {
+            [
+                scaled_param_expr(x, params.motor_bolt_pattern_mm, "motor_pattern"),
+                scaled_param_expr(y, params.motor_bolt_pattern_mm, "motor_pattern"),
+            ]
+        })
+        .collect();
+    let firewall_bolt_exprs: Vec<[String; 2]> = hole_layout
+        .firewall_bolts
+        .iter()
+        .map(|&[x, y]| {
+            [
+                scaled_param_expr(x, params.firewall_bolt_spacing_mm, "firewall_spacing"),
+                scaled_param_expr(y, params.firewall_bolt_spacing_mm, "firewall_spacing"),
+            ]
+        })
+        .collect();
+    let spec = serde_json::json!({
+        "motor_bolts": hole_layout.motor_bolts,
+        "motor_bolt_exprs": motor_bolt_exprs,
+        "firewall_bolts": hole_layout.firewall_bolts,
+        "firewall_bolt_exprs": firewall_bolt_exprs,
+    });
+    let spec_py = py_str_literal(&spec.to_string());
+
     format!(
         r#"# -*- coding: utf-8 -*-
 # FreeCAD 1.1 Parametrik Motor Yuvasi - WerSeuS UAV Calc
-import FreeCAD, Part
+import FreeCAD, Part, json
 
 doc = FreeCAD.newDocument("{part_name}")
 doc.UseHasher = False
@@ -1763,6 +2581,8 @@ sheet.set("A4", "motor_bolt_dia"); sheet.set("B4", "{m_bolt:.2} mm"); sheet.setA
 sheet.set("A5", "shaft_hole_dia"); sheet.set("B5", "{shaft:.2} mm"); sheet.setAlias("B5", "shaft_hole_dia")
 sheet.set("A6", "firewall_spacing"); sheet.set("B6", "{fw_spacing:.2} mm"); sheet.setAlias("B6", "firewall_spacing")
 sheet.set("A7", "firewall_bolt_dia"); sheet.set("B7", "{fw_bolt:.2} mm"); sheet.setAlias("B7", "firewall_bolt_dia")
+
+spec = json.loads({spec_py})
 
 # Ana montaj plakasi
 plate = doc.addObject("Part::Box", "BasePlate")
@@ -1778,26 +2598,32 @@ shaft.setExpression("Radius", "Params.shaft_hole_dia / 2")
 shaft.setExpression("Height", "Params.thickness + 2 mm")
 shaft.Placement.Base.z = -1.0
 
-# Motor montaj delikleri (istavroz deseni: 4 delik)
+# Motor montaj delikleri (tek kaynak hole_layout)
 m_holes = []
-for i, (dx, dy) in enumerate([(-1,0), (1,0), (0,-1), (0,1)]):
+for i, ((hx, hy), (ex, ey)) in enumerate(zip(spec["motor_bolts"], spec["motor_bolt_exprs"])):
     h = doc.addObject("Part::Cylinder", f"MotorBolt_{{i}}")
     h.setExpression("Radius", "Params.motor_bolt_dia / 2")
     h.setExpression("Height", "Params.thickness + 4.0 mm")
-    h.setExpression("Placement.Base.x", f"{{dx}} * (Params.motor_pattern / 2)")
-    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.motor_pattern / 2)")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
     h.Placement.Base.z = -2.0
+    if ex != "0 mm":
+        h.setExpression("Placement.Base.x", ex)
+    if ey != "0 mm":
+        h.setExpression("Placement.Base.y", ey)
     m_holes.append(h)
 
-# Govde / Firewall montaj delikleri (4 kosede)
+# Govde / Firewall montaj delikleri (tek kaynak hole_layout)
 fw_holes = []
-for i, (dx, dy) in enumerate([(-1,-1), (-1,1), (1,-1), (1,1)]):
+for i, ((hx, hy), (ex, ey)) in enumerate(zip(spec["firewall_bolts"], spec["firewall_bolt_exprs"])):
     h = doc.addObject("Part::Cylinder", f"FwBolt_{{i}}")
     h.setExpression("Radius", "Params.firewall_bolt_dia / 2")
     h.setExpression("Height", "Params.thickness + 4.0 mm")
-    h.setExpression("Placement.Base.x", f"{{dx}} * (Params.firewall_spacing / 2)")
-    h.setExpression("Placement.Base.y", f"{{dy}} * (Params.firewall_spacing / 2)")
+    h.Placement.Base.x = hx
+    h.Placement.Base.y = hy
     h.Placement.Base.z = -2.0
+    h.setExpression("Placement.Base.x", ex)
+    h.setExpression("Placement.Base.y", ey)
     fw_holes.append(h)
 
 # Tum delikleri Compound altinda toplayip tek seferde kes (BRep NULL shape hatasini cozer)
@@ -1821,6 +2647,7 @@ doc.recompute()
         shaft = params.shaft_hole_dia_mm,
         fw_spacing = params.firewall_bolt_spacing_mm,
         fw_bolt = params.firewall_bolt_dia_mm,
+        spec_py = spec_py,
         footer = footer,
     )
 }
@@ -1828,6 +2655,30 @@ doc.recompute()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn embedded_spec_json(script: &str) -> serde_json::Value {
+        let line = script
+            .lines()
+            .find(|l| l.starts_with("spec = json.loads("))
+            .expect("spec line");
+        let lit = line
+            .strip_prefix("spec = json.loads(")
+            .and_then(|s| s.strip_suffix(')'))
+            .expect("json literal");
+        let raw: String = serde_json::from_str(lit).expect("string literal");
+        serde_json::from_str(&raw).expect("spec json")
+    }
+
+    fn assert_pts_near(actual: &serde_json::Value, expected: &[[f64; 2]]) {
+        let arr = actual.as_array().expect("points array");
+        assert_eq!(arr.len(), expected.len());
+        for (a, e) in arr.iter().zip(expected) {
+            let x = a[0].as_f64().expect("x");
+            let y = a[1].as_f64().expect("y");
+            assert!((x - e[0]).abs() < 1e-9, "x: {x} vs {}", e[0]);
+            assert!((y - e[1]).abs() < 1e-9, "y: {y} vs {}", e[1]);
+        }
+    }
 
     #[test]
     fn test_wing_script_syntax_and_params() {
@@ -1846,6 +2697,28 @@ mod tests {
             wall_mm: 0.5,
             root_profile: sym.clone(),
             tip_profile: sym,
+            cutouts: vec![ControlCutoutSpec {
+                z_a: 400.0,
+                z_b: 720.0,
+                x_h: 0.75,
+            }],
+            servo_pockets: vec![ServoPocketSpec {
+                x_center: 100.0,
+                z_center: 560.0,
+                len_x: 23.0,
+                width_z: 12.0,
+                depth_y: 10.0,
+                y_bottom: -4.0,
+                yaw_rad: 0.02,
+                bx: 50.0,
+                by: 28.0,
+            }],
+            cable_channel: Some(CableChannelSpec {
+                start: [80.0, 2.0, -1.0],
+                dir: [0.05, 0.03, 0.998],
+                length: 561.0,
+                dia_mm: 6.0,
+            }),
         };
         let opts = ExportOptions::default();
         let script = generate_wing_script(&params, &opts);
@@ -1854,9 +2727,14 @@ mod tests {
         assert!(script.contains("Params.half_span"));
         assert!(script.contains("WingBay%d") && script.contains("SparHole"));
         assert!(script.contains("PartDesign::AdditiveLoft") && script.contains("rib_pitch"));
-        // Kabuk bölmeleri ve kiriş kanalı spec içinde dolu olmalı (spec JSON, Python dizgesi).
-        assert!(script.contains(r#"\"bays\":[{"#), "kaburga bölmeleri yok");
-        assert!(!script.contains(r#"\"spar\":null"#), "kiriş kanalı yok");
+        assert!(script.contains("WingCutout%d") && script.contains("WingServoPocket%d"));
+        assert!(script.contains("CableChannel") && script.contains("Params.cable_dia / 2"));
+        let spec = embedded_spec_json(&script);
+        assert!(!spec["bays"].as_array().unwrap().is_empty());
+        assert!(spec["spar"].is_object());
+        assert_eq!(spec["cutouts"].as_array().unwrap().len(), 1);
+        assert_eq!(spec["servo_pockets"].as_array().unwrap().len(), 1);
+        assert!(spec["cable_channel"].is_object());
         // Her şey Spreadsheet takma adlarına bağlı: kutup ifadeleri hücre adlarını kullanır.
         assert!(script.contains("Params.root_chord") && script.contains("Params.rib_t / 2"));
         assert!(script.contains("200.00 mm"));
@@ -1883,6 +2761,9 @@ mod tests {
             wall_mm: 0.5,
             mirrored_pair: true,
             profile: sym,
+            cutouts: Vec::new(),
+            servo_pockets: Vec::new(),
+            cable_channel: None,
         };
         let opts = ExportOptions::default();
         let script = generate_tail_script(&params, &opts);
@@ -1984,13 +2865,29 @@ mod tests {
                 x1: 220.0,
                 z: -50.0,
             }),
+            canopy_hatch: Some(CanopyHatch {
+                x0: 126.0,
+                x1: 192.0,
+                half_width: 24.75,
+                z_floor: 30.25,
+                corner_r: 6.0,
+            }),
         };
         let opts = ExportOptions::default();
         let script = generate_fuselage_script(&params, &opts);
 
         assert!(script.contains("FuselageSolid"));
-        assert!(script.contains("revolve"));
+        assert!(script.contains("PartDesign::AdditiveLoft"));
+        assert!(script.contains("YZ_Plane"));
+        assert!(script.contains("former_sketch"));
+        assert!(script.contains("CanopyHatchPocket"));
+        assert!(script.contains("Params.hatch_z_top"));
         assert!(!script.contains("Segment_") && !script.contains("\"Segment"));
+        let spec = embedded_spec_json(&script);
+        assert_eq!(spec["outer_stations"].as_array().unwrap().len(), 8);
+        assert_eq!(spec["inner_stations"].as_array().unwrap().len(), 8);
+        assert!(!spec["formers"].as_array().unwrap().is_empty());
+        assert!(spec["canopy_hatch"].is_object());
     }
 
     #[test]
@@ -2013,6 +2910,31 @@ mod tests {
         assert!(arm_script.contains("ArmBody"));
         assert!(arm_script.contains("MotorPad"));
         assert!(arm_script.contains("16.00 mm"));
+        assert!(arm_script.contains("0.353553390593"));
+        assert!(!arm_script.contains("Params.motor_pattern / 2"));
+        let arm_spec = embedded_spec_json(&arm_script);
+        assert_eq!(arm_spec["chassis_bolts"].as_array().unwrap().len(), 2);
+        assert!(
+            arm_script.contains("slot_x0")
+                && arm_script.contains("slot_len")
+                && arm_script.contains("slot_w")
+        );
+        assert!(arm_script.contains("CableSlot") && arm_script.contains("Params.slot_x0"));
+
+        let short_arm = MultirotorArmCadParams {
+            arm_length_mm: 38.0,
+            chassis_bolt_spacing_mm: 0.0,
+            ..arm_params.clone()
+        };
+        assert!(short_arm.hole_layout().lightening_slot.is_none());
+        let short_script = generate_multirotor_arm_script(&short_arm, &opts);
+        let short_spec = embedded_spec_json(&short_script);
+        assert_eq!(short_spec["chassis_bolts"].as_array().unwrap().len(), 1);
+        assert!(short_spec["lightening_slot"].is_null());
+        assert!(
+            short_script.contains("Part::Refine")
+                && short_script.contains("main_part.Source = prev")
+        );
 
         let plate_params = MultirotorPlateCadParams {
             name: "Test_Plate".into(),
@@ -2023,13 +2945,46 @@ mod tests {
             arm_width_mm: 24.0,
             chassis_bolt_dia_mm: 3.0,
             fc_mount_pattern_mm: 30.5,
-            center_hole_dia_mm: 20.0,
+            fc_20_pattern_mm: 20.0,
+            center_hole_dia_mm: 16.0,
             arm_hole_r_mm: [21.0, 30.0],
+            standoff_r_mm: 31.0,
+            standoff_angles_deg: vec![0.0, 90.0, 180.0, 270.0],
+            is_top_plate: false,
         };
         let plate_script = generate_multirotor_plate_script(&plate_params, &opts);
         assert!(plate_script.contains("BasePlate"));
         assert!(plate_script.contains("CenterHole"));
         assert!(plate_script.contains("30.50 mm"));
+        assert!(plate_script.contains("20.00 mm"));
+        assert!(plate_script.contains("Fc20Hole_"));
+        assert!(plate_script.contains("StandoffHole_"));
+        assert_eq!(plate_params.hole_layout().arm_bolts.len(), 8);
+        assert_eq!(plate_params.hole_layout().standoff_bolts.len(), 4);
+
+        let top_plate = MultirotorPlateCadParams {
+            name: "Test_Top_Plate".into(),
+            thickness_mm: 2.0,
+            is_top_plate: true,
+            ..plate_params.clone()
+        };
+        let top_script = generate_multirotor_plate_script(&top_plate, &opts);
+        let top_spec = embedded_spec_json(&top_script);
+        assert_eq!(top_spec["is_top_plate"], serde_json::json!(true));
+        assert!(top_spec["fc_bolts"].as_array().unwrap().is_empty());
+        assert!(top_spec["arm_bolts"].as_array().unwrap().is_empty());
+        assert!(top_script.contains("StandoffHole_"));
+        assert!(top_plate.hole_layout().fc_bolts.is_empty());
+        assert_eq!(top_plate.hole_layout().standoff_bolts.len(), 4);
+
+        let single_r_plate = MultirotorPlateCadParams {
+            arm_hole_r_mm: [21.0, 21.0],
+            ..plate_params
+        };
+        assert_eq!(single_r_plate.hole_layout().arm_bolts.len(), 4);
+        let single_r_script = generate_multirotor_plate_script(&single_r_plate, &opts);
+        let single_r_spec = embedded_spec_json(&single_r_script);
+        assert_eq!(single_r_spec["arm_bolts"].as_array().unwrap().len(), 4);
     }
 
     #[test]
@@ -2050,6 +3005,73 @@ mod tests {
         assert!(script.contains("BasePlate"));
         assert!(script.contains("ShaftHole"));
         assert!(script.contains("19.00 mm"));
+        assert!(script.contains("Params.motor_pattern / 2"));
+        assert!(script.contains("Params.firewall_spacing / 2"));
+        let hl = mount_params.hole_layout();
+        assert_eq!(hl.motor_bolts.len(), 4);
+        assert_eq!(hl.firewall_bolts.len(), 4);
+    }
+
+    #[test]
+    fn freecad_multirotor_and_mount_specs_match_hole_layout_within_1e_9() {
+        let opts = ExportOptions::default();
+        let lib = crate::calc::Library::embedded();
+        for file in ["quad_250_x.json", "hexa_550_x.json", "vtol_quadplane.json"] {
+            let proj = crate::project::load_example(file).unwrap();
+            let model = crate::calc::evaluate(&proj, &lib);
+            let lay = crate::cad::layout::Layout::new(&proj, &model);
+
+            for plate in [&lay.mr_plate, &lay.mr_plate_top] {
+                let hl = plate.hole_layout();
+                let script = generate_multirotor_plate_script(plate, &opts);
+                let spec = embedded_spec_json(&script);
+                assert_eq!(spec["is_top_plate"], serde_json::json!(plate.is_top_plate));
+                assert_pts_near(&spec["fc_bolts"], &hl.fc_bolts);
+                assert_pts_near(&spec["fc_20_bolts"], &hl.fc_20_bolts);
+                assert_pts_near(&spec["arm_bolts"], &hl.arm_bolts);
+                assert_pts_near(&spec["standoff_bolts"], &hl.standoff_bolts);
+            }
+
+            let arm_hl = lay.mr_arm.hole_layout();
+            let arm_script = generate_multirotor_arm_script(&lay.mr_arm, &opts);
+            let arm_spec = embedded_spec_json(&arm_script);
+            assert!(
+                (arm_spec["motor_center_x"].as_f64().unwrap() - arm_hl.motor_center_x).abs() < 1e-9
+            );
+            assert_pts_near(&arm_spec["motor_bolts"], &arm_hl.motor_bolts);
+            assert_pts_near(&arm_spec["chassis_bolts"], &arm_hl.chassis_bolts);
+            match (
+                arm_spec["lightening_slot"].as_object(),
+                arm_hl.lightening_slot,
+            ) {
+                (Some(s), Some(exp)) => {
+                    assert!((s["x0"].as_f64().unwrap() - exp.x0).abs() < 1e-9);
+                    assert!((s["y0"].as_f64().unwrap() - exp.y0).abs() < 1e-9);
+                    assert!((s["length"].as_f64().unwrap() - exp.length).abs() < 1e-9);
+                    assert!((s["width"].as_f64().unwrap() - exp.width).abs() < 1e-9);
+                }
+                (None, None) => {}
+                (a, b) => panic!("{file}: slot mismatch {a:?} vs {b:?}"),
+            }
+
+            for mm in [&lay.motor_mount, &lay.lift_mount, &lay.mr_mount] {
+                let mm_hl = mm.hole_layout();
+                let mm_script = generate_motor_mount_script(mm, &opts);
+                let mm_spec = embedded_spec_json(&mm_script);
+                assert_pts_near(&mm_spec["motor_bolts"], &mm_hl.motor_bolts);
+                assert_pts_near(&mm_spec["firewall_bolts"], &mm_hl.firewall_bolts);
+            }
+        }
+    }
+
+    #[test]
+    fn test_surf_helpers_support_attitude_and_mid_section() {
+        assert!(PY_SURF_HELPERS.contains("dihedral"));
+        assert!(PY_SURF_HELPERS.contains("twist"));
+        assert!(
+            PY_SURF_HELPERS
+                .contains("[sp[\"z0\"], 0.0, sp[\"z1\"]] if sp[\"z0\"] < 0.0 < sp[\"z1\"]")
+        );
     }
 
     #[test]
@@ -2095,6 +3117,9 @@ mod tests {
             wall_mm: 0.5,
             root_profile: sym.clone(),
             tip_profile: sym,
+            cutouts: Vec::new(),
+            servo_pockets: Vec::new(),
+            cable_channel: None,
         };
         let opts = ExportOptions {
             export_fcstd: true,
@@ -2113,5 +3138,42 @@ mod tests {
         assert!(!script.contains("out_dir = r\"malicious\\path\\with\"quote"));
         let norm_path = opts.out_dir.to_string_lossy().replace('\\', "/");
         assert!(script.contains(&py_str_literal(&norm_path)));
+    }
+
+    #[test]
+    fn test_control_surface_script_params() {
+        let sym = crate::cad::airfoil::generate_naca4_points("2412", 40, true).unwrap();
+        let params = ControlSurfaceCadParams {
+            name: "Aileron".into(),
+            surface_geom: SurfaceGeom {
+                profile: Profile::new(&sym).expect("valid airfoil profile"),
+                c_root: 200.0,
+                c_tip: 120.0,
+                span: 600.0,
+                sweep_le_deg: 4.0,
+            },
+            parent_span_mm: 600.0,
+            z_a_mm: 300.0,
+            z_b_mm: 540.0,
+            gap_z_mm: 0.5,
+            chord_frac: 0.25,
+            hinge_bevel_deg: 45.0,
+            sweep_le_deg: 4.0,
+            dihedral_deg: 3.0,
+            twist_deg: -2.0,
+            mirrored_pair: true,
+            parent_profile: sym,
+        };
+        let script = generate_control_surface_script(&params, &ExportOptions::default());
+        assert!(script.contains("ControlSurfaceSolid"));
+        assert!(script.contains("ControlSurfaceSolid_Mirror"));
+        assert!(script.contains("poly_sketch"));
+        assert!(script.contains("Params.z_b - Params.gap_z"));
+        assert!(script.contains("Params.chord_frac"));
+        assert!(script.contains("Params.hinge_bevel_deg"));
+        assert!(script.contains("Params.root_chord"));
+        assert!(script.contains("Params.tip_chord"));
+        assert!(script.contains("\"span\"") && script.contains("=z_a + span"));
+        assert!(script.contains("__WERSEUS_CAD_JSON_START__"));
     }
 }

@@ -675,16 +675,149 @@ impl TailBuffer {
     }
 }
 
-/// Sureci (ve Windows'ta alt sureclerini) sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
-fn kill_process_tree(child: &mut std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = new_command("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
     }
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn TerminateJobObject(h_job: *mut c_void, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// Windows Job Object RAII sarmalayicisi (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ile).
+    pub(super) struct WinJobObject {
+        handle: *mut c_void,
+    }
+
+    impl WinJobObject {
+        /// Kapatildiginda atanan tum surec agacini sonlandiran bir Job Object olusturur.
+        /// Bilinçli karar: normal cikista veya dususte `WinJobObject` drop edildiginde
+        /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kalan alt/torun surecleri de otomatik temizler.
+        pub(super) fn new_kill_on_close() -> Option<Self> {
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                let err = std::io::Error::last_os_error();
+                eprintln!("WinJobObject CreateJobObjectW failed: {err}");
+                return None;
+            }
+            let job = Self { handle };
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    std::ptr::from_ref(&info).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                )
+            };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                eprintln!("WinJobObject SetInformationJobObject failed: {err}");
+                return None;
+            }
+            Some(job)
+        }
+
+        /// Verilen alt sureci bu Job Object'e atar.
+        pub(super) fn assign(&self, child: &std::process::Child) -> bool {
+            let proc_handle = child.as_raw_handle();
+            if proc_handle.is_null() {
+                return false;
+            }
+            unsafe { AssignProcessToJobObject(self.handle, proc_handle) != 0 }
+        }
+
+        /// Job icindeki tum surecleri (kok ve tum alt surecler) aninda sonlandirir.
+        pub(super) fn terminate(&self) -> bool {
+            unsafe { TerminateJobObject(self.handle, 1) != 0 }
+        }
+    }
+
+    impl Drop for WinJobObject {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+}
+
+/// Sureci (ve Windows'ta alt sureclerini) sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
+#[cfg(windows)]
+fn kill_process_tree(child: &mut std::process::Child, job: Option<&win_job::WinJobObject>) {
+    // taskkill /T walks the tree from the parent PID, so it must run while the parent is still
+    // alive: this reaps any grandchild spawned in the narrow window between Child::spawn() and
+    // AssignProcessToJobObject() (outside the job). TerminateJobObject then ends the rest.
+    let _ = new_command("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let terminated_by_job = job.is_some_and(win_job::WinJobObject::terminate);
+    if !terminated_by_job {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+/// Sureci sonlandirir; hatalar yutulur (surec zaten bitmis olabilir).
+#[cfg(not(windows))]
+fn kill_process_tree(child: &mut std::process::Child, _job: Option<&()>) {
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -733,6 +866,10 @@ pub fn run_process_controlled(
         Ok(c) => c,
         Err(e) => return ProcessEnd::SpawnFailed(e.to_string()),
     };
+    #[cfg(windows)]
+    let job = win_job::WinJobObject::new_kill_on_close().filter(|j| j.assign(&child));
+    #[cfg(not(windows))]
+    let job: Option<()> = None;
     let (tx, rx) = channel::<(bool, String)>();
     if let Some(o) = child.stdout.take() {
         spawn_line_reader(o, true, tx.clone());
@@ -759,22 +896,22 @@ pub fn run_process_controlled(
             take(&mut on_line, msg);
         }
         if cancel.is_cancelled() {
-            kill_process_tree(&mut child);
+            kill_process_tree(&mut child, job.as_ref());
             return ProcessEnd::Cancelled;
         }
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {}
             Err(e) => {
-                kill_process_tree(&mut child);
+                kill_process_tree(&mut child, job.as_ref());
                 return ProcessEnd::SpawnFailed(e.to_string());
             }
         }
         if start.elapsed() >= timeout {
-            kill_process_tree(&mut child);
+            kill_process_tree(&mut child, job.as_ref());
             return ProcessEnd::TimedOut;
         }
-        thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(15));
     };
     // Surec bitti: okuyucularin kalan satirlari bosaltmasini (en cok 5 sn) bekle.
     let drain_start = Instant::now();
@@ -1230,5 +1367,64 @@ __WERSEUS_CAD_JSON_START__{
     #[test]
     fn test_create_no_window_constant() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_job_object_terminates_process_tree_promptly() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        let job =
+            win_job::WinJobObject::new_kill_on_close().expect("WinJobObject olusturulabilmeli");
+        let mut cmd = new_command("cmd");
+        cmd.args(["/C", "ping -n 30 127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().expect("test alt sureci baslatilamali");
+        assert!(job.assign(&child), "surec Job Object'e atanabilmeli");
+
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (eof_tx, eof_rx) = std::sync::mpsc::channel();
+        let reader_handle = thread::spawn(move || {
+            let mut rd = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut signaled = false;
+            loop {
+                line.clear();
+                match rd.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if !signaled && line.contains("127.0.0.1") {
+                            let _ = ready_tx.send(());
+                            signaled = true;
+                        }
+                    }
+                }
+            }
+            let _ = eof_tx.send(());
+        });
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("alt surec agaci baslamali");
+
+        let t0 = Instant::now();
+        assert!(job.terminate(), "TerminateJobObject basarili olmali");
+        let status = child.wait().expect("child.wait basarili olmali");
+        eof_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("alt surec borusu (tum agac) zamaninda kapanmali");
+        let took = t0.elapsed();
+
+        let _ = reader_handle.join();
+        assert!(!status.success());
+        assert!(
+            took < Duration::from_secs(2),
+            "sonlandirma cok uzun surdu: {took:?}"
+        );
     }
 }

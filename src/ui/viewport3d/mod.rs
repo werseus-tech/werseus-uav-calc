@@ -60,10 +60,14 @@ pub struct ViewportState {
     pub show_cg: bool,
     pub show_props: bool,
     pub show_grid: bool,
+    pub show_diagnostics: bool,
     pub opts: ViewOptions,
     scene: Arc<Scene>,
+    diagnostics: geom3d::Diagnostics3d,
     scene_version: u64,
     last_spec: Option<AircraftSpec>,
+    /// Teşhis katmanının spec dışındaki girdileri (MAC, statik pay); değişirse yeniden kurulur.
+    last_diag_key: Option<[u64; 2]>,
     last_type: Option<DroneType>,
     needs_fit: bool,
     grid: Arc<gl::GridData>,
@@ -84,10 +88,13 @@ impl Default for ViewportState {
             show_cg: true,
             show_props: true,
             show_grid: true,
+            show_diagnostics: false,
             opts: ViewOptions::default(),
             scene: Arc::new(Scene::default()),
+            diagnostics: geom3d::Diagnostics3d::default(),
             scene_version: 0,
             last_spec: None,
+            last_diag_key: None,
             last_type: None,
             needs_fit: true,
             grid: Arc::new(gl::GridData::default()),
@@ -111,13 +118,21 @@ impl ViewportState {
     /// Proje değiştiyse sahneyi yeniden üretir. Tür değişince kamera yeniden sığdırılır.
     pub fn update_scene(&mut self, p: &Project, m: &Model) {
         let spec = geom3d::from_project(p, m, &self.opts);
+        let diag_key = [m.wing.mac.to_bits(), m.stab.sm.to_bits()];
         if self.last_spec.as_ref() != Some(&spec) {
             let scene = geom3d::build(&spec);
+            self.diagnostics = geom3d::build_diagnostics(p, m, &spec, &scene);
             self.cam.scene_radius = scene.radius();
             self.cam.sanitize();
             self.scene = Arc::new(scene);
             self.scene_version = self.scene_version.wrapping_add(1);
             self.last_spec = Some(spec);
+            self.last_diag_key = Some(diag_key);
+        } else if self.last_diag_key != Some(diag_key) {
+            if let Some(spec) = self.last_spec.as_ref() {
+                self.diagnostics = geom3d::build_diagnostics(p, m, spec, &self.scene);
+            }
+            self.last_diag_key = Some(diag_key);
         }
         if self.last_type != Some(p.drone_type) {
             self.last_type = Some(p.drone_type);
@@ -217,13 +232,20 @@ pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])
             c(176, 132, 74),
         ]
     };
+    let canopy = if tk.dark {
+        c(44, 62, 86)
+    } else {
+        c(38, 56, 82)
+    };
     let see_through = style != DisplayStyle::Solid;
     let skin_a = if see_through { 0.30 } else { 1.0 };
+    let canopy_a = if see_through { 0.28 } else { 0.72 };
     let mut v = vec![
         (PartKind::Wing, gl::rgba(pal[0], skin_a)),
         (PartKind::Tail, gl::rgba(pal[1], skin_a)),
         (PartKind::Body, gl::rgba(pal[2], skin_a)),
         (PartKind::Control, gl::rgba(pal[8], skin_a)),
+        (PartKind::Canopy, gl::rgba(canopy, canopy_a)),
         (PartKind::Boom, gl::rgba(pal[3], 1.0)),
         (PartKind::Arm, gl::rgba(pal[3], 1.0)),
         (PartKind::Motor, gl::rgba(pal[4], 1.0)),
@@ -243,24 +265,36 @@ pub fn part_colors(tk: &Tokens, style: DisplayStyle) -> Vec<(PartKind, [f32; 4])
     v
 }
 
-/// Parça başına parlama: (şiddet, parlaklık üssü). Karbon/metal parlak, lastik mat.
-pub fn part_materials() -> Vec<(PartKind, [f32; 2])> {
+/// Parça başına malzeme: `[pürüzlülük, metaliklik, malzeme_kimliği, detay_ölçeği]`.
+pub fn part_materials_for(is_multirotor: bool) -> Vec<(PartKind, [f32; 4])> {
+    let body = if is_multirotor {
+        [0.28, 0.12, 1.0, 1.4]
+    } else {
+        [0.40, 0.05, 0.0, 1.0]
+    };
     vec![
-        (PartKind::Wing, [0.35, 48.0]),
-        (PartKind::Tail, [0.35, 48.0]),
-        (PartKind::Control, [0.35, 48.0]),
-        (PartKind::Body, [0.30, 40.0]),
-        (PartKind::Boom, [0.50, 70.0]),
-        (PartKind::Arm, [0.50, 70.0]),
-        (PartKind::Spar, [0.50, 70.0]),
-        (PartKind::Motor, [0.70, 90.0]),
-        (PartKind::Prop, [0.20, 30.0]),
-        (PartKind::Gear, [0.30, 40.0]),
-        (PartKind::Wheel, [0.05, 8.0]),
-        (PartKind::Rib, [0.10, 16.0]),
-        (PartKind::Former, [0.10, 16.0]),
-        (PartKind::Bay, [0.15, 20.0]),
+        (PartKind::Wing, [0.38, 0.05, 0.0, 1.0]),
+        (PartKind::Tail, [0.38, 0.05, 0.0, 1.0]),
+        (PartKind::Control, [0.38, 0.05, 0.0, 1.0]),
+        (PartKind::Body, body),
+        (PartKind::Arm, [0.26, 0.12, 1.0, 1.5]),
+        (PartKind::Boom, [0.26, 0.12, 1.0, 1.5]),
+        (PartKind::Spar, [0.26, 0.12, 1.0, 1.5]),
+        (PartKind::Canopy, [0.08, 0.05, 2.0, 1.0]),
+        (PartKind::Motor, [0.20, 0.88, 3.0, 1.8]),
+        (PartKind::Gear, [0.32, 0.65, 3.0, 1.2]),
+        (PartKind::Prop, [0.34, 0.08, 1.0, 2.0]),
+        (PartKind::Wheel, [0.88, 0.0, 4.0, 1.0]),
+        (PartKind::Rib, [0.78, 0.0, 4.0, 1.0]),
+        (PartKind::Former, [0.78, 0.0, 4.0, 1.0]),
+        (PartKind::Bay, [0.55, 0.10, 4.0, 1.0]),
+        (PartKind::Rotor, [0.25, 0.0, 4.0, 1.0]),
     ]
+}
+
+/// Varsayılan (sabit kanat / VTOL) malzeme tablosu.
+pub fn part_materials() -> Vec<(PartKind, [f32; 4])> {
+    part_materials_for(false)
 }
 
 /// Patlatılmış görünüm: parça türünün kayması (sahne yarıçapının oranı). Dış yüzey yukarı,
@@ -272,6 +306,7 @@ pub fn explode_offsets(scene_radius: f32) -> Vec<(PartKind, [f32; 3])> {
         (PartKind::Wing, up(0.30)),
         (PartKind::Tail, up(0.30)),
         (PartKind::Body, up(0.30)),
+        (PartKind::Canopy, up(0.42)),
         (PartKind::Control, [-0.12 * r, 0.0, 0.30 * r]),
         (PartKind::Gear, up(-0.22)),
         (PartKind::Wheel, up(-0.22)),
@@ -426,6 +461,7 @@ pub fn show(
                 t("ui.view.props_tip"),
             );
             toggle_chip(ui, &mut st.show_grid, t("ui.view.grid"), "");
+            toggle_chip(ui, &mut st.show_diagnostics, t("view3d.diag_toggle"), "");
             ui.separator();
             segmented(
                 ui,
@@ -587,6 +623,12 @@ pub fn show(
         ([0.80, 0.85, 0.94], [0.46, 0.44, 0.42])
     };
     let (bmin, bmax) = (st.scene.bounds_min, st.scene.bounds_max);
+    let sc_c_raw = st.scene.center();
+    let sc_c = if sc_c_raw.is_finite() {
+        sc_c_raw
+    } else {
+        Vec3::ZERO
+    };
     let sc_r = st.scene.radius();
     let (right, up) = st.cam.basis();
     let fill = (st.cam.back_dir() * 0.40 + right * 0.75 - up * 0.20).normalized();
@@ -600,7 +642,8 @@ pub fn show(
         fill_dir: [fill.x, fill.y, fill.z],
         sky,
         ground,
-        materials: part_materials(),
+        materials: part_materials_for(p.drone_type == DroneType::Multirotor),
+        scene_bounds: [sc_c.x, sc_c.y, sc_c.z, sc_r],
         offsets,
         shadow: [
             0.5 * (bmin.x + bmax.x),
@@ -684,18 +727,21 @@ pub fn show(
         callback: Arc::new(cb),
     });
 
-    // --- Üst katman: AG/NP işaretleri, eksen göstergesi, özet, ipucu ---
-    let to_screen = |w: Vec3| -> Option<Pos2> {
-        st.cam
-            .project(w, aspect)
-            .map(|(x, y)| {
-                Pos2::new(
-                    rect.left() + x * rect.width(),
-                    rect.top() + y * rect.height(),
-                )
-            })
-            .filter(|p| rect.expand(20.0).contains(*p))
+    // --- Üst katman: teşhis, AG/NP işaretleri, eksen göstergesi, özet, ipucu ---
+    let to_screen = |w: Vec3| -> Option<Pos2> { project_to_screen(&st.cam, rect, aspect, w, 20.0) };
+    let to_screen_wide = |w: Vec3| -> Option<Pos2> {
+        project_to_screen(&st.cam, rect, aspect, w, rect.width().max(rect.height()))
     };
+    if st.show_diagnostics {
+        draw_diagnostics_3d(
+            &painter,
+            rect,
+            &st.diagnostics,
+            tk,
+            &to_screen,
+            &to_screen_wide,
+        );
+    }
     if st.show_cg {
         if let Some(cg) = st.scene.cg.and_then(to_screen) {
             draw_cg(&painter, cg, tk);
@@ -719,6 +765,15 @@ pub fn show(
         }
     }
     draw_axes(&painter, rect, &st.cam, tk);
+    if st.show_diagnostics {
+        draw_diagnostics_legend(
+            &painter,
+            rect,
+            tk,
+            diag_palette(tk),
+            st.diagnostics.cg_np_band.map(|b| b.status),
+        );
+    }
     let summary = summary_text(p, m, &st.scene);
     let galley = painter.layout_no_wrap(summary, egui::FontId::proportional(font::BODY), tk.text);
     let chip = Rect::from_min_size(
@@ -750,6 +805,338 @@ pub fn show(
             egui::FontId::proportional(font::BODY),
             tk.text_weak,
         );
+    }
+}
+
+fn project_to_screen(
+    cam: &OrbitCamera,
+    rect: Rect,
+    aspect: f32,
+    w: Vec3,
+    margin: f32,
+) -> Option<Pos2> {
+    if !w.is_finite() {
+        return None;
+    }
+    let (x, y) = cam.project(w, aspect)?;
+    let p = Pos2::new(
+        rect.left() + x * rect.width(),
+        rect.top() + y * rect.height(),
+    );
+    (p.x.is_finite() && p.y.is_finite() && rect.expand(margin).contains(p)).then_some(p)
+}
+
+#[derive(Clone, Copy)]
+struct DiagPalette {
+    thrust: Color32,
+    clearance: Color32,
+    canopy: Color32,
+}
+
+fn diag_palette(tk: &Tokens) -> DiagPalette {
+    DiagPalette {
+        thrust: if tk.dark {
+            Color32::from_rgb(56, 214, 172)
+        } else {
+            Color32::from_rgb(12, 148, 118)
+        },
+        clearance: if tk.dark {
+            Color32::from_rgb(72, 200, 224)
+        } else {
+            Color32::from_rgb(14, 132, 156)
+        },
+        canopy: if tk.dark {
+            Color32::from_rgb(44, 62, 86)
+        } else {
+            Color32::from_rgb(38, 56, 82)
+        },
+    }
+}
+
+fn margin_status_color(status: geom3d::StaticMarginStatus, tk: &Tokens) -> Color32 {
+    match status {
+        geom3d::StaticMarginStatus::Stable => tk.success,
+        geom3d::StaticMarginStatus::Marginal => tk.warning,
+        geom3d::StaticMarginStatus::Unstable => tk.danger,
+    }
+}
+
+fn draw_diagnostics_3d(
+    p: &egui::Painter,
+    rect: Rect,
+    diag: &geom3d::Diagnostics3d,
+    tk: &Tokens,
+    to_screen: &dyn Fn(Vec3) -> Option<Pos2>,
+    to_screen_wide: &dyn Fn(Vec3) -> Option<Pos2>,
+) {
+    let pal = diag_palette(tk);
+    draw_cg_np_band(p, diag.cg_np_band.as_ref(), tk, to_screen_wide);
+    draw_clearance_rings(
+        p,
+        rect,
+        &diag.clearance_rings,
+        tk,
+        pal,
+        to_screen,
+        to_screen_wide,
+    );
+    draw_thrust_arrows(p, &diag.thrust_arrows, pal.thrust, to_screen_wide);
+}
+
+fn draw_thrust_arrows(
+    p: &egui::Painter,
+    arrows: &[geom3d::ThrustArrow3d],
+    col: Color32,
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+) {
+    for arr in arrows {
+        if !(arr.origin.is_finite()
+            && arr.direction.is_finite()
+            && arr.length.is_finite()
+            && arr.length > 0.0)
+        {
+            continue;
+        }
+        let dir = arr.direction.normalized();
+        if dir == Vec3::ZERO {
+            continue;
+        }
+        let tip = arr.origin + dir * arr.length;
+        let (Some(p0), Some(p1)) = (project(arr.origin), project(tip)) else {
+            continue;
+        };
+        p.line_segment([p0, p1], Stroke::new(2.6, col));
+        p.circle_filled(p0, 2.5, col);
+        let d2 = p1 - p0;
+        let len2 = d2.length();
+        if len2.is_finite() && len2 > 6.0 {
+            let u = d2 / len2;
+            let perp = vec2(-u.y, u.x);
+            let head_len = (len2 * 0.28).clamp(7.0, 13.0);
+            let head_w = head_len * 0.48;
+            let base = p1 - u * head_len;
+            p.add(egui::Shape::convex_polygon(
+                vec![p1, base + perp * head_w, base - perp * head_w],
+                col,
+                Stroke::NONE,
+            ));
+        } else {
+            p.circle_filled(p1, 3.5, col);
+        }
+    }
+}
+
+fn draw_clearance_rings(
+    p: &egui::Painter,
+    rect: Rect,
+    rings: &[geom3d::ClearanceRing3d],
+    tk: &Tokens,
+    pal: DiagPalette,
+    to_screen: &dyn Fn(Vec3) -> Option<Pos2>,
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+) {
+    const SEGS: usize = 48;
+    let mut placed_badges: Vec<Rect> = Vec::new();
+    for ring in rings {
+        if !(ring.center.is_finite()
+            && ring.normal.is_finite()
+            && ring.radius.is_finite()
+            && ring.radius > 0.0)
+        {
+            continue;
+        }
+        let n = ring.normal.normalized();
+        if n == Vec3::ZERO {
+            continue;
+        }
+        let ref_axis = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let u = n.cross(ref_axis).normalized();
+        let v = n.cross(u).normalized();
+        let (col, width) = if ring.warning {
+            let c = if ring.clearance_mm.is_some_and(|d| d <= 0.0) {
+                tk.danger
+            } else {
+                tk.warning
+            };
+            (c, 2.2)
+        } else {
+            (pal.clearance.gamma_multiply(0.85), 1.6)
+        };
+        let mut pts: [Option<Pos2>; SEGS] = [None; SEGS];
+        for (i, slot) in pts.iter_mut().enumerate() {
+            let theta = std::f32::consts::TAU * (i as f32) / (SEGS as f32);
+            let w = ring.center + (u * theta.cos() + v * theta.sin()) * ring.radius;
+            *slot = project(w);
+        }
+        for i in 0..SEGS {
+            if let (Some(a), Some(b)) = (pts[i], pts[(i + 1) % SEGS]) {
+                p.line_segment([a, b], Stroke::new(width, col));
+            }
+        }
+        if ring.warning {
+            if let Some(d) = ring.clearance_mm.filter(|v| v.is_finite()) {
+                let anchor = to_screen(ring.center)
+                    .or_else(|| pts.iter().flatten().copied().find(|q| rect.contains(*q)));
+                if let Some(a) = anchor {
+                    draw_clearance_warning_badge(p, rect, a, d, tk, col, &mut placed_badges);
+                }
+            }
+        }
+    }
+}
+
+fn draw_clearance_warning_badge(
+    p: &egui::Painter,
+    rect: Rect,
+    anchor: Pos2,
+    clearance_mm: f32,
+    tk: &Tokens,
+    col: Color32,
+    placed_badges: &mut Vec<Rect>,
+) {
+    let disp_mm = if clearance_mm.abs() < 0.5 {
+        0.0
+    } else {
+        clearance_mm
+    };
+    let text = tf("view3d.diag_clearance_warn", &[format!("{disp_mm:.0}")]);
+    let galley = p.layout_no_wrap(text, egui::FontId::proportional(font::CAPTION), col);
+    let pad = vec2(6.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let bounds = rect.shrink(space::XS);
+    if bounds.width() < size.x || bounds.height() < size.y {
+        return;
+    }
+    let min_x = (anchor.x - size.x * 0.5).clamp(bounds.left(), bounds.right() - size.x);
+    let mut min_y = (anchor.y - size.y - 10.0).clamp(bounds.top(), bounds.bottom() - size.y);
+    let mut badge_rect = Rect::from_min_size(Pos2::new(min_x, min_y), size);
+    for prev in placed_badges.iter() {
+        if badge_rect.intersects(*prev) {
+            min_y = (prev.bottom() + 3.0).clamp(bounds.top(), bounds.bottom() - size.y);
+            badge_rect = Rect::from_min_size(Pos2::new(min_x, min_y), size);
+        }
+    }
+    let fill = if col == tk.danger {
+        tk.danger_soft
+    } else {
+        tk.warning_soft
+    };
+    p.rect_filled(badge_rect, theme::corner(radius::S), fill);
+    p.rect_stroke(
+        badge_rect,
+        theme::corner(radius::S),
+        Stroke::new(1.0, col),
+        egui::StrokeKind::Inside,
+    );
+    p.galley(badge_rect.min + pad, galley, col);
+    placed_badges.push(badge_rect);
+}
+
+fn draw_cg_np_band(
+    p: &egui::Painter,
+    band: Option<&geom3d::CgNpBand3d>,
+    tk: &Tokens,
+    project: &dyn Fn(Vec3) -> Option<Pos2>,
+) {
+    let Some(band) = band else {
+        return;
+    };
+    if !(band.cg.is_finite()
+        && band.np.is_finite()
+        && band.target_aft.is_finite()
+        && band.target_fwd.is_finite()
+        && band.static_margin_pct.is_finite())
+    {
+        return;
+    }
+    if let (Some(a), Some(f)) = (project(band.target_aft), project(band.target_fwd)) {
+        p.line_segment([a, f], Stroke::new(6.0, tk.success.gamma_multiply(0.35)));
+        p.line_segment([a, f], Stroke::new(2.0, tk.success));
+        let d = f - a;
+        let dl = d.length();
+        if dl.is_finite() && dl > 1.0 {
+            let perp = vec2(-d.y, d.x) / dl * 5.0;
+            p.line_segment([a - perp, a + perp], Stroke::new(1.8, tk.success));
+            p.line_segment([f - perp, f + perp], Stroke::new(1.8, tk.success));
+        }
+    }
+    if let (Some(cg), Some(np)) = (project(band.cg), project(band.np)) {
+        let status_col = margin_status_color(band.status, tk);
+        p.line_segment([cg, np], Stroke::new(3.2, status_col));
+        p.circle_filled(cg, 3.5, status_col);
+        p.circle_filled(np, 3.5, status_col);
+    }
+}
+
+fn draw_diagnostics_legend(
+    p: &egui::Painter,
+    rect: Rect,
+    tk: &Tokens,
+    pal: DiagPalette,
+    band_status: Option<geom3d::StaticMarginStatus>,
+) {
+    let cg_np_col = band_status.map_or(tk.success, |s| margin_status_color(s, tk));
+    let items: [(&str, Color32, bool); 4] = [
+        (t("view3d.diag_thrust"), pal.thrust, false),
+        (t("view3d.diag_clearance"), pal.clearance, false),
+        (t("view3d.diag_cg_np"), cg_np_col, false),
+        (t("view3d.mat_canopy"), pal.canopy, true),
+    ];
+    let font_id = egui::FontId::proportional(font::CAPTION);
+    let mut galleys = Vec::with_capacity(items.len());
+    let mut max_w = 0.0_f32;
+    let mut row_h = 0.0_f32;
+    for (label, col, is_box) in items {
+        let g = p.layout_no_wrap(label.to_owned(), font_id.clone(), tk.text);
+        max_w = max_w.max(g.size().x);
+        row_h = row_h.max(g.size().y);
+        galleys.push((g, col, is_box));
+    }
+    let swatch_w = 14.0;
+    let gap = 7.0;
+    let pad_x = space::S + 2.0;
+    let pad_y = 6.0;
+    let row_gap = 3.0;
+    let box_w = pad_x * 2.0 + swatch_w + gap + max_w;
+    let box_h = pad_y * 2.0 + galleys.len() as f32 * row_h + (galleys.len() - 1) as f32 * row_gap;
+    if rect.width() < box_w + space::S * 2.0 || rect.height() < box_h + space::S * 2.0 {
+        return;
+    }
+    let box_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - space::S - box_w, rect.top() + space::S),
+        vec2(box_w, box_h),
+    );
+    p.rect_filled(
+        box_rect,
+        theme::corner(radius::M),
+        tk.surface.gamma_multiply(0.92),
+    );
+    p.rect_stroke(
+        box_rect,
+        theme::corner(radius::M),
+        Stroke::new(1.0, tk.border),
+        egui::StrokeKind::Inside,
+    );
+    for (i, (g, col, is_box)) in galleys.into_iter().enumerate() {
+        let y = box_rect.top() + pad_y + i as f32 * (row_h + row_gap);
+        let cy = y + row_h * 0.5;
+        let sx = box_rect.left() + pad_x;
+        if is_box {
+            let sw = Rect::from_min_size(Pos2::new(sx + 2.0, cy - 4.5), vec2(10.0, 9.0));
+            p.rect_filled(sw, 2.0, col);
+            p.rect_stroke(
+                sw,
+                2.0,
+                Stroke::new(1.0, tk.border_strong),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            p.line_segment(
+                [Pos2::new(sx, cy), Pos2::new(sx + swatch_w, cy)],
+                Stroke::new(2.5, col),
+            );
+        }
+        p.galley(Pos2::new(sx + swatch_w + gap, y), g, tk.text);
     }
 }
 
@@ -952,11 +1339,7 @@ mod tests {
                 k,
                 PartKind::Rib | PartKind::Spar | PartKind::Former | PartKind::Bay
             )));
-            assert!(
-                solid
-                    .iter()
-                    .all(|(k, c)| *k == PartKind::Rotor || c[3] == 1.0)
-            );
+            assert!(solid.iter().all(|(k, c)| k.translucent() || c[3] == 1.0));
             for style in [DisplayStyle::Structure, DisplayStyle::Exploded] {
                 let v = part_colors(tk, style);
                 for k in [
@@ -972,6 +1355,10 @@ mod tests {
             }
             // Her çizilen türün bir malzemesi var.
             let mats = part_materials();
+            assert!(mats.iter().any(|(k, _)| *k == PartKind::Canopy));
+            for k in PartKind::ALL {
+                assert!(mats.iter().any(|(q, _)| *q == k), "malzeme eksik: {k:?}");
+            }
             for (k, _) in part_colors(tk, DisplayStyle::Structure) {
                 assert!(
                     k == PartKind::Rotor || mats.iter().any(|(q, _)| *q == k),
@@ -982,6 +1369,10 @@ mod tests {
         assert_eq!(DisplayStyle::default(), DisplayStyle::Solid);
         let off = explode_offsets(1.0);
         assert!(off.iter().any(|(k, o)| *k == PartKind::Wing && o[2] > 0.0));
+        assert!(
+            off.iter()
+                .any(|(k, o)| *k == PartKind::Canopy && o[2] > 0.0)
+        );
         assert!(!off.iter().any(|(k, _)| *k == PartKind::Rib));
     }
 
@@ -1003,6 +1394,31 @@ mod tests {
                     .show(ui, |ui| show(ui, &mut st, &p, &m, None, None, |_| {}));
             });
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn diagnostics_toggle_renders_headless_for_all_types() {
+        for dt in DroneType::ALL {
+            let (p, m) = eval(dt);
+            let mut st = ViewportState::default();
+            assert!(!st.show_diagnostics);
+            st.show_diagnostics = true;
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .show(ui, |ui| show(ui, &mut st, &p, &m, None, None, |_| {}));
+            });
+            out.textures_delta.clear();
+            assert!(!st.diagnostics.thrust_arrows.is_empty(), "{dt:?}");
+            assert!(!st.diagnostics.clearance_rings.is_empty(), "{dt:?}");
+            if dt == DroneType::Multirotor {
+                assert!(st.diagnostics.cg_np_band.is_none());
+            } else {
+                assert!(st.diagnostics.cg_np_band.is_some(), "{dt:?}");
+            }
         }
     }
 }

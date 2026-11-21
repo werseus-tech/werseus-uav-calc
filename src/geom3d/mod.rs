@@ -13,5 +13,8 @@ pub mod structure;
 pub use aircraft::{AircraftSpec, ControlPart, Part, PartKind, RotorPart, Scene, WheelSpec, build};
 pub use math::{Mat4, Vec3};
 pub use mesh::Mesh;
-pub use spec::{PusherClearance3d, ViewOptions, check_pusher_clearance, from_project};
+pub use spec::{
+    CgNpBand3d, ClearanceRing3d, Diagnostics3d, PusherClearance3d, StaticMarginStatus,
+    ThrustArrow3d, ViewOptions, build_diagnostics, check_pusher_clearance, from_project,
+};
 pub use structure::ControlRole;

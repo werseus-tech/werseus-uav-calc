@@ -33,6 +33,12 @@ pub const FREECAD_DOWNLOAD_URL: &str = "https://www.freecad.org/downloads.php";
 pub enum PartId {
     Wing,
     WingSpar,
+    Aileron,
+    Elevator,
+    Rudder,
+    Elevon,
+    Ruddervator,
+    Flap,
     TailHorizontal,
     TailVertical,
     TailVTail,
@@ -44,6 +50,8 @@ pub enum PartId {
     LiftMotorMount,
     MrArm,
     MrPlate,
+    MrPlateTop,
+    MrStandoff,
     MrMotorMount,
     LandingGear,
 }
@@ -54,6 +62,12 @@ impl PartId {
         match self {
             PartId::Wing => "wing",
             PartId::WingSpar => "wing_spar",
+            PartId::Aileron => "aileron",
+            PartId::Elevator => "elevator",
+            PartId::Rudder => "rudder",
+            PartId::Elevon => "elevon",
+            PartId::Ruddervator => "ruddervator",
+            PartId::Flap => "flap",
             PartId::TailHorizontal => "tail_h",
             PartId::TailVertical => "tail_v",
             PartId::TailVTail => "tail_vtail",
@@ -65,6 +79,8 @@ impl PartId {
             PartId::LiftMotorMount => "lift_motor_mount",
             PartId::MrArm => "mr_arm",
             PartId::MrPlate => "mr_plate",
+            PartId::MrPlateTop => "mr_plate_top",
+            PartId::MrStandoff => "mr_standoff",
             PartId::MrMotorMount => "mr_motor_mount",
             PartId::LandingGear => "landing_gear",
         }
@@ -76,6 +92,12 @@ impl PartId {
         match self {
             PartId::Wing => t("out.part.wing"),
             PartId::WingSpar => t("out.part.wing_spar"),
+            PartId::Aileron => t("cad.part_aileron"),
+            PartId::Elevator => t("cad.part_elevator"),
+            PartId::Rudder => t("cad.part_rudder"),
+            PartId::Elevon => t("cad.part_elevon"),
+            PartId::Ruddervator => t("cad.part_ruddervator"),
+            PartId::Flap => t("cad.part_flap"),
             PartId::TailHorizontal => t("out.part.tail_h"),
             PartId::TailVertical => t("out.part.tail_v"),
             PartId::TailVTail => t("out.part.tail_vtail"),
@@ -87,6 +109,8 @@ impl PartId {
             PartId::LiftMotorMount => t("out.part.lift_motor_mount"),
             PartId::MrArm => t("out.part.mr_arm"),
             PartId::MrPlate => t("out.part.mr_plate"),
+            PartId::MrPlateTop => t("cad.part_mr_plate_top"),
+            PartId::MrStandoff => t("cad.part_mr_standoff"),
             PartId::MrMotorMount => t("out.part.mr_motor_mount"),
             PartId::LandingGear => t("out.part.landing_gear"),
         }
@@ -96,6 +120,12 @@ impl PartId {
     fn main_object(self, part_name: &str) -> String {
         match self {
             PartId::Wing => "WingSolid".into(),
+            PartId::Aileron
+            | PartId::Elevator
+            | PartId::Rudder
+            | PartId::Elevon
+            | PartId::Ruddervator
+            | PartId::Flap => "ControlSurfaceSolid".into(),
             PartId::TailHorizontal | PartId::TailVertical | PartId::TailVTail | PartId::Winglet => {
                 "TailSolid".into()
             }
@@ -106,7 +136,10 @@ impl PartId {
 
     /// Karbon boru mu (kütle karbon yoğunluğuyla)?
     pub fn is_tube(self) -> bool {
-        matches!(self, PartId::WingSpar | PartId::VtolBoom)
+        matches!(
+            self,
+            PartId::WingSpar | PartId::VtolBoom | PartId::MrStandoff
+        )
     }
 }
 
@@ -117,20 +150,23 @@ pub fn mirror_object_name(main: &str) -> String {
 
 /// Drone türüne göre sunulan parçalar (sıralı).
 pub fn available_parts(p: &Project) -> Vec<PartId> {
+    let controls = super::layout::active_control_surfaces_for_project(p);
+    let mut cs_ids: Vec<PartId> = controls.iter().map(|c| c.part_id).collect();
     match p.drone_type {
         DroneType::Multirotor => vec![
             PartId::MrPlate,
+            PartId::MrPlateTop,
             PartId::MrArm,
+            PartId::MrStandoff,
             PartId::MrMotorMount,
             PartId::LandingGear,
         ],
-        DroneType::FlyingWing => vec![
-            PartId::Wing,
-            PartId::WingSpar,
-            PartId::Winglet,
-            PartId::Fuselage,
-            PartId::MotorMount,
-        ],
+        DroneType::FlyingWing => {
+            let mut v = vec![PartId::Wing, PartId::WingSpar];
+            v.append(&mut cs_ids);
+            v.extend([PartId::Winglet, PartId::Fuselage, PartId::MotorMount]);
+            v
+        }
         dt => {
             let tail = match p.tail_kind {
                 TailKind::VTail => vec![PartId::TailVTail],
@@ -139,6 +175,7 @@ pub fn available_parts(p: &Project) -> Vec<PartId> {
             };
             let mut v = vec![PartId::Wing, PartId::WingSpar];
             v.extend(tail);
+            v.append(&mut cs_ids);
             v.extend([PartId::Fuselage, PartId::MotorMount]);
             if dt == DroneType::VtolQuadplane {
                 v.extend([
@@ -188,9 +225,20 @@ impl Selection {
 pub fn part_quantity(id: PartId, p: &Project) -> u32 {
     match id {
         PartId::Wing | PartId::TailHorizontal | PartId::TailVTail | PartId::Winglet => 2,
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => super::layout::active_control_surfaces_for_project(p)
+            .into_iter()
+            .find(|c| c.part_id == id)
+            .map(|c| c.qty())
+            .unwrap_or(0),
         PartId::WingSpar | PartId::VtolBoom | PartId::BoomWingClamp => 2,
         PartId::LiftMotorMount => 4,
         PartId::MrArm | PartId::MrMotorMount => p.mr_arm_count.max(1),
+        PartId::MrStandoff => p.mr_arm_count.max(3),
         PartId::LandingGear => 2,
         _ => 1,
     }
@@ -592,6 +640,42 @@ fn plan_part_with(id: PartId, p: &Project, lay: &Layout, out_dir: &Path) -> Part
             lay.mr_plate.name.clone(),
             generate_multirotor_plate_script(&lay.mr_plate, &opts),
         ),
+        PartId::MrPlateTop => (
+            lay.mr_plate_top.name.clone(),
+            generate_multirotor_plate_script(&lay.mr_plate_top, &opts),
+        ),
+        PartId::MrStandoff => (
+            lay.mr_standoff.name.clone(),
+            generate_tube_script(&lay.mr_standoff, &opts),
+        ),
+        PartId::Aileron
+        | PartId::Elevator
+        | PartId::Rudder
+        | PartId::Elevon
+        | PartId::Ruddervator
+        | PartId::Flap => {
+            let cs = lay.control_surface(id).cloned().unwrap_or_else(|| {
+                super::freecad::ControlSurfaceCadParams {
+                    name: format!("{}_{}", sanitize_ident(&p.name), id.key()),
+                    surface_geom: lay.wing.geom(),
+                    parent_span_mm: lay.wing.half_span_mm,
+                    z_a_mm: (lay.wing.half_span_mm * 0.5).max(10.0),
+                    z_b_mm: (lay.wing.half_span_mm * 0.9).max(40.0),
+                    gap_z_mm: 0.5,
+                    chord_frac: 0.25,
+                    hinge_bevel_deg: 45.0,
+                    sweep_le_deg: lay.wing.sweep_le_deg,
+                    dihedral_deg: lay.wing.dihedral_deg,
+                    twist_deg: lay.wing.twist_deg,
+                    mirrored_pair: id != PartId::Rudder,
+                    parent_profile: lay.wing.root_profile.clone(),
+                }
+            });
+            (
+                cs.name.clone(),
+                super::freecad::generate_control_surface_script(&cs, &opts),
+            )
+        }
         PartId::LandingGear => (
             lay.leg.name.clone(),
             generate_landing_leg_script(&lay.leg, &opts),
@@ -1106,6 +1190,9 @@ except Exception as e:
 /// `isInside` + `distToShape` ile yapılır: bir nokta HEM A'nın HEM B'nin malzemesi içindeyse
 /// ve iki yüzeye de `depth_min`'den uzaksa gerçek girişim kanıtıdır. Örnekleme derinlikleri
 /// `depth_min`'den büyük başladığı için çakışık yüzeylerde böyle nokta oluşmaz.
+/// Örnekler, bölgedeki üçgen merkezlerine ek olarak diğer parçanın yüzeyine yakın bantta
+/// (yuva, delik, temas) yoğunlaştırılır; OCC'nin "ON" sonucu (şişmiş B-rep toleransı) üçgen
+/// ağı paritesiyle çözülür, böylece toleransı bozuk bir gövdede de yuvadaki ince girişim kaçmaz.
 const PY_PROBE: &str = r#"
 import numpy as np
 PROBE_DEPTHS = [0.08, 0.2, 0.5, 1.5, 5.0]
@@ -1163,24 +1250,100 @@ def _inside_mesh(Q, tri):
         res[i] = (np.count_nonzero(hit & (xh > q[0])) % 2) == 1
     return res
 
-def _probe_from(src, src_key, shapes, keys, region, thr):
-    """src yuzeyinden ice orneklenen noktalar; hem sa hem sb icinde ve derinde olanlar kanittir."""
-    sa, sb = shapes
+PROBE_NEAR_N = 400
+PROBE_NEAR_H = 1.5
+_SMP = {}
+
+def _samples(shape, key):
+    # Yuzeyde alanla orantili, tohumu sabit ornek noktalari (uzun ince ucgenler de kapsanir):
+    # (noktalar, birim normaller). Ucgen agirlik merkezi tek basina yetmez; duz (ruled) loftta
+    # bir ucgen bolgenin disina tasabilir.
+    if key in _SMP:
+        return _SMP[key]
+    a, b, c = _tris(shape, key)
+    out = (np.zeros((0, 3)), np.zeros((0, 3)))
+    if len(a):
+        nrm = np.cross(b - a, c - a)
+        ln = np.linalg.norm(nrm, axis=1)
+        ok = ln > 1e-12
+        a, b, c, nrm, ln = a[ok], b[ok], c[ok], nrm[ok], ln[ok]
+        if len(a):
+            cnt = np.clip(np.ceil(0.5 * ln / (PROBE_NEAR_H * PROBE_NEAR_H)), 1, 4000).astype(int)
+            idx = np.repeat(np.arange(len(a)), cnt)
+            rng = np.random.default_rng(20261121)
+            u = rng.random(len(idx)); v = rng.random(len(idx))
+            fl = u + v > 1.0
+            u[fl] = 1.0 - u[fl]; v[fl] = 1.0 - v[fl]
+            P = a[idx] + u[:, None] * (b[idx] - a[idx]) + v[:, None] * (c[idx] - a[idx])
+            out = (P, (nrm / ln[:, None])[idx])
+    _SMP[key] = out
+    return out
+
+def _in_box(P, region):
+    lo = np.array([region.XMin, region.YMin, region.ZMin]); hi = np.array([region.XMax, region.YMax, region.ZMax])
+    return np.all(P >= lo, axis=1) & np.all(P <= hi, axis=1)
+
+def _near(P, Q, h):
+    # P noktalarindan Q kumesine yaklasik h..2h icinde olanlar (voksel ozeti, vektorel).
+    m = np.zeros(len(P), dtype=bool)
+    if len(P) == 0 or len(Q) == 0:
+        return m
+    o = np.minimum(P.min(axis=0), Q.min(axis=0)) - 2.0 * h
+    def key(I):
+        return (I[:, 0] * 2097152 + I[:, 1]) * 2097152 + I[:, 2]
+    qk = np.unique(key(np.floor((Q - o) / h).astype(np.int64)))
+    pi = np.floor((P - o) / h).astype(np.int64)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                m |= np.isin(key(pi + np.array([dx, dy, dz], dtype=np.int64)), qk)
+    return m
+
+def _probe_points(src, src_key, other, other_key, region):
+    """Ornek noktalar: bolgedeki ucgen merkezlerinden esit aralikli PROBE_N tane, arti diger
+    parcanin yuzeyine yakin (temas/yuva/delik bandi) yogun orneklerden PROBE_NEAR_N tane.
+    Ince kabuk-kabuk girisimleri yalniz bu yakinlik bandinda olusur."""
     a, b, c = _tris(src, src_key)
     if len(a) == 0:
-        return 0, 0, 0.0
+        return np.zeros((0, 3)), np.zeros((0, 3))
     cen = (a + b + c) / 3.0
     nrm = np.cross(b - a, c - a)
     ln = np.linalg.norm(nrm, axis=1)
-    lo = np.array([region.XMin, region.YMin, region.ZMin]); hi = np.array([region.XMax, region.YMax, region.ZMax])
-    sel = (ln > 1e-12) & np.all(cen >= lo, axis=1) & np.all(cen <= hi, axis=1)
+    sel = (ln > 1e-12) & _in_box(cen, region)
     cen = cen[sel]; nrm = nrm[sel] / ln[sel][:, None]
-    if len(cen) == 0:
-        return 0, 0, 0.0
     if len(cen) > PROBE_N:
         idx = np.linspace(0, len(cen) - 1, PROBE_N).astype(int)
         cen = cen[idx]; nrm = nrm[idx]
-    src_tri = (a, b, c)
+    P, N = _samples(src, src_key)
+    Q, _n = _samples(other, other_key)
+    ps = _in_box(P, region); qs = _in_box(Q, region)
+    P = P[ps]; N = N[ps]
+    m = _near(P, Q[qs], PROBE_NEAR_H)
+    P = P[m]; N = N[m]
+    if len(P) > PROBE_NEAR_N:
+        idx = np.linspace(0, len(P) - 1, PROBE_NEAR_N).astype(int)
+        P = P[idx]; N = N[idx]
+    return np.vstack([cen, P]), np.vstack([nrm, N])
+
+def _occ_inside(sh, v, tri):
+    # OCC siniflandiricisi IN derse guvenilir. ON ise yuzeyden uzakta da donebilir: boolean
+    # sonrasi sisirilmis kose/kenar toleransi (lofted kabukta onlarca mm) o bolgedeki her noktayi
+    # ON yapar. Bu durumda karar ucgen agindaki parite ile verilir; cagiran ayrica kesin sinira
+    # uzakligi (distToShape > depth_min) ister, sapma (0.05) bu esigi asmaz.
+    if sh.isInside(v, 1e-7, False):
+        return True
+    if not sh.isInside(v, 1e-7, True):
+        return False
+    return bool(_inside_mesh(np.array([[v.x, v.y, v.z]]), tri)[0])
+
+def _probe_from(src, src_key, shapes, keys, region, thr):
+    """src yuzeyinden ice orneklenen noktalar; hem sa hem sb icinde ve derinde olanlar kanittir."""
+    sa, sb = shapes
+    other, other_key = (sb, keys[1]) if src_key == keys[0] else (sa, keys[0])
+    cen, nrm = _probe_points(src, src_key, other, other_key, region)
+    if len(cen) == 0:
+        return 0, 0, 0.0
+    src_tri = _tris(src, src_key)
     e0 = PROBE_DEPTHS[0]
     sgn = np.where(_inside_mesh(cen - nrm * e0, src_tri), -1.0, 1.0)
     tri_ab = [_tris(sh, k) for sh, k in zip(shapes, keys)]
@@ -1198,7 +1361,7 @@ def _probe_from(src, src_key, shapes, keys, region, thr):
     hits = 0; dmax = 0.0
     for e, q in cands[:PROBE_CONFIRM]:
         v = FreeCAD.Vector(float(q[0]), float(q[1]), float(q[2]))
-        if sa.isInside(v, 1e-7, False) and sb.isInside(v, 1e-7, False):
+        if _occ_inside(sa, v, tri_ab[0]) and _occ_inside(sb, v, tri_ab[1]):
             pv = Part.Vertex(v)
             d = min(_bnd(sa).distToShape(pv)[0], _bnd(sb).distToShape(pv)[0])
             dmax = max(dmax, d)
@@ -1234,7 +1397,7 @@ def _probe_common_exact(cf, sa, sb, thr):
                 v = FreeCAD.Vector(float(q[0]), float(q[1]), float(q[2]))
                 if not cf.isInside(v, 1e-7, False):
                     continue
-                if sa.isInside(v, 1e-7, False) and sb.isInside(v, 1e-7, False):
+                if _occ_inside(sa, v, _tris(sa, id(sa))) and _occ_inside(sb, v, _tris(sb, id(sb))):
                     pv = Part.Vertex(v)
                     d = min(_bnd(sa).distToShape(pv)[0], _bnd(sb).distToShape(pv)[0])
                     dmax = max(dmax, d)
@@ -1340,7 +1503,9 @@ pub fn mass_check(p: &Project, m: &Model, results: &[PartResult]) -> MassCheck {
         let rho = part_material(r.id, p).1;
         let kg = mass_g_from_volume(r.volume_mm3, rho).unwrap_or(0.0) / 1000.0 * r.qty as f64;
         match r.id {
-            PartId::Wing | PartId::WingSpar => wing += kg,
+            PartId::Wing | PartId::WingSpar | PartId::Aileron | PartId::Elevon | PartId::Flap => {
+                wing += kg
+            }
             _ => other += kg,
         }
     }
@@ -2217,11 +2382,12 @@ mod tests {
     #[test]
     fn multirotor_mass_goes_to_frame() {
         let (mut p, m) = fx(DroneType::Multirotor);
-        let rho = p.rho_mat;
+        let n_parts = available_parts(&p).len() as f64;
         let res: Vec<PartResult> = fake_results(&p, &m, 1.0)
             .into_iter()
             .map(|mut r| {
-                r.volume_mm3 = p.mr_m_frame / (r.qty as f64 * 4.0) / (1e-9 * rho);
+                let rho = part_material(r.id, &p).1;
+                r.volume_mm3 = p.mr_m_frame / (r.qty as f64 * n_parts) / (1e-9 * rho);
                 r
             })
             .collect();
@@ -2232,6 +2398,78 @@ mod tests {
         apply_mass_to_project(&mut p, &mc).unwrap();
         assert!((p.mr_m_frame - mc.cad_other_kg).abs() < 1e-12);
         assert_eq!(p.m_fuse_tail, before_ft);
+    }
+
+    #[test]
+    fn available_parts_and_qty_follow_control_surfaces_and_mr_stack() {
+        let (mut p, _) = fx(DroneType::FixedWingConventional);
+        let parts = available_parts(&p);
+        assert!(parts.contains(&PartId::Aileron));
+        assert!(parts.contains(&PartId::Elevator));
+        assert!(parts.contains(&PartId::Rudder));
+        assert!(!parts.contains(&PartId::Elevon));
+        assert_eq!(part_quantity(PartId::Aileron, &p), 2);
+        assert_eq!(part_quantity(PartId::Rudder, &p), 1);
+
+        // Single-side custom aileron produces quantity 1
+        p.control_surfaces = vec![crate::control_surface::ControlSurfaceSpec {
+            kind: crate::control_surface::ControlSurfaceKind::Aileron,
+            side: crate::control_surface::ControlSurfaceSide::Left,
+            chord_frac: 0.25,
+            span_start: 0.50,
+            span_end: 0.90,
+            hinge_bevel_deg: 45.0,
+            max_deflection_deg: 20.0,
+        }];
+        let custom_parts = available_parts(&p);
+        assert!(custom_parts.contains(&PartId::Aileron));
+        assert_eq!(part_quantity(PartId::Aileron, &p), 1);
+
+        let (mp, _) = fx(DroneType::Multirotor);
+        let mparts = available_parts(&mp);
+        assert!(mparts.contains(&PartId::MrPlate));
+        assert!(mparts.contains(&PartId::MrPlateTop));
+        assert!(mparts.contains(&PartId::MrStandoff));
+        assert_eq!(part_quantity(PartId::MrPlateTop, &mp), 1);
+        assert_eq!(
+            part_quantity(PartId::MrStandoff, &mp),
+            mp.mr_arm_count.max(3)
+        );
+        assert!(PartId::MrStandoff.is_tube());
+    }
+
+    #[test]
+    fn control_surface_mass_check_routes_wing_vs_tail_surfaces() {
+        let (p, m) = fx(DroneType::FixedWingConventional);
+        let dir = std::env::temp_dir().join("werseus_cs_mass");
+        let aileron = plan_part(PartId::Aileron, &p, &m, &dir);
+        let rudder = plan_part(PartId::Rudder, &p, &m, &dir);
+        let vol = 10_000.0;
+        let expected_aileron_kg =
+            vol * 1e-9 * part_material(PartId::Aileron, &p).1 * aileron.qty as f64;
+        let expected_rudder_kg =
+            vol * 1e-9 * part_material(PartId::Rudder, &p).1 * rudder.qty as f64;
+        let res = vec![
+            PartResult {
+                id: PartId::Aileron,
+                stem: aileron.stem,
+                main_object: aileron.main_object,
+                qty: aileron.qty,
+                volume_mm3: vol,
+                fcstd_file: String::new(),
+            },
+            PartResult {
+                id: PartId::Rudder,
+                stem: rudder.stem,
+                main_object: rudder.main_object,
+                qty: rudder.qty,
+                volume_mm3: vol,
+                fcstd_file: String::new(),
+            },
+        ];
+        let mc = mass_check(&p, &m, &res);
+        assert!((mc.cad_wing_kg - expected_aileron_kg).abs() < 1e-12);
+        assert!((mc.cad_other_kg - expected_rudder_kg).abs() < 1e-12);
     }
 
     // ---- İptal / zaman aşımı / ilerleme (FreeCAD yerine zararsız sahte süreç) ----

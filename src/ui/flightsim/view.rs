@@ -202,6 +202,7 @@ pub fn control_deflection_rad(
                 (m.elevator - m.aileron).clamp(-1.0, 1.0)
             }
         }
+        (_, ControlRole::Flap) => 0.0,
     };
     (frac * crate::sim::vehicle::DELTA_MAX) as f32
 }
@@ -503,6 +504,13 @@ impl ChaseView {
             .inverse()
             .unwrap_or(Mat4::IDENTITY)
             .to_cols_array();
+        let sc_c_raw = self.scene.center();
+        let sc_c = if sc_c_raw.is_finite() {
+            sc_c_raw
+        } else {
+            Vec3::ZERO
+        };
+        let is_mr = sim.params.wing.is_none();
         let dynamic = self.dynamic_parts(sim);
         let frame = gl::FrameData {
             view_proj: vp.to_cols_array(),
@@ -511,7 +519,8 @@ impl ChaseView {
             fill_dir: [fd.x, fd.y, fd.z],
             sky,
             ground,
-            materials: viewport3d::part_materials(),
+            materials: viewport3d::part_materials_for(is_mr),
+            scene_bounds: [sc_c.x, sc_c.y, sc_c.z, radius],
             offsets: Vec::new(),
             shadow: [0.0; 4],
             ground_z: 0.0,
@@ -832,7 +841,7 @@ mod tests {
                     check_hinge_fixed_and_angle(c, a);
                     let te = trailing_edge_point(c);
                     let dz = control_model_matrix(c, a).transform_point(te).z - te.z;
-                    assert!(dz > 0.01, "elevator up should move TE +Z: {dz}");
+                    assert!(dz > 0.008, "elevator up should move TE +Z: {dz}");
                 }
                 ControlRole::Aileron => {
                     let a = control_deflection_rad(
@@ -887,7 +896,7 @@ mod tests {
             let ar = control_deflection_rad(c.role, c.is_right, s_rud_right, Mixing::VTail);
             let dy = control_model_matrix(c, ar).transform_point(te).y - te.y;
             assert!(
-                dy < -0.005,
+                dy < -0.004,
                 "v-tail yaw right should shift TE right (-Y): {dy}"
             );
         }

@@ -15,6 +15,7 @@ use super::structure::{
 use crate::calc::Model;
 use crate::calc::geometry::TailKind;
 use crate::calc::multirotor::MultirotorLayout;
+use crate::control_surface::{ControlSurfaceKind, ControlSurfaceSide, ControlSurfaceSpec};
 use crate::project::{DroneType, Project};
 
 /// Görünüme özgü seçenekler (hesabı etkilemez).
@@ -52,12 +53,6 @@ const RIB_SPACING: f32 = 0.10;
 const RIB_T: f32 = 0.002;
 /// Menteşe aralığı [m].
 const HINGE_GAP: f32 = 0.002;
-/// Kontrol yüzeyleri: (rol, menteşe kord oranı, açıklık başı, açıklık sonu).
-const AILERON: (ControlRole, f32, f32, f32) = (ControlRole::Aileron, 0.72, 0.55, 0.95);
-const ELEVON: (ControlRole, f32, f32, f32) = (ControlRole::Elevon, 0.75, 0.15, 0.95);
-const ELEVATOR: (ControlRole, f32, f32, f32) = (ControlRole::Elevator, 0.62, 0.08, 0.97);
-const RUDDER: (ControlRole, f32, f32, f32) = (ControlRole::Rudder, 0.60, 0.08, 0.97);
-const RUDDERVATOR: (ControlRole, f32, f32, f32) = (ControlRole::Ruddervator, 0.62, 0.10, 0.97);
 /// Gövde çerçeveleri: burundan gövde boyu oranı; kalınlık [m].
 const FORMERS: [f32; 5] = [0.06, 0.25, 0.45, 0.65, 0.85];
 const FORMER_T: f32 = 0.003;
@@ -72,13 +67,55 @@ fn mm_or(mm: f64, fallback: f32) -> f32 {
     }
 }
 
+fn control_role(kind: ControlSurfaceKind) -> ControlRole {
+    match kind {
+        ControlSurfaceKind::Aileron => ControlRole::Aileron,
+        ControlSurfaceKind::Elevator => ControlRole::Elevator,
+        ControlSurfaceKind::Rudder => ControlRole::Rudder,
+        ControlSurfaceKind::Elevon => ControlRole::Elevon,
+        ControlSurfaceKind::Ruddervator => ControlRole::Ruddervator,
+        ControlSurfaceKind::Flap => ControlRole::Flap,
+    }
+}
+
+/// Derives a single-side [`ControlSpec`] from effective control surface definitions, preferring
+/// `Left` or `Center` panels and falling back to `Right`.
+fn control_for(specs: &[ControlSurfaceSpec], kinds: &[ControlSurfaceKind]) -> Option<ControlSpec> {
+    for &kind in kinds {
+        let preferred = specs.iter().find(|s| {
+            s.kind == kind
+                && s.validate().is_ok()
+                && matches!(
+                    s.side,
+                    ControlSurfaceSide::Left | ControlSurfaceSide::Center
+                )
+        });
+        let picked = preferred.or_else(|| {
+            specs
+                .iter()
+                .find(|s| s.kind == kind && s.validate().is_ok())
+        });
+        if let Some(s) = picked {
+            return Some(ControlSpec {
+                role: control_role(s.kind),
+                hinge_frac: (1.0 - s.chord_frac as f32).clamp(0.40, 0.90),
+                f0: s.span_start as f32,
+                f1: s.span_end as f32,
+                gap: HINGE_GAP,
+                bevel_deg: s.hinge_bevel_deg as f32,
+            });
+        }
+    }
+    None
+}
+
 /// Yarı yüzey iç yapısı: değerler `cad` yapı parametrelerinden (mm), kaburga sayısı açıklıktan.
 fn structure(
     wall_mm: f64,
     spar_od_mm: f64,
     spar_x: f64,
     semi: f32,
-    ctl: (ControlRole, f32, f32, f32),
+    ctl: Option<ControlSpec>,
 ) -> Option<SurfaceStructure> {
     if !(semi.is_finite() && semi > 0.0) {
         return None;
@@ -94,13 +131,7 @@ fn structure(
         ribs: ((semi / RIB_SPACING).ceil() as u32).clamp(3, 14),
         rib_t: RIB_T,
         spar: (od > 0.0).then_some(SparSpec { x_frac: spar_x, od }),
-        control: Some(ControlSpec {
-            role: ctl.0,
-            hinge_frac: ctl.1,
-            f0: ctl.2,
-            f1: ctl.3,
-            gap: HINGE_GAP,
-        }),
+        control: ctl,
     })
 }
 
@@ -110,7 +141,7 @@ fn tail_structure(
     kind: TailKind,
     vertical: bool,
     semi: f32,
-    ctl: (ControlRole, f32, f32, f32),
+    ctl: Option<ControlSpec>,
 ) -> Option<SurfaceStructure> {
     use crate::cad::freecad::TailCadParams;
     let t = if vertical {
@@ -206,6 +237,12 @@ fn fixed_wing(
         0.0
     };
     let wing_profile = profile_of(&p.airfoil);
+    let effective_ctls = p.effective_control_surfaces();
+    let wing_ctl_kinds: &[ControlSurfaceKind] = if tail == TailKind::FlyingWing {
+        &[ControlSurfaceKind::Elevon, ControlSurfaceKind::Flap]
+    } else {
+        &[ControlSurfaceKind::Aileron, ControlSurfaceKind::Flap]
+    };
     let wing_structure = {
         let w = crate::cad::freecad::WingCadParams::from_project(p, m);
         structure(
@@ -213,11 +250,7 @@ fn fixed_wing(
             w.spar_od_mm,
             w.spar_x_frac,
             b * 0.5,
-            if tail == TailKind::FlyingWing {
-                ELEVON
-            } else {
-                AILERON
-            },
+            control_for(&effective_ctls, wing_ctl_kinds),
         )
     };
     let mut spec = AircraftSpec::default();
@@ -230,7 +263,11 @@ fn fixed_wing(
             c_tip: c_t,
             sweep_le_deg: sweep,
             dihedral_deg: dihedral,
-            twist_tip_deg: 0.0,
+            twist_tip_deg: if p.drone_type == DroneType::FlyingWing {
+                -3.0
+            } else {
+                -2.0
+            },
             structure: wing_structure.clone(),
             profile: wing_profile.clone(),
             mirrored: true,
@@ -343,7 +380,7 @@ fn fixed_wing(
                             TailKind::Conventional,
                             false,
                             b_h * 0.5,
-                            ELEVATOR,
+                            control_for(&effective_ctls, &[ControlSurfaceKind::Elevator]),
                         ),
                         profile: tail_prof_h,
                         mirrored: true,
@@ -359,7 +396,14 @@ fn fixed_wing(
                         sweep_le_deg: 30.0,
                         dihedral_deg: 90.0,
                         twist_tip_deg: 0.0,
-                        structure: tail_structure(p, m, TailKind::Conventional, true, h_v, RUDDER),
+                        structure: tail_structure(
+                            p,
+                            m,
+                            TailKind::Conventional,
+                            true,
+                            h_v,
+                            control_for(&effective_ctls, &[ControlSurfaceKind::Rudder]),
+                        ),
                         profile: tail_prof_v,
                         mirrored: false,
                     },
@@ -396,7 +440,14 @@ fn fixed_wing(
                         sweep_le_deg: 15.0,
                         dihedral_deg: gamma,
                         twist_tip_deg: 0.0,
-                        structure: tail_structure(p, m, TailKind::VTail, false, semi, RUDDERVATOR),
+                        structure: tail_structure(
+                            p,
+                            m,
+                            TailKind::VTail,
+                            false,
+                            semi,
+                            control_for(&effective_ctls, &[ControlSurfaceKind::Ruddervator]),
+                        ),
                         profile: tail_prof_v,
                         mirrored: true,
                     },
@@ -664,16 +715,31 @@ pub fn check_pusher_clearance(spec: &AircraftSpec) -> Option<PusherClearance3d> 
         }
     }
 
-    let fuselage_clearance_m = spec.fuselage.as_ref().map(|f| {
+    let fuselage_clearance_m = if let Some(f) = spec.fuselage.as_ref() {
         let x_end = f.x_nose - f.length;
         if c.x <= x_end {
-            x_end - c.x
+            Some(x_end - c.x)
         } else if c.x >= f.x_nose {
-            c.x - f.x_nose
+            Some(c.x - f.x_nose)
         } else {
-            0.0
+            Some(0.0)
         }
-    });
+    } else {
+        let mut min_wing: Option<f32> = None;
+        for (k, s) in &spec.surfaces {
+            if *k != PartKind::Wing {
+                continue;
+            }
+            let mesh = super::aircraft::surface_half(s);
+            let mut d = mesh_x_disc_clearance_m(&mesh, c, r);
+            if s.mirrored {
+                let m2 = super::aircraft::mirror_y(&mesh);
+                d = d.min(mesh_x_disc_clearance_m(&m2, c, r));
+            }
+            min_wing = Some(min_wing.map_or(d, |m| m.min(d)));
+        }
+        min_wing
+    };
 
     Some(PusherClearance3d {
         min_clearance_m,
@@ -903,6 +969,184 @@ fn multirotor(p: &Project, m: &Model) -> AircraftSpec {
         spec.cg = Some(Vec3::new(m.mr.cg_x as f32, -m.mr.cg_y as f32, z_arm));
     }
     spec
+}
+
+/// 3D thrust vector indicator for a rotor or cruise propeller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrustArrow3d {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub length: f32,
+}
+
+/// 3D rotor tip clearance envelope ring and minimum clearance diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearanceRing3d {
+    pub center: Vec3,
+    pub normal: Vec3,
+    pub radius: f32,
+    pub clearance_mm: Option<f32>,
+    pub warning: bool,
+}
+
+/// Longitudinal static stability status derived from static margin percentage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticMarginStatus {
+    Stable,
+    Marginal,
+    Unstable,
+}
+
+/// CG-to-NP stability band on the aircraft centerline (X forward).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CgNpBand3d {
+    pub cg: Vec3,
+    pub np: Vec3,
+    pub target_aft: Vec3,
+    pub target_fwd: Vec3,
+    pub static_margin_pct: f32,
+    pub status: StaticMarginStatus,
+}
+
+/// Computed 3D visual diagnostics (thrust arrows, rotor clearances, CG-NP band).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Diagnostics3d {
+    pub thrust_arrows: Vec<ThrustArrow3d>,
+    pub clearance_rings: Vec<ClearanceRing3d>,
+    pub cg_np_band: Option<CgNpBand3d>,
+}
+
+/// Builds 3D engineering diagnostics from the project, evaluated model, spec, and scene.
+pub fn build_diagnostics(
+    _p: &Project,
+    m: &Model,
+    spec: &AircraftSpec,
+    scene: &super::aircraft::Scene,
+) -> Diagnostics3d {
+    let valid_rotors: Vec<(usize, &RotorSpec, Vec3)> = spec
+        .rotors
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, r)| {
+            let ax = r.axis.normalized();
+            (r.center.is_finite() && r.radius.is_finite() && r.radius > 0.0 && ax != Vec3::ZERO)
+                .then_some((idx, r, ax))
+        })
+        .collect();
+
+    let scene_scale = scene.radius().max(0.05);
+    let thrust_arrows = valid_rotors
+        .iter()
+        .map(|&(_, r, ax)| {
+            let direction = if ax.z.abs() > 0.5 {
+                Vec3::Z
+            } else if ax.x.abs() > 0.5 {
+                Vec3::X
+            } else {
+                ax
+            };
+            let length = (r.radius * 1.15)
+                .clamp(scene_scale * 0.12, scene_scale * 0.48)
+                .max(0.02);
+            ThrustArrow3d {
+                origin: r.center,
+                direction,
+                length,
+            }
+        })
+        .collect();
+
+    let pusher_clr = check_pusher_clearance(spec);
+    let clearance_rings = valid_rotors
+        .iter()
+        .map(|&(idx, r, ax)| {
+            let clearance_mm = if ax.z.abs() > 0.5 {
+                let mut min_gap_m: Option<f32> = None;
+                for &(j, r2, ax2) in &valid_rotors {
+                    if j == idx || ax2.z.abs() <= 0.5 {
+                        continue;
+                    }
+                    let dist_xy = (r.center.x - r2.center.x).hypot(r.center.y - r2.center.y);
+                    let dz = (r.center.z - r2.center.z).abs();
+                    // Skip coaxial twin sharing the same vertical shaft.
+                    if dist_xy < 1e-3 && dz > 1e-4 {
+                        continue;
+                    }
+                    if dz > (r.radius + r2.radius).max(0.08) {
+                        continue;
+                    }
+                    let gap = dist_xy - r.radius - r2.radius;
+                    min_gap_m = Some(min_gap_m.map_or(gap, |prev| prev.min(gap)));
+                }
+                min_gap_m.map(|g| g * 1000.0)
+            } else if ax.x < -0.5 {
+                pusher_clr.as_ref().and_then(|clr| {
+                    if clr.wing_tail_overlap {
+                        Some(0.0_f32)
+                    } else {
+                        [
+                            clr.tail_clearance_m,
+                            clr.boom_clearance_m,
+                            clr.fuselage_clearance_m,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .fold(None, |acc: Option<f32>, v| {
+                            Some(acc.map_or(v, |mn| mn.min(v)))
+                        })
+                        .map(|d| d * 1000.0)
+                    }
+                })
+            } else {
+                None
+            };
+            let warn_thresh_mm = (0.10 * r.radius * 1000.0).max(15.0);
+            let warning = clearance_mm.is_some_and(|d_mm| d_mm < warn_thresh_mm);
+            ClearanceRing3d {
+                center: r.center,
+                normal: ax,
+                radius: 1.10 * r.radius,
+                clearance_mm,
+                warning,
+            }
+        })
+        .collect();
+
+    let cg_np_band = match (scene.cg, scene.np) {
+        (Some(cg), Some(np))
+            if cg.is_finite() && np.is_finite() && m.wing.mac.is_finite() && m.wing.mac > 0.0 =>
+        {
+            let mac = m.wing.mac as f32;
+            // Statik pay hesap motorundan (`m.stab.sm`) gelir; ikinci bir kopya hesaplanmaz.
+            let static_margin_pct = (m.stab.sm * 100.0) as f32;
+            if mac.is_finite() && mac > 1e-6 && static_margin_pct.is_finite() {
+                let status = if static_margin_pct >= 5.0 {
+                    StaticMarginStatus::Stable
+                } else if static_margin_pct >= 0.0 {
+                    StaticMarginStatus::Marginal
+                } else {
+                    StaticMarginStatus::Unstable
+                };
+                Some(CgNpBand3d {
+                    cg,
+                    np,
+                    target_aft: np + Vec3::X * (0.05 * mac),
+                    target_fwd: np + Vec3::X * (0.15 * mac),
+                    static_margin_pct,
+                    status,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    Diagnostics3d {
+        thrust_arrows,
+        clearance_rings,
+        cg_np_band,
+    }
 }
 
 #[cfg(test)]
@@ -1380,5 +1624,227 @@ mod tests {
         let spec = from_project(&p, &m, &ViewOptions::default());
         let clr = check_pusher_clearance(&spec).unwrap();
         assert!(!clr.tail_ok(), "{clr:?}");
+    }
+
+    #[test]
+    fn custom_control_surfaces_override_3d_chord_and_span() {
+        let mut p = Project::default();
+        p.set_drone_type(DroneType::FixedWingConventional);
+        p.control_surfaces = vec![
+            ControlSurfaceSpec {
+                kind: ControlSurfaceKind::Aileron,
+                side: ControlSurfaceSide::Left,
+                chord_frac: 0.35,
+                span_start: 0.40,
+                span_end: 0.85,
+                hinge_bevel_deg: 45.0,
+                max_deflection_deg: 20.0,
+            },
+            ControlSurfaceSpec {
+                kind: ControlSurfaceKind::Elevator,
+                side: ControlSurfaceSide::Left,
+                chord_frac: 0.45,
+                span_start: 0.15,
+                span_end: 0.90,
+                hinge_bevel_deg: 45.0,
+                max_deflection_deg: 25.0,
+            },
+        ];
+        let m = eval(&p);
+        let spec = from_project(&p, &m, &ViewOptions::default());
+        let wing_ctl = spec.surfaces[0]
+            .1
+            .structure
+            .as_ref()
+            .unwrap()
+            .control
+            .unwrap();
+        assert_eq!(wing_ctl.role, ControlRole::Aileron);
+        assert!((wing_ctl.hinge_frac - 0.65).abs() < 1e-5);
+        assert!((wing_ctl.f0 - 0.40).abs() < 1e-5);
+        assert!((wing_ctl.f1 - 0.85).abs() < 1e-5);
+
+        let sc = build(&spec);
+        let left_ail = sc
+            .controls
+            .iter()
+            .find(|c| c.role == ControlRole::Aileron && !c.is_right)
+            .expect("custom left aileron");
+        let (amin, amax) = left_ail.mesh.bounds().unwrap();
+        let half_b = (p.b * 0.5) as f32;
+        assert!(amin.y >= 0.40 * half_b - 1e-4 && amax.y <= 0.85 * half_b + 1e-4);
+        let expected_hinge_x = -0.65 * spec.surfaces[0].1.c_root;
+        assert!(
+            (amax.x - expected_hinge_x).abs() < 0.015,
+            "amax.x={} exp={expected_hinge_x}",
+            amax.x
+        );
+
+        // Flap fallback when user only configures flaps on the wing.
+        p.control_surfaces = vec![ControlSurfaceSpec {
+            kind: ControlSurfaceKind::Flap,
+            side: ControlSurfaceSide::Left,
+            chord_frac: 0.30,
+            span_start: 0.10,
+            span_end: 0.45,
+            hinge_bevel_deg: 45.0,
+            max_deflection_deg: 35.0,
+        }];
+        let spec_flap = from_project(&p, &m, &ViewOptions::default());
+        let wing_flap = spec_flap.surfaces[0]
+            .1
+            .structure
+            .as_ref()
+            .unwrap()
+            .control
+            .unwrap();
+        assert_eq!(wing_flap.role, ControlRole::Flap);
+        assert!((wing_flap.hinge_frac - 0.70).abs() < 1e-5);
+    }
+
+    #[test]
+    fn build_diagnostics_covers_thrust_clearance_warnings_and_static_margin() {
+        for dt in DroneType::ALL {
+            let mut p = Project::default();
+            p.set_drone_type(dt);
+            let m = eval(&p);
+            let spec = from_project(&p, &m, &ViewOptions::default());
+            let sc = build(&spec);
+            let diag = build_diagnostics(&p, &m, &spec, &sc);
+            assert_eq!(diag.thrust_arrows.len(), spec.rotors.len(), "{dt:?}");
+            assert_eq!(diag.clearance_rings.len(), spec.rotors.len(), "{dt:?}");
+            for arr in &diag.thrust_arrows {
+                assert!(arr.origin.is_finite() && arr.direction.is_finite());
+                assert!(arr.length.is_finite() && arr.length > 0.0);
+                let l = arr.direction.length();
+                assert!((l - 1.0).abs() < 1e-5);
+            }
+            if dt == DroneType::Multirotor {
+                assert!(diag.cg_np_band.is_none());
+            } else {
+                let band = diag.cg_np_band.expect("winged type must have cg_np_band");
+                assert!(band.target_fwd.x > band.target_aft.x);
+                assert!(band.target_aft.x > band.np.x);
+                assert!(band.static_margin_pct.is_finite());
+                let expected_status = if band.static_margin_pct >= 5.0 {
+                    StaticMarginStatus::Stable
+                } else if band.static_margin_pct >= 0.0 {
+                    StaticMarginStatus::Marginal
+                } else {
+                    StaticMarginStatus::Unstable
+                };
+                assert_eq!(band.status, expected_status, "{dt:?}");
+                assert!(
+                    (band.static_margin_pct - (m.stab.sm as f32 * 100.0)).abs() < 0.1,
+                    "{dt:?}: {} vs {}",
+                    band.static_margin_pct,
+                    m.stab.sm * 100.0
+                );
+            }
+        }
+        for ex in [
+            "fixed_wing_2kg_1600mm.json",
+            "flying_wing_1200mm.json",
+            "vtol_quadplane.json",
+        ] {
+            let p_ex = crate::project::load_example(ex).unwrap();
+            let m_ex = eval(&p_ex);
+            let spec_ex = from_project(&p_ex, &m_ex, &ViewOptions::default());
+            let sc_ex = build(&spec_ex);
+            let diag_ex = build_diagnostics(&p_ex, &m_ex, &spec_ex, &sc_ex);
+            let band = diag_ex.cg_np_band.expect(ex);
+            assert_eq!(band.status, StaticMarginStatus::Stable, "{ex}: {band:?}");
+        }
+
+        // Coaxial multirotor bottom rotor still gets +Z thrust and ignores its coaxial shaft partner.
+        let mut p_coax = Project::default();
+        p_coax.set_drone_type(DroneType::Multirotor);
+        p_coax.mr_coaxial = true;
+        let m_coax = eval(&p_coax);
+        let spec_coax = from_project(&p_coax, &m_coax, &ViewOptions::default());
+        let sc_coax = build(&spec_coax);
+        let diag_coax = build_diagnostics(&p_coax, &m_coax, &spec_coax, &sc_coax);
+        assert_eq!(diag_coax.thrust_arrows.len(), spec_coax.rotors.len());
+        assert!(
+            diag_coax
+                .thrust_arrows
+                .iter()
+                .all(|a| a.direction == Vec3::Z)
+        );
+
+        // Overlapping multirotor props trigger clearance warnings.
+        let mut p_tight = Project::default();
+        p_tight.set_drone_type(DroneType::Multirotor);
+        p_tight.mr_d_prop = 0.45;
+        let m_tight = eval(&p_tight);
+        let spec_tight = from_project(&p_tight, &m_tight, &ViewOptions::default());
+        let sc_tight = build(&spec_tight);
+        let diag_tight = build_diagnostics(&p_tight, &m_tight, &spec_tight, &sc_tight);
+        assert!(diag_tight.clearance_rings.iter().any(|r| r.warning));
+        assert!(
+            diag_tight
+                .clearance_rings
+                .iter()
+                .all(|r| r.clearance_mm.is_some_and(|d| d < 0.0))
+        );
+
+        // VTOL pusher gets +X thrust and triggers clearance warning when fuselage is too short.
+        let mut p_vtol = crate::project::load_example("vtol_quadplane.json").unwrap();
+        p_vtol.l_fuse = 0.40;
+        let m_vtol = eval(&p_vtol);
+        let spec_vtol = from_project(&p_vtol, &m_vtol, &ViewOptions::default());
+        let sc_vtol = build(&spec_vtol);
+        let diag_vtol = build_diagnostics(&p_vtol, &m_vtol, &spec_vtol, &sc_vtol);
+        let pusher_idx = spec_vtol
+            .rotors
+            .iter()
+            .position(|r| r.axis.x < -0.5)
+            .unwrap();
+        assert_eq!(diag_vtol.thrust_arrows[pusher_idx].direction, Vec3::X);
+        assert!(diag_vtol.clearance_rings[pusher_idx].warning);
+
+        // FlyingWing pusher measures wing clearance and warns when disc overlaps the wing.
+        let p_fw_pusher = crate::project::load_example("flying_wing_1200mm.json").unwrap();
+        let m_fwp = eval(&p_fw_pusher);
+        let mut spec_fwp = from_project(&p_fw_pusher, &m_fwp, &ViewOptions::default());
+        spec_fwp.fuselage = None;
+        if let Some(p_idx) = spec_fwp.rotors.iter().position(|r| r.axis.x < -0.5) {
+            let sc_fwp = build(&spec_fwp);
+            let diag_ok = build_diagnostics(&p_fw_pusher, &m_fwp, &spec_fwp, &sc_fwp);
+            assert!(diag_ok.clearance_rings[p_idx].clearance_mm.is_some());
+            spec_fwp.rotors[p_idx].center.x =
+                spec_fwp.surfaces[0].1.root_le.x - spec_fwp.surfaces[0].1.c_root * 0.5;
+            let sc_bad = build(&spec_fwp);
+            let diag_bad = build_diagnostics(&p_fw_pusher, &m_fwp, &spec_fwp, &sc_bad);
+            assert!(diag_bad.clearance_rings[p_idx].warning);
+            assert_eq!(diag_bad.clearance_rings[p_idx].clearance_mm, Some(0.0));
+        }
+
+        // Marginal and Unstable static margin bands.
+        let mut p_fw = Project::default();
+        p_fw.set_drone_type(DroneType::FixedWingConventional);
+        let mut m_fw = eval(&p_fw);
+        let spec_fw = from_project(&p_fw, &m_fw, &ViewOptions::default());
+        let sc_fw = build(&spec_fw);
+        // Band durumu hesap motorunun statik payından (`m.stab.sm`) gelir.
+        m_fw.stab.sm = 0.02;
+        let d_marg = build_diagnostics(&p_fw, &m_fw, &spec_fw, &sc_fw);
+        assert_eq!(
+            d_marg.cg_np_band.unwrap().status,
+            StaticMarginStatus::Marginal
+        );
+        assert!((d_marg.cg_np_band.unwrap().static_margin_pct - 2.0).abs() < 1e-4);
+        m_fw.stab.sm = -0.04;
+        let d_unst = build_diagnostics(&p_fw, &m_fw, &spec_fw, &sc_fw);
+        assert_eq!(
+            d_unst.cg_np_band.unwrap().status,
+            StaticMarginStatus::Unstable
+        );
+        m_fw.wing.mac = 0.0;
+        assert!(
+            build_diagnostics(&p_fw, &m_fw, &spec_fw, &sc_fw)
+                .cg_np_band
+                .is_none()
+        );
     }
 }

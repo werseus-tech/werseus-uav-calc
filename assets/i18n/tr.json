@@ -5619,5 +5619,19 @@
   "rp.pt_range": "En iyi menzil hızı",
   "rp.pt_hover": "Askı (hover)",
   "rp.sm_band": "Hedef statik marj bandı",
-  "rp.total": "Toplam"
+  "rp.total": "Toplam",
+  "view3d.diag_toggle": "Teşhis",
+  "view3d.diag_thrust": "İtki vektörleri",
+  "view3d.diag_clearance": "Pervane ucu açıklığı (%10 / 15 mm)",
+  "view3d.diag_clearance_warn": "Düşük açıklık: {0} mm",
+  "view3d.diag_cg_np": "CG–NP statik pay (%5–15)",
+  "view3d.mat_canopy": "Kanopi camı",
+  "cad.part_aileron": "Kanatçık",
+  "cad.part_elevator": "İrtifa dümeni",
+  "cad.part_elevon": "Elevon",
+  "cad.part_flap": "Flap",
+  "cad.part_mr_plate_top": "Üst merkez plaka",
+  "cad.part_mr_standoff": "Ara dikme",
+  "cad.part_rudder": "İstikamet dümeni",
+  "cad.part_ruddervator": "V-kuyruk dümeni"
 }

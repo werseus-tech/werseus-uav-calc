@@ -278,8 +278,12 @@ fn test_freecad_headless_integration() {
                 arm_width_mm: 24.0,
                 chassis_bolt_dia_mm: 3.0,
                 fc_mount_pattern_mm: 30.5,
-                center_hole_dia_mm: 20.0,
+                fc_20_pattern_mm: 20.0,
+                center_hole_dia_mm: 16.0,
                 arm_hole_r_mm: [25.0, 38.0],
+                standoff_r_mm: 44.0,
+                standoff_angles_deg: vec![0.0, 90.0, 180.0, 270.0],
+                is_top_plate: false,
             };
             let opts = ExportOptions {
                 export_fcstd: true,
@@ -376,8 +380,12 @@ fn test_freecad_headless_integration() {
             arm_width_mm: 24.0,
             chassis_bolt_dia_mm: 3.0,
             fc_mount_pattern_mm: 30.5,
-            center_hole_dia_mm: 20.0,
+            fc_20_pattern_mm: 20.0,
+            center_hole_dia_mm: 16.0,
             arm_hole_r_mm: [25.0, 38.0],
+            standoff_r_mm: 49.0,
+            standoff_angles_deg: vec![0.0, 90.0, 180.0, 270.0],
+            is_top_plate: false,
         };
 
         let opts = ExportOptions {
@@ -620,11 +628,12 @@ fn parametric_feature_tree_follows_spreadsheet() {
             script: generate_fuselage_script(&fuse, &opts),
             main: "FuselageSolid",
             need: &[
-                "PartDesign::Revolution",
+                "PartDesign::AdditiveLoft",
                 "PartDesign::Boolean",
                 "PartDesign::SubtractiveBox",
+                "PartDesign::Pocket",
             ],
-            min_sketches: 1,
+            min_sketches: 8,
             edits: &[
                 ("length", &len, "bb", 1, 60.0),
                 // En büyük çap 10 mm küçülür: üst yüzey 5 mm iner.
@@ -1129,10 +1138,11 @@ fn blind_spots_fixed_wing() {
             Probe {
                 name: "kabuk-kabuk: kanat 20 mm kok yonune (sol x sag ust uste)",
                 shifts: &[("Wing_L", false, [0.0, 20.0, 0.0])],
-                interf: &[("Wing_L", "Wing_R")],
+                // Dihedralli kanatta yuvaya giren dış kesit 20·tan(3°) ≈ 1 mm daha yüksektir:
+                // üst kabuk yuvanın tavanına girer (gerçek girişim), kanat oturmamış sayılmaz.
+                interf: &[("Wing_L", "Wing_R"), ("Fuselage", "Wing_L")],
                 clean: &[],
-                // Kanat yuvanın daha dar kesitine girer: gövdeyle teması kalmaz.
-                unseated: &["Wing_L"],
+                unseated: &[],
             },
             Probe {
                 name: "kabuk-kabuk: kanat 20 mm geri (yuva duvarina)",
@@ -1142,10 +1152,20 @@ fn blind_spots_fixed_wing() {
                 unseated: &[],
             },
             Probe {
-                // Daralan kanat dışarı kayınca yuvadaki kesit kanadın daha geniş kesitine denk
-                // gelir: kama gibi sıkışma = gerçek girişim.
+                // Daralan kanat dışarı kayınca yuvadaki kesit kanadın daha geniş ve (dihedral
+                // nedeniyle) 3·tan(3°) ≈ 0.16 mm daha alçak kesitine denk gelir: kama = gerçek
+                // girişim. Gövde B-rep'inde şişmiş tolerans varken OCC "ON" döndürür; örnekleme
+                // bunu üçgen ağıyla çözmezse bu durum kaçar.
                 name: "kabuk-kabuk: kanat 3 mm disari (yuva ekseninde, kama)",
                 shifts: &[("Wing_L", false, [0.0, -3.0, 0.0])],
+                interf: &[("Fuselage", "Wing_L")],
+                clean: &[],
+                unseated: &[],
+            },
+            Probe {
+                // Yuvaya dik kayma: alt kabuk 0.5 mm yuva tabanına girer.
+                name: "kabuk-kabuk: kanat 0.5 mm asagi (yuva tabanina)",
+                shifts: &[("Wing_L", false, [0.0, 0.0, -0.5])],
                 interf: &[("Fuselage", "Wing_L")],
                 clean: &[],
                 unseated: &[],
@@ -1259,4 +1279,171 @@ fn blind_spots_multirotor_and_vtol() {
             },
         ],
     );
+}
+
+/// Python (build123d) checker: per STEP prints `path|volume|dx|dy|dz` (bbox extents, mm).
+const STEP_BBOX: &str = r#"
+import sys, json
+from build123d import import_step
+from OCP.GProp import GProp_GProps
+from OCP.BRepGProp import BRepGProp
+for p in json.loads(sys.argv[1]):
+    s = import_step(p)
+    pr = GProp_GProps()
+    BRepGProp.VolumeProperties_s(s.wrapped, pr, 1e-6)
+    b = s.bounding_box()
+    print("BB|%s|%.3f|%.3f|%.3f|%.3f" % (p, abs(pr.Mass()), b.size.X, b.size.Y, b.size.Z))
+"#;
+
+fn step_metrics(
+    py: &werseus_uav_calc::cad::build123d::PythonInstallation,
+    dir: &std::path::Path,
+    steps: &[String],
+) -> Vec<[f64; 4]> {
+    let script = dir.join("_step_bbox.py");
+    fs::write(&script, STEP_BBOX).unwrap();
+    let out = py
+        .command()
+        .arg(&script)
+        .arg(serde_json::to_string(steps).unwrap())
+        .output()
+        .expect("python");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.strip_prefix("BB|")?.split('|').collect();
+            let v: Vec<f64> = f[1..].iter().filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+        })
+        .collect()
+}
+
+/// FreeCAD ve build123d aynı Rust yerleşiminden aynı parçayı üretmeli: parça başına hacim
+/// ve sınır kutusu karşılaştırılır. İki arka uç da kurulu değilse atlanır.
+fn cross_backend(ex: &str) {
+    use werseus_uav_calc::cad::build123d::{
+        FastFormats, detect_python, plan_fast_part, run_fast_outputs_controlled,
+    };
+    use werseus_uav_calc::cad::layout::Layout;
+    use werseus_uav_calc::cad::outputs::{RunEvent, available_parts, plan_part};
+    use werseus_uav_calc::cad::{CadLimits, CancelFlag};
+    let Some(inst) = detect_freecad(None) else {
+        println!("FreeCAD bulunamadı, test atlandı.");
+        return;
+    };
+    let configured = std::env::var("WERSEUS_PYTHON").ok();
+    let Some(py) = detect_python(configured.as_deref()).found else {
+        println!("build123d bulunamadı, test atlandı.");
+        return;
+    };
+    let lib = Library::embedded();
+    let p = load_example(ex).expect("örnek");
+    let m = evaluate(&p, &lib);
+    let lay = Layout::new(&p, &m);
+    let ids = available_parts(&p);
+    let tag = ex.replace('.', "_");
+    let out_fc = std::env::temp_dir().join(format!("werseus_cross_fc_{tag}"));
+    let out_fast = std::env::temp_dir().join(format!("werseus_cross_fast_{tag}"));
+    let _ = fs::remove_dir_all(&out_fc);
+    let _ = fs::remove_dir_all(&out_fast);
+    let s_fc = run_outputs_blocking(
+        inst.cmd_path.clone(),
+        p.clone(),
+        m.clone(),
+        ids.clone(),
+        out_fc.clone(),
+    )
+    .expect("FreeCAD üretimi");
+    assert!(s_fc.failed.is_empty(), "{ex}: {:?}", s_fc.failed);
+    let limits = CadLimits {
+        part_secs: 3600,
+        assembly_secs: 3600,
+        total_secs: 4 * 3600,
+    };
+    let rx = run_fast_outputs_controlled(
+        py.clone(),
+        p.clone(),
+        m.clone(),
+        ids.clone(),
+        out_fast.clone(),
+        FastFormats::default(),
+        limits,
+        CancelFlag::new(),
+    );
+    let mut s_fast = None;
+    while let Ok(ev) = rx.recv() {
+        match ev {
+            RunEvent::Done(s) => s_fast = Some(*s),
+            RunEvent::Error(e) => panic!("{ex}: build123d: {e}"),
+            RunEvent::Aborted { .. } => panic!("{ex}: build123d aborted"),
+            _ => {}
+        }
+    }
+    let s_fast = s_fast.expect("build123d özeti");
+    assert!(s_fast.failed.is_empty(), "{ex}: {:?}", s_fast.failed);
+
+    let mut steps = Vec::new();
+    for &id in &ids {
+        let fc_stem = plan_part(id, &p, &m, &out_fc).stem;
+        let fast_stem = plan_fast_part(id, &p, &lay).stem;
+        steps.push(
+            out_fc
+                .join(format!("{fc_stem}.step"))
+                .to_string_lossy()
+                .into_owned(),
+        );
+        steps.push(
+            out_fast
+                .join(format!("{fast_stem}.step"))
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    let mx = step_metrics(&py, &out_fast, &steps);
+    assert_eq!(mx.len(), steps.len(), "{ex}: STEP ölçüm çıktısı");
+    let mut bad = Vec::new();
+    for (k, &id) in ids.iter().enumerate() {
+        let (a, b) = (mx[2 * k], mx[2 * k + 1]);
+        let rel_v = (a[0] - b[0]) / b[0].max(1.0);
+        let d_bb = (1..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+        let bb_tol = (1..4).map(|i| 0.02 * b[i]).fold(1.0, f64::max);
+        println!(
+            "CROSS|{ex}|{id:?}|fc_vol={:.0}|fast_vol={:.0}|rel={rel_v:+.4}|fc_bb=[{:.1},{:.1},{:.1}]|fast_bb=[{:.1},{:.1},{:.1}]|d_bb={d_bb:.2}",
+            a[0], b[0], a[1], a[2], a[3], b[1], b[2], b[3]
+        );
+        if rel_v.abs() > CROSS_VOL_TOL || d_bb > bb_tol {
+            bad.push(format!("{id:?}: rel_v={rel_v:+.4} d_bb={d_bb:.2}"));
+        }
+    }
+    assert!(bad.is_empty(), "{ex}: FreeCAD ↔ build123d farkı: {bad:?}");
+    let _ = fs::remove_dir_all(&out_fc);
+    let _ = fs::remove_dir_all(&out_fast);
+}
+
+/// Hacim için bağıl tolerans. İki arka uç aynı Rust kesitlerinden kurar; ölçülen fark gövdede
+/// en çok ~%0.4 (konturlu loft), diğer parçalarda ~0; %1 sapmayı yakalar.
+const CROSS_VOL_TOL: f64 = 0.01;
+
+#[test]
+#[ignore = "FreeCAD ve build123d gerekir; yalnızca elle: cargo test -- --ignored"]
+fn cross_backend_fixed_wing_2kg_1600mm() {
+    cross_backend("fixed_wing_2kg_1600mm.json");
+}
+
+#[test]
+#[ignore = "FreeCAD ve build123d gerekir; yalnızca elle: cargo test -- --ignored"]
+fn cross_backend_flying_wing_1200mm() {
+    cross_backend("flying_wing_1200mm.json");
+}
+
+#[test]
+#[ignore = "FreeCAD ve build123d gerekir; yalnızca elle: cargo test -- --ignored"]
+fn cross_backend_quad_250_x() {
+    cross_backend("quad_250_x.json");
+}
+
+#[test]
+#[ignore = "FreeCAD ve build123d gerekir; yalnızca elle: cargo test -- --ignored"]
+fn cross_backend_vtol_quadplane() {
+    cross_backend("vtol_quadplane.json");
 }
