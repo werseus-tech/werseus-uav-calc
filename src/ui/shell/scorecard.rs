@@ -9,6 +9,7 @@ use crate::competition::check::RuleStatus;
 use crate::competition::{RuleMetric, templates};
 use crate::i18n::{t, tf};
 use crate::project::{DroneType, Project};
+use crate::report_pack::review;
 use crate::ui::components::Status;
 use crate::ui::components::format::{MISSING, fmt_num};
 use crate::ui::shell::analysis::{rate_mr_tw, rate_vtol_tw};
@@ -413,7 +414,11 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, sensitivity: bool) -> Scorecard
                 };
                 let resp = resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("{tip}\n{}", t("ui.card.go_to_step")));
+                    .on_hover_text(format!(
+                        "{tip}\n{}\n{}",
+                        review::result_basis(m),
+                        t("ui.card.go_to_step")
+                    ));
                 if resp.clicked() {
                     out.go_to = r.step;
                 }
@@ -421,6 +426,44 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, sensitivity: bool) -> Scorecard
         });
     ui.add_space(space::XS);
     out
+}
+
+/// Keep the right panel compact. Snapshots are only decoded for expanded comparisons.
+pub(super) fn show_review(ui: &mut Ui, p: &Project, m: &Model, lib: &crate::calc::Library) {
+    egui::CollapsingHeader::new(review::title())
+        .id_salt("design_review")
+        .show(ui, |ui| {
+            let section = review::overview(p, m);
+            ui.small(section.guide);
+            for note in section.notes {
+                ui.label(egui::RichText::new(note).size(font::CAPTION));
+            }
+            for table in section.tables {
+                ui.collapsing(&table.title, |ui| {
+                    for row in &table.rows {
+                        ui.strong(&row[0]);
+                        ui.label(row[1..].join(" · "));
+                    }
+                });
+            }
+            for (i, variant) in p
+                .variants
+                .iter()
+                .take(crate::project::MAX_VARIANTS)
+                .enumerate()
+            {
+                egui::CollapsingHeader::new(format!("B · {}", variant.name))
+                    .id_salt(("ab", i))
+                    .show(ui, |ui| {
+                        let table = review::comparison(p, m, lib, i);
+                        ui.strong(&table.header[1]);
+                        for row in table.rows {
+                            ui.label(&row[0]);
+                            ui.monospace(format!("{} → {}  (Δ {})", row[1], row[2], row[3]));
+                        }
+                    });
+            }
+        });
 }
 
 #[cfg(test)]

@@ -14,6 +14,10 @@ pub const LEFT_RAIL: f32 = 52.0;
 pub const RIGHT_MIN: f32 = 300.0;
 pub const RIGHT_MAX: f32 = 520.0;
 pub const RIGHT_DEFAULT: f32 = 360.0;
+/// Bu genişliğin altında (1024/1280) varsayılan panel boyları merkeze yer bırakır.
+pub const COMPACT_WIDTH: f32 = 1440.0;
+/// Dar düzende merkezin hedeflenen en az genişliği.
+pub const CENTER_COMFORT: f32 = 440.0;
 
 /// Merkezde 3D görünümün yükseklik oranı sınırları.
 pub const VIEWPORT_FRAC_MIN: f32 = 0.22;
@@ -52,6 +56,9 @@ pub struct ShellLayout {
     pub left_max: f32,
     pub show_right: bool,
     pub right_max: f32,
+    /// Panellerin ilk açılış genişliği (dar düzende merkez öncelikli).
+    pub left_default: f32,
+    pub right_default: f32,
     /// Sağ panel yer olmadığı için mi gizlendi (kullanıcı kapatmadı)?
     pub right_auto_hidden: bool,
 }
@@ -90,10 +97,22 @@ pub fn compute(total_width: f32, prefs: &ShellPrefs) -> ShellLayout {
     }
     let right_used_min = if show_right { RIGHT_MIN } else { 0.0 };
 
+    let compact = w < COMPACT_WIDTH;
+    let right_default = if compact && w < 1200.0 {
+        RIGHT_MIN
+    } else {
+        RIGHT_DEFAULT
+    };
+    let right_reserve = if show_right && compact {
+        right_default
+    } else {
+        right_used_min
+    };
+    let center_floor = if compact { CENTER_COMFORT } else { CENTER_MIN };
     let left_max = if left_rail {
         LEFT_RAIL
     } else {
-        (w - CENTER_MIN - right_used_min).clamp(LEFT_MIN, LEFT_MAX)
+        (w - center_floor - right_reserve).clamp(LEFT_MIN, LEFT_MAX)
     };
     let right_max = (w - CENTER_MIN - left_used_min).clamp(RIGHT_MIN, RIGHT_MAX);
 
@@ -103,8 +122,23 @@ pub fn compute(total_width: f32, prefs: &ShellPrefs) -> ShellLayout {
         left_max,
         show_right,
         right_max,
+        left_default: LEFT_DEFAULT.min(left_max),
+        right_default: right_default.min(right_max),
         right_auto_hidden,
     }
+}
+
+/// Merkez görünüm (varsayılan, en az, en çok). Kısa pencerede (<700 px merkez) alttaki forma
+/// en az 220 px kalır; uzun pencerede eski davranış aynen korunur.
+pub fn center_viewport_limits(total_h: f32, frac: f32) -> (f32, f32, f32) {
+    if total_h.is_finite() && total_h > 0.0 && total_h < 700.0 {
+        let hi = (total_h - 220.0).max(0.0);
+        let lo = 120.0_f32.min(hi);
+        let h = viewport_height(total_h, frac.min(0.42), 140.0, 220.0).clamp(lo, hi);
+        return (h, lo, hi);
+    }
+    let h = viewport_height(total_h, frac, 200.0, 140.0);
+    (h, 160.0, (total_h - 120.0).max(170.0))
 }
 
 /// Merkezdeki görünüm yüksekliği: oran sınırlanır, alt çalışma alanına en az `min_below` kalır.
@@ -258,5 +292,34 @@ mod tests {
         assert!(topbar_compact(1000.0));
         assert!(!topbar_compact(1600.0));
         assert!(topbar_compact(f32::NAN));
+    }
+
+    /// Boyut regresyonu: 1024/1280'de merkez ≥ CENTER_COMFORT, 1440+ değişmez,
+    /// 600/720 yükseklikte alt forma ≥220 px kalır.
+    #[test]
+    fn compact_sizes_keep_center_and_form_reachable() {
+        for w in [1024.0_f32, 1280.0] {
+            let l = compute(w, &prefs());
+            assert!(l.show_left && !l.left_rail && l.show_right, "{w}");
+            let center = w - l.left_default - l.right_default;
+            assert!(center >= CENTER_COMFORT - 1e-3, "{w}: merkez {center}");
+        }
+        assert_eq!(compute(1280.0, &prefs()).right_default, RIGHT_DEFAULT);
+        for w in [1440.0_f32, 1920.0] {
+            let l = compute(w, &prefs());
+            assert_eq!(
+                (l.left_default, l.right_default),
+                (LEFT_DEFAULT, RIGHT_DEFAULT)
+            );
+        }
+        for h in [530.0_f32, 650.0] {
+            let (v, lo, hi) = center_viewport_limits(h, 0.85);
+            assert!(
+                lo <= v && v <= hi && h - hi >= 220.0 - 1e-3,
+                "{h}: {v} {lo} {hi}"
+            );
+        }
+        let (v, lo, _) = center_viewport_limits(830.0, 0.48);
+        assert_eq!((v, lo), (viewport_height(830.0, 0.48, 200.0, 140.0), 160.0));
     }
 }

@@ -1,5 +1,162 @@
 {
-  "schema_version": 1,
-  "updated": "2026-11-10",
-  "items": []
+  "schema_version": 2,
+  "updated": "2026-12-12",
+  "items": [
+    {
+      "id": "kde1806xf_2350",
+      "name": "KDE Direct KDE1806XF-2350",
+      "kv_rpm_per_v": 2350,
+      "source": "KDE Direct KDE1806XF-2350 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde1806xf-2350",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2304xf_2350",
+      "name": "KDE Direct KDE2304XF-2350",
+      "kv_rpm_per_v": 2350,
+      "source": "KDE Direct KDE2304XF-2350 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2304xf-2350",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2306xf_2050",
+      "name": "KDE Direct KDE2306XF-2050",
+      "kv_rpm_per_v": 2050,
+      "source": "KDE Direct KDE2306XF-2050 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2306xf-2050",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2306xf_2550",
+      "name": "KDE Direct KDE2306XF-2550",
+      "kv_rpm_per_v": 2550,
+      "source": "KDE Direct KDE2306XF-2550 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2306xf-2550",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2315xf_2050",
+      "name": "KDE Direct KDE2315XF-2050",
+      "kv_rpm_per_v": 2050,
+      "source": "KDE Direct KDE2315XF-2050 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2315xf-2050",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2315xf_885",
+      "name": "KDE Direct KDE2315XF-885",
+      "kv_rpm_per_v": 885,
+      "source": "KDE Direct KDE2315XF-885 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2315xf-885",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2315xf_965",
+      "name": "KDE Direct KDE2315XF-965",
+      "kv_rpm_per_v": 965,
+      "source": "KDE Direct KDE2315XF-965 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2315xf-965",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2814xf_515",
+      "name": "KDE Direct KDE2814XF-515",
+      "kv_rpm_per_v": 515,
+      "source": "KDE Direct KDE2814XF-515 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2814xf-515",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde2814xf_775",
+      "name": "KDE Direct KDE2814XF-775",
+      "kv_rpm_per_v": 775,
+      "source": "KDE Direct KDE2814XF-775 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde2814xf-775",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde3510xf_475",
+      "name": "KDE Direct KDE3510XF-475",
+      "kv_rpm_per_v": 475,
+      "source": "KDE Direct KDE3510XF-475 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde3510xf-475",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde3510xf_715",
+      "name": "KDE Direct KDE3510XF-715",
+      "kv_rpm_per_v": 715,
+      "source": "KDE Direct KDE3510XF-715 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde3510xf-715",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde4014xf_380",
+      "name": "KDE Direct KDE4014XF-380",
+      "kv_rpm_per_v": 380,
+      "source": "KDE Direct KDE4014XF-380 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde4014xf-380",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde5215xf_220",
+      "name": "KDE Direct KDE5215XF-220",
+      "kv_rpm_per_v": 220,
+      "source": "KDE Direct KDE5215XF-220 product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde5215xf-220",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    }
+  ]
 }

@@ -19,6 +19,7 @@ use egui::{Color32, RichText, Ui};
 
 pub struct CompetitionUiState {
     pub compare_b: Option<DesignSnapshot>,
+    source_editor: Option<(String, String)>,
     pub new_rule_desc: String,
     pub new_rule_metric: RuleMetric,
     pub new_rule_cmp: Comparison,
@@ -33,6 +34,7 @@ impl Default for CompetitionUiState {
     fn default() -> Self {
         Self {
             compare_b: None,
+            source_editor: None,
             new_rule_desc: String::new(),
             new_rule_metric: RuleMetric::MtowKg,
             new_rule_cmp: Comparison::Max,
@@ -114,7 +116,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library, st: &mut Com
         ui.label(RichText::new(t("competition.template_label")).strong());
         egui::ComboBox::from_id_salt("comp_template_picker")
             .selected_text(base_tpl.name(lang))
-            .width(340.0)
+            .width(ui.available_width().clamp(160.0, 340.0))
             .show_ui(ui, |ui| {
                 for tpl in templates {
                     let selected = tpl.id == base_tpl.id;
@@ -143,7 +145,18 @@ pub fn show(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library, st: &mut Com
 
     // Rules table with pass/fail colors & inline editable limits
     section(ui, t("competition.rules_heading"));
-    rules_table(ui, p, &effective_tpl, &results, lang);
+    rules_table(ui, p, &effective_tpl, &results, lang, st);
+    if let Some((template_id, rule_id)) = &st.source_editor {
+        if template_id == &effective_tpl.id
+            && let Some(rule) = effective_tpl.rules.iter().find(|r| &r.id == rule_id)
+        {
+            if source_editor(ui, p, template_id, rule, lang) {
+                st.source_editor = None;
+            }
+        } else {
+            st.source_editor = None;
+        }
+    }
 
     ui.add_space(space::S);
     add_custom_rule_section(ui, p, &effective_tpl.id, st);
@@ -201,6 +214,7 @@ fn rules_table(
     tpl: &CompetitionTemplate,
     results: &[RuleResult],
     lang: Lang,
+    st: &mut CompetitionUiState,
 ) {
     let tk = theme::tokens(ui);
     let custom_ids: Vec<String> = p
@@ -210,126 +224,229 @@ fn rules_table(
         .map(|c| c.custom_rules.iter().map(|r| r.id.clone()).collect())
         .unwrap_or_default();
 
-    egui::Grid::new("comp_rules_grid")
-        .striped(true)
-        .num_columns(7)
-        .spacing([space::M, space::XS])
+    egui::ScrollArea::horizontal()
+        .id_salt("comp_rules_scroll")
         .show(ui, |ui| {
-            for hdr in [
-                t("competition.col.enabled"),
-                t("competition.col.status"),
-                t("competition.col.severity"),
-                t("competition.col.rule"),
-                t("competition.col.measured"),
-                t("competition.col.limit"),
-                t("competition.col.margin"),
-            ] {
-                ui.label(RichText::new(hdr).strong());
-            }
-            ui.end_row();
+            ui.set_min_width(690.0);
+            egui::Grid::new("comp_rules_grid")
+                .striped(true)
+                .num_columns(7)
+                .max_col_width(220.0)
+                .spacing([space::M, space::XS])
+                .show(ui, |ui| {
+                    for hdr in [
+                        t("competition.col.enabled"),
+                        t("competition.col.status"),
+                        t("competition.col.severity"),
+                        t("competition.col.rule"),
+                        t("competition.col.measured"),
+                        t("competition.col.limit"),
+                        t("competition.col.margin"),
+                    ] {
+                        ui.add(egui::Label::new(RichText::new(hdr).strong()).extend());
+                    }
+                    ui.end_row();
 
-            for res in results {
-                let mut enabled = res.rule.enabled;
-                if ui.checkbox(&mut enabled, "").changed() {
-                    p.competition.set_rule_override(
-                        &tpl.id,
-                        &res.rule.id,
-                        res.rule.limit,
-                        res.rule.limit_max,
-                        enabled,
-                    );
-                }
-
-                let col = status_color(ui, res.status);
-                ui.label(RichText::new(t(res.status.label_key())).color(col).strong());
-
-                let sev_col = match res.rule.severity {
-                    Severity::Must => tk.accent,
-                    Severity::Should => tk.text_weak,
-                };
-                ui.label(RichText::new(t(res.rule.severity.label_key())).color(sev_col));
-
-                ui.label(res.rule.description(lang));
-                ui.label(format_measured(res));
-
-                // Editable limit cell
-                ui.horizontal(|ui| {
-                    ui.label(res.rule.comparison.symbol());
-                    let is_pct = matches!(
-                        res.rule.metric,
-                        RuleMetric::PayloadFraction | RuleMetric::StaticMargin
-                    );
-                    let scale = if is_pct { 100.0 } else { 1.0 };
-                    let suffix = if is_pct {
-                        " %".to_string()
-                    } else if res.rule.metric.unit().is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {}", res.rule.metric.unit())
-                    };
-                    let mut val = res.rule.limit * scale;
-                    let step = if is_pct { 0.5 } else { 0.1 };
-                    let decimals = if matches!(
-                        res.rule.metric,
-                        RuleMetric::MotorCount
-                            | RuleMetric::BatteryCellsSeries
-                            | RuleMetric::IsFixedWing
-                            | RuleMetric::IsRotaryWing
-                            | RuleMetric::BatteryEnergyWh
-                            | RuleMetric::MaxElectricPowerW
-                    ) {
-                        0
-                    } else {
-                        2
-                    };
-                    let mut limit_changed = ui
-                        .add(
-                            egui::DragValue::new(&mut val)
-                                .speed(step)
-                                .fixed_decimals(decimals)
-                                .suffix(suffix.clone()),
-                        )
-                        .changed();
-                    let mut lim_max = res.rule.limit_max;
-                    if res.rule.comparison == Comparison::Range {
-                        let mut vmax = lim_max.unwrap_or(res.rule.limit) * scale;
-                        ui.label("..");
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut vmax)
-                                    .speed(step)
-                                    .fixed_decimals(decimals)
-                                    .suffix(suffix),
-                            )
-                            .changed()
-                        {
-                            lim_max = Some(vmax / scale);
-                            limit_changed = true;
+                    for res in results {
+                        let mut enabled = res.rule.enabled;
+                        if ui.checkbox(&mut enabled, "").changed() {
+                            p.competition.set_rule_override(
+                                &tpl.id,
+                                &res.rule.id,
+                                res.rule.limit,
+                                res.rule.limit_max,
+                                enabled,
+                            );
                         }
-                    }
-                    if limit_changed {
-                        p.competition.set_rule_override(
-                            &tpl.id,
-                            &res.rule.id,
-                            val / scale,
-                            lim_max,
-                            enabled,
-                        );
-                    }
-                    if custom_ids.contains(&res.rule.id)
-                        && ui
-                            .small_button("×")
-                            .on_hover_text(t("competition.btn_delete_rule"))
-                            .clicked()
-                    {
-                        p.competition.remove_custom_rule(&tpl.id, &res.rule.id);
+
+                        let col = status_color(ui, res.status);
+                        ui.label(RichText::new(t(res.status.label_key())).color(col).strong());
+
+                        let sev_col = match res.rule.severity {
+                            Severity::Must => tk.accent,
+                            Severity::Should => tk.text_weak,
+                        };
+                        ui.label(RichText::new(t(res.rule.severity.label_key())).color(sev_col));
+
+                        ui.vertical(|ui| {
+                            ui.set_width(185.0);
+                            ui.label(res.rule.description(lang));
+                            let source = p.competition.rule_source(&tpl.id, &res.rule.id);
+                            let status = match source {
+                                Some(s) if s.is_complete() => t("competition.ref.user"),
+                                Some(_) => t("competition.ref.incomplete"),
+                                None if custom_ids.contains(&res.rule.id) => {
+                                    t("competition.ref.unknown")
+                                }
+                                None => t("competition.ref.example"),
+                            };
+                            if ui
+                                .small_button(status)
+                                .on_hover_text(t("competition.ref.title"))
+                                .clicked()
+                            {
+                                st.source_editor = Some((tpl.id.clone(), res.rule.id.clone()));
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(egui::Id::unique("scroll_to_rule_source"), true)
+                                });
+                            }
+                        });
+                        ui.label(format_measured(res));
+
+                        // Editable limit cell
+                        ui.horizontal(|ui| {
+                            ui.label(res.rule.comparison.symbol());
+                            let is_pct = matches!(
+                                res.rule.metric,
+                                RuleMetric::PayloadFraction | RuleMetric::StaticMargin
+                            );
+                            let scale = if is_pct { 100.0 } else { 1.0 };
+                            let suffix = if is_pct {
+                                " %".to_string()
+                            } else if res.rule.metric.unit().is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {}", res.rule.metric.unit())
+                            };
+                            let mut val = res.rule.limit * scale;
+                            let step = if is_pct { 0.5 } else { 0.1 };
+                            let decimals = if matches!(
+                                res.rule.metric,
+                                RuleMetric::MotorCount
+                                    | RuleMetric::BatteryCellsSeries
+                                    | RuleMetric::IsFixedWing
+                                    | RuleMetric::IsRotaryWing
+                                    | RuleMetric::BatteryEnergyWh
+                                    | RuleMetric::MaxElectricPowerW
+                            ) {
+                                0
+                            } else {
+                                2
+                            };
+                            let mut limit_changed = ui
+                                .add(
+                                    egui::DragValue::new(&mut val)
+                                        .speed(step)
+                                        .fixed_decimals(decimals)
+                                        .suffix(suffix.clone()),
+                                )
+                                .changed();
+                            let mut lim_max = res.rule.limit_max;
+                            if res.rule.comparison == Comparison::Range {
+                                let mut vmax = lim_max.unwrap_or(res.rule.limit) * scale;
+                                ui.label("..");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut vmax)
+                                            .speed(step)
+                                            .fixed_decimals(decimals)
+                                            .suffix(suffix),
+                                    )
+                                    .changed()
+                                {
+                                    lim_max = Some(vmax / scale);
+                                    limit_changed = true;
+                                }
+                            }
+                            if limit_changed {
+                                p.competition.set_rule_override(
+                                    &tpl.id,
+                                    &res.rule.id,
+                                    val / scale,
+                                    lim_max,
+                                    enabled,
+                                );
+                            }
+                            if custom_ids.contains(&res.rule.id)
+                                && ui
+                                    .small_button("×")
+                                    .on_hover_text(t("competition.btn_delete_rule"))
+                                    .clicked()
+                            {
+                                p.competition.remove_custom_rule(&tpl.id, &res.rule.id);
+                            }
+                        });
+
+                        ui.label(RichText::new(format_margin(res)).color(col));
+                        ui.end_row();
                     }
                 });
+        });
+}
 
-                ui.label(RichText::new(format_margin(res)).color(col));
-                ui.end_row();
+fn source_editor(
+    ui: &mut Ui,
+    p: &mut Project,
+    template: &str,
+    rule: &CompetitionRule,
+    lang: Lang,
+) -> bool {
+    let mut source = p
+        .competition
+        .rule_source(template, &rule.id)
+        .cloned()
+        .unwrap_or_default();
+    let before = source.clone();
+    if ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("scroll_to_rule_source")))
+        .is_some()
+    {
+        ui.scroll_to_cursor(Some(egui::Align::Min));
+    }
+    let mut close = false;
+    ui.push_id(("rule_source", template, &rule.id), |ui| {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(t("competition.ref.title"));
+            ui.monospace(&rule.id);
+            if ui.small_button(t("competition.ref.close")).clicked() {
+                close = true;
             }
         });
+        ui.label(rule.description(lang));
+        ui.label(RichText::new(t("competition.ref.note")).small());
+        egui::Grid::new("source_fields")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (name, value, hint) in [
+                    (t("competition.ref.year"), &mut source.year, "YYYY"),
+                    (t("competition.ref.edition"), &mut source.edition, ""),
+                    (t("competition.ref.clause"), &mut source.clause, "§"),
+                    (t("competition.ref.url"), &mut source.url, "https://"),
+                    (
+                        t("competition.ref.checked"),
+                        &mut source.checked_on,
+                        "YYYY-MM-DD",
+                    ),
+                ] {
+                    ui.label(name);
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .hint_text(hint)
+                            .desired_width(200.0),
+                    );
+                    ui.end_row();
+                }
+            });
+        if before.year != source.year
+            || before.edition != source.edition
+            || before.clause != source.clause
+            || before.url != source.url
+        {
+            source.checked_on.clear();
+        }
+        if !source.is_complete() {
+            ui.colored_label(theme::tokens(ui).warning, t("competition.ref.help"));
+        }
+        if ui.small_button(t("competition.ref.remove")).clicked() {
+            source = Default::default();
+        }
+    });
+    if source != before {
+        p.competition.set_rule_source(template, &rule.id, source);
+    }
+    close
 }
 
 fn add_custom_rule_section(
@@ -346,7 +463,7 @@ fn add_custom_rule_section(
                 ui.label(t("competition.new_rule.desc"));
                 ui.add(
                     egui::TextEdit::singleline(&mut st.new_rule_desc)
-                        .desired_width(220.0)
+                        .desired_width(ui.available_width().clamp(120.0, 220.0))
                         .hint_text(t("competition.new_rule.desc_hint")),
                 );
                 ui.label(t("competition.new_rule.metric"));
@@ -392,14 +509,7 @@ fn add_custom_rule_section(
                     } else {
                         st.new_rule_desc.trim().to_string()
                     };
-                    let id = format!(
-                        "custom_{}",
-                        p.competition
-                            .customizations
-                            .get(template_id)
-                            .map(|c| c.custom_rules.len() + 1)
-                            .unwrap_or(1)
-                    );
+                    let id = p.competition.next_custom_id(template_id);
                     p.competition.add_custom_rule(
                         template_id,
                         CompetitionRule {
@@ -484,80 +594,97 @@ fn compare_section(
 
     let cmp = compare_designs((p, m), (&snap_b.project, &snap_b.model), tpl, lang);
     ui.add_space(space::XS);
-    egui::Grid::new("comp_compare_grid")
-        .striped(true)
-        .num_columns(5)
-        .spacing([space::M, space::XS])
+    egui::ScrollArea::horizontal()
+        .id_salt("comp_compare_scroll")
         .show(ui, |ui| {
-            ui.label(RichText::new(t("competition.col.metric")).strong());
-            ui.label(RichText::new(format!("A: {}", p.name)).strong());
-            ui.label(RichText::new(format!("B: {}", snap_b.label)).strong());
-            ui.label(RichText::new(t("competition.col.delta")).strong());
-            ui.label(RichText::new(t("competition.col.better")).strong());
-            ui.end_row();
+            ui.set_min_width(560.0);
+            egui::Grid::new("comp_compare_grid")
+                .striped(true)
+                .num_columns(5)
+                .max_col_width(220.0)
+                .spacing([space::M, space::XS])
+                .show(ui, |ui| {
+                    let h = |ui: &mut egui::Ui, s: String| {
+                        ui.add(egui::Label::new(RichText::new(s).strong()).extend());
+                    };
+                    h(ui, t("competition.col.metric").to_string());
+                    h(ui, format!("A: {}", p.name));
+                    h(ui, format!("B: {}", snap_b.label));
+                    h(ui, t("competition.col.delta").to_string());
+                    h(ui, t("competition.col.better").to_string());
+                    ui.end_row();
 
-            for row in &cmp.rows {
-                let label = if row.unit.is_empty() {
-                    t(row.label_key).to_string()
-                } else {
-                    format!("{} [{}]", t(row.label_key), row.unit)
-                };
-                ui.label(label);
-                let col_a = if row.better == BetterSide::A {
-                    tk.success
-                } else {
-                    tk.text
-                };
-                let col_b = if row.better == BetterSide::B {
-                    tk.success
-                } else {
-                    tk.text
-                };
-                ui.label(RichText::new(&row.val_a).color(col_a));
-                ui.label(RichText::new(&row.val_b).color(col_b));
-                ui.label(&row.delta);
-                let better_txt = match row.better {
-                    BetterSide::A => ("A", tk.success),
-                    BetterSide::B => ("B", tk.success),
-                    BetterSide::Equal => ("=", tk.text_weak),
-                    BetterSide::Neutral => ("—", tk.text_weak),
-                };
-                ui.label(RichText::new(better_txt.0).color(better_txt.1).strong());
-                ui.end_row();
-            }
+                    for row in &cmp.rows {
+                        let label = if row.unit.is_empty() {
+                            t(row.label_key).to_string()
+                        } else {
+                            format!("{} [{}]", t(row.label_key), row.unit)
+                        };
+                        ui.label(label);
+                        let col_a = if row.better == BetterSide::A {
+                            tk.success
+                        } else {
+                            tk.text
+                        };
+                        let col_b = if row.better == BetterSide::B {
+                            tk.success
+                        } else {
+                            tk.text
+                        };
+                        ui.label(RichText::new(&row.val_a).color(col_a));
+                        ui.label(RichText::new(&row.val_b).color(col_b));
+                        ui.label(&row.delta);
+                        let better_txt = match row.better {
+                            BetterSide::A => ("A", tk.success),
+                            BetterSide::B => ("B", tk.success),
+                            BetterSide::Equal => ("=", tk.text_weak),
+                            BetterSide::Neutral => ("—", tk.text_weak),
+                        };
+                        ui.label(RichText::new(better_txt.0).color(better_txt.1).strong());
+                        ui.end_row();
+                    }
+                });
         });
 
     ui.add_space(space::S);
     ui.label(RichText::new(t("competition.compare_rules_heading")).strong());
-    egui::Grid::new("comp_compare_rules_grid")
-        .striped(true)
-        .num_columns(3)
-        .spacing([space::M, space::XS])
+    egui::ScrollArea::horizontal()
+        .id_salt("comp_compare_rules_scroll")
         .show(ui, |ui| {
-            ui.label(RichText::new(t("competition.col.rule")).strong());
-            ui.label(RichText::new("A").strong());
-            ui.label(RichText::new("B").strong());
-            ui.end_row();
-            for (ra, rb) in cmp.rules_a.iter().zip(cmp.rules_b.iter()) {
-                ui.label(ra.rule.description(lang));
-                ui.label(
-                    RichText::new(format!(
-                        "{} ({})",
-                        t(ra.status.label_key()),
-                        format_measured(ra)
-                    ))
-                    .color(status_color(ui, ra.status)),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} ({})",
-                        t(rb.status.label_key()),
-                        format_measured(rb)
-                    ))
-                    .color(status_color(ui, rb.status)),
-                );
-                ui.end_row();
-            }
+            ui.set_min_width(480.0);
+            egui::Grid::new("comp_compare_rules_grid")
+                .striped(true)
+                .num_columns(3)
+                .spacing([space::M, space::XS])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(t("competition.col.rule")).strong())
+                            .extend(),
+                    );
+                    ui.label(RichText::new("A").strong());
+                    ui.label(RichText::new("B").strong());
+                    ui.end_row();
+                    for (ra, rb) in cmp.rules_a.iter().zip(cmp.rules_b.iter()) {
+                        ui.label(ra.rule.description(lang));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({})",
+                                t(ra.status.label_key()),
+                                format_measured(ra)
+                            ))
+                            .color(status_color(ui, ra.status)),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({})",
+                                t(rb.status.label_key()),
+                                format_measured(rb)
+                            ))
+                            .color(status_color(ui, rb.status)),
+                        );
+                        ui.end_row();
+                    }
+                });
         });
 }
 
@@ -746,5 +873,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn narrow_screen_renders_wide_tables_inside_a_scrolling_page() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        let m = evaluate(&p, &lib);
+        let mut st = CompetitionUiState::default();
+        st.compare_b = Some(DesignSnapshot::from_project("B", p.clone(), &lib));
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 640.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| show(ui, &mut p, &m, &lib, &mut st));
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn narrow_tall_screen_horizontal_wheel_reveals_margin_header() {
+        let lib = Library::embedded();
+        let mut p = Project::default();
+        let m = evaluate(&p, &lib);
+        let mut st = CompetitionUiState::default();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 2400.0));
+        let mut time = 0.0;
+        with_lang(Lang::Tr, || {
+            let margin = t("competition.col.margin").to_string();
+            let enabled = t("competition.col.enabled").to_string();
+            let mut frame = |label: &str, events: Vec<egui::Event>| -> Option<(Rect, Rect)> {
+                time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| show(ui, &mut p, &m, &lib, &mut st));
+                out.textures_delta.clear();
+                out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(ts) if ts.galley.text() == label => {
+                        Some((Rect::from_min_size(ts.pos, ts.galley.size()), c.clip_rect))
+                    }
+                    _ => None,
+                })
+            };
+            for _ in 0..3 {
+                let _ = frame(&margin, vec![]);
+            }
+            // egui culls text outside the clip rectangle entirely.
+            let (left, clip) = frame(&enabled, vec![]).expect("Etkin başlığı");
+            assert!(clip.contains(left.center()));
+            assert!(frame(&margin, vec![]).is_none_or(|(r, c)| !c.contains_rect(r)));
+            let first_header = left.center();
+            for _ in 0..40 {
+                let _ = frame(
+                    &margin,
+                    vec![
+                        egui::Event::PointerMoved(first_header),
+                        egui::Event::MouseWheel {
+                            source: egui::MouseWheelSource::Wheel,
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(-300.0, 0.0),
+                            modifiers: Default::default(),
+                            phase: egui::TouchPhase::Move,
+                        },
+                    ],
+                );
+            }
+            for _ in 0..6 {
+                let _ = frame(&margin, vec![]);
+            }
+            let (r1, clip1) = frame(&margin, vec![]).expect("kaydırma sonrası Pay başlığı");
+
+            assert!(
+                clip1.contains_rect(r1),
+                "Pay görünür alanda değil: {r1:?} / {clip1:?}"
+            );
+            assert!(
+                screen.contains_rect(r1),
+                "Pay ekran dışında: {r1:?} / {screen:?}"
+            );
+        });
     }
 }

@@ -58,6 +58,9 @@ struct Editor {
 
 /// Library tab state. Nothing touches the disk until the tab is first drawn.
 pub struct LibraryUi {
+    catalog: Option<crate::db::catalog::Catalogue>,
+    catalog_search: String,
+    missing_sources_only: bool,
     path: Option<PathBuf>,
     loaded: bool,
     user: ComponentLibrary,
@@ -75,6 +78,9 @@ pub struct LibraryUi {
 impl Default for LibraryUi {
     fn default() -> Self {
         Self {
+            catalog: None,
+            catalog_search: String::new(),
+            missing_sources_only: false,
             path: None,
             loaded: false,
             user: ComponentLibrary::default(),
@@ -698,9 +704,122 @@ pub fn show(ui: &mut Ui, p: &mut Project, st: &mut LibraryUi) {
         .show(ui, |ui| body(ui, p, st));
 }
 
+/// Keep provenance for the active database distinct from user-edited records below.
+fn catalogue_sources(ui: &mut Ui, st: &mut LibraryUi) {
+    use crate::db::catalog::{SourceKind, load_from};
+    let tr = crate::i18n::current_lang() == crate::i18n::Lang::Tr;
+    let label = |a: &'static str, b: &'static str| if tr { a } else { b };
+    egui::CollapsingHeader::new(label("Katalog kaynakları", "Catalogue sources"))
+        .id_salt("catalogue_sources")
+        .show(ui, |ui| {
+            let refresh = ui
+                .horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.catalog_search)
+                            .desired_width(160.0)
+                            .hint_text(t("library.search")),
+                    );
+                    ui.checkbox(
+                        &mut st.missing_sources_only,
+                        label("Eksik kayıtlar", "Incomplete entries"),
+                    );
+                    ui.small_button(label("Yenile", "Refresh")).clicked()
+                })
+                .inner;
+            if refresh {
+                st.catalog = None;
+            }
+            let catalog = st
+                .catalog
+                .get_or_insert_with(|| load_from(&crate::db::db_dir()));
+            let source = match catalog.source {
+                crate::db::DbSource::Embedded => label("Gömülü katalog", "Embedded catalogue"),
+                crate::db::DbSource::Community => label("Topluluk kataloğu", "Community catalogue"),
+            };
+            ui.strong(source);
+            ui.small(label(
+                "Kaynak denetimi belge kimliğini kapsar. Sayısal doğrulama ayrıca yapılır.",
+                "Source checks identify documents. Numerical validation is separate.",
+            ));
+            let query = st.catalog_search.trim().to_lowercase();
+            for (file, entries) in &catalog.groups {
+                let category = match *file {
+                    "cells.json" => label("Hücre", "Cell"),
+                    "packs.json" => label("Batarya paketi", "Battery pack"),
+                    "motors.json" => cat_label(Category::Motor),
+                    "props.json" => cat_label(Category::Propeller),
+                    "escs.json" => cat_label(Category::Esc),
+                    _ => continue,
+                };
+                let matches: Vec<_> = entries
+                    .iter()
+                    .filter(|e| {
+                        (!st.missing_sources_only || e.missing())
+                            && (query.is_empty()
+                                || [&e.name, &e.id, &e.source, &e.manufacturer]
+                                    .iter()
+                                    .any(|field| field.to_lowercase().contains(&query)))
+                    })
+                    .collect();
+                egui::CollapsingHeader::new(format!(
+                    "{category} · {} / {}",
+                    matches.len(),
+                    entries.len()
+                ))
+                .id_salt(("catalogue", file))
+                .show(ui, |ui| {
+                    if matches.is_empty() {
+                        ui.small(label("Gösterilecek kayıt yok.", "No matching entries."));
+                    }
+                    for e in matches {
+                        let kind = match e.source_kind {
+                            SourceKind::ManufacturerDocument => {
+                                label("Üretici belgesi", "Manufacturer document")
+                            }
+                            SourceKind::StandardSize => label("Standart ölçü", "Standard size"),
+                            SourceKind::Measurement => label("Ölçüm", "Measurement"),
+                            SourceKind::Estimate => label("Tahmin", "Estimate"),
+                            SourceKind::Illustrative => label("Örnek", "Example"),
+                            SourceKind::Unconfirmed => label("Doğrulanmadı", "Unconfirmed"),
+                        };
+                        let state = if e.missing() {
+                            label("Eksik", "Incomplete")
+                        } else {
+                            label("Alanlar dolu", "Fields populated")
+                        };
+                        egui::CollapsingHeader::new(format!("{} · {kind} · {state}", e.name))
+                            .id_salt((file, &e.id))
+                            .show(ui, |ui| {
+                                for (name, value) in [
+                                    ("ID", &e.id),
+                                    (label("Üretici", "Manufacturer"), &e.manufacturer),
+                                    (t("library.col.source"), &e.source),
+                                    (label("Belge tarihi", "Document date"), &e.source_date),
+                                    (label("Kontrol tarihi", "Checked on"), &e.checked_on),
+                                    ("URL", &e.source_url),
+                                ] {
+                                    let value = if value.trim().is_empty() {
+                                        "—"
+                                    } else {
+                                        value.as_str()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(format!("{name} · {value}"))
+                                            .wrap()
+                                            .selectable(true),
+                                    );
+                                }
+                            });
+                    }
+                });
+            }
+        });
+}
+
 fn body(ui: &mut Ui, p: &mut Project, st: &mut LibraryUi) {
     section_header(ui, t("library.title"));
     components::banner(ui, Status::Info, t("library.disclaimer"));
+    catalogue_sources(ui, st);
     ui.add_space(space::XS);
     if let Some((status, text)) = st.status.clone() {
         components::banner(ui, status, &text);

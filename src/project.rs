@@ -441,6 +441,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<DesignVariant>,
 
+    /// Saved milestones, separate from the interchangeable design variants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<ProjectRevision>,
+
     // --- Görev rüzgârı (gidiş-dönüş yarıçapı, `calc::mission_radius`)
     /// Steady wind speed for the out-and-back mission radius [m/s] (0 = still air).
     #[serde(skip_serializing_if = "is_zero")]
@@ -484,6 +488,15 @@ pub struct DesignVariant {
 
 /// Bir projede saklanabilecek en çok varyant.
 pub const MAX_VARIANTS: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectRevision {
+    pub name: String,
+    pub note: String,
+    pub created_utc: String,
+    /// Compact project JSON with both collections removed.
+    json: String,
+}
 
 fn default_fw_blades() -> u32 {
     2
@@ -661,6 +674,7 @@ impl Default for Project {
             control_surfaces: Vec::new(),
             requirements: DesignRequirements::default(),
             variants: Vec::new(),
+            revisions: Vec::new(),
             mission_wind_ms: 0.0,
             mission_wind_dir_deg: 0.0,
         }
@@ -785,7 +799,7 @@ impl Project {
         self.expert_mode = self.ui_level == UiLevel::Expert;
     }
 
-    /// Görünüm alanlarını (arayüz seviyesi, sihirbaz konumu) ve varyant listesini `src`
+    /// Görünüm alanlarını, varyantları ve revizyonları `src`
     /// projesinden kopyalar. Geri alma ve varyant geri yükleme bunları korur.
     pub fn copy_view_fields_from(&mut self, src: &Project) {
         self.ui_level = src.ui_level;
@@ -794,6 +808,64 @@ impl Project {
         self.wizard_step = src.wizard_step;
         self.step_states = src.step_states.clone();
         self.variants = src.variants.clone();
+        self.revisions = src.revisions.clone();
+    }
+
+    /// A snapshot must never include previous snapshots, including those from the other list.
+    pub(crate) fn snapshot_design(&self) -> Self {
+        let mut p = self.clone();
+        p.variants.clear();
+        p.revisions.clear();
+        p
+    }
+
+    /// Append rather than replace. The revision number disambiguates repeated names.
+    pub fn save_revision(&mut self, name: &str, note: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("empty name".into());
+        }
+        let json = serde_json::to_string(&self.snapshot_design()).map_err(|e| e.to_string())?;
+        // A non-finite floating point value would silently turn into null. Never replace
+        // active work with a snapshot that could not be read back.
+        serde_json::from_str::<Project>(&json).map_err(|e| e.to_string())?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        self.revisions.push(ProjectRevision {
+            name: name.into(),
+            note: note.trim().into(),
+            created_utc: crate::support::format_utc_timestamp(secs),
+            json,
+        });
+        Ok(())
+    }
+
+    /// Read a standalone design. A damaged or nested snapshot is not a valid revision.
+    pub fn revision_project(&self, idx: usize) -> Result<Project, String> {
+        let rev = self.revisions.get(idx).ok_or("no such revision")?;
+        let v: serde_json::Value = serde_json::from_str(&rev.json).map_err(|e| e.to_string())?;
+        if v.get("name").is_none()
+            || v.get("drone_type").is_none()
+            || v.get("variants").is_some()
+            || v.get("revisions").is_some()
+        {
+            return Err("invalid revision".into());
+        }
+        Project::from_json(&rev.json)
+    }
+
+    /// Restore the selected design in memory, retaining the current file's history and variants.
+    /// Nothing changes if reading the target or protecting current work fails.
+    pub fn restore_revision(&mut self, idx: usize, backup_name: &str) -> Result<(), String> {
+        let mut selected = self.revision_project(idx)?;
+        self.save_revision(backup_name, "")?;
+        selected.set_ui_level(self.ui_level);
+        selected.revisions = std::mem::take(&mut self.revisions);
+        selected.variants = std::mem::take(&mut self.variants);
+        *self = selected;
+        Ok(())
     }
 
     /// Mevcut tasarımı adlandırılmış varyant olarak saklar (aynı adlı varyant güncellenir).
@@ -803,9 +875,7 @@ impl Project {
         if name.is_empty() {
             return Err("empty name".into());
         }
-        let mut copy = self.clone();
-        copy.variants.clear();
-        let json = copy.to_json()?;
+        let json = self.snapshot_design().to_json()?;
         if let Some(v) = self.variants.iter_mut().find(|v| v.name == name) {
             v.json = json;
             return Ok(());
@@ -1288,6 +1358,68 @@ mod tests {
             let loaded = Project::from_json(&json).unwrap();
             assert_eq!(loaded.drone_type, DroneType::VtolQuadplane);
             assert_eq!(loaded.tail_kind, kind);
+        }
+    }
+
+    #[test]
+    fn revisions_roundtrip_without_nesting_variants_or_other_revisions() {
+        let mut p = Project::from_json(r#"{"name":"Eski proje"}"#).unwrap();
+        assert!(p.revisions.is_empty());
+        assert!(!p.to_json().unwrap().contains("\"revisions\""));
+        assert!(p.save_revision("  ", "").is_err());
+        p.save_variant("A").unwrap();
+        p.save_revision("  Başlangıç  ", " İkinci satır\nöğrenci ")
+            .unwrap();
+        p.name = "İkinci".into();
+        p.save_revision("Başlangıç", "").unwrap();
+        p.save_variant("B").unwrap();
+        let loaded = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.revisions, p.revisions);
+        assert_eq!(loaded.revisions.len(), 2);
+        assert_eq!(loaded.revisions[0].name, "Başlangıç");
+        assert_eq!(loaded.revisions[0].note, "İkinci satır\nöğrenci");
+        assert!(loaded.revisions[0].created_utc.ends_with(" UTC"));
+        assert_eq!(loaded.revision_project(0).unwrap().name, "Eski proje");
+        assert_eq!(loaded.revision_project(1).unwrap().name, "İkinci");
+        assert_eq!(loaded.variant_project(0).unwrap().revisions, p.revisions);
+        for json in p
+            .revisions
+            .iter()
+            .map(|r| &r.json)
+            .chain(p.variants.iter().map(|v| &v.json))
+        {
+            let value: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert!(value.get("variants").is_none() && value.get("revisions").is_none());
+        }
+    }
+
+    #[test]
+    fn restoring_a_revision_protects_unsaved_edits_and_rejects_bad_data_atomically() {
+        let mut p = Project::default();
+        let first = p.name.clone();
+        p.save_revision("a", "").unwrap();
+        p.save_variant("b").unwrap();
+        p.name = "unsaved".into();
+        p.set_ui_level(UiLevel::Expert);
+        p.restore_revision(0, "backup").unwrap();
+        assert_eq!(p.name, first);
+        assert_eq!(p.ui_level, UiLevel::Expert);
+        assert_eq!(p.revisions.len(), 2);
+        assert_eq!(p.revision_project(1).unwrap().name, "unsaved");
+        assert_eq!(p.variants.len(), 1);
+        let before = p.to_json().unwrap();
+        assert!(p.restore_revision(20, "backup").is_err());
+        assert!(p.restore_revision(1, " ").is_err());
+        assert_eq!(before, p.to_json().unwrap());
+        for bad in [
+            "{",
+            "{}",
+            r#"{"name":"oops","drone_type":null,"revisions":[]}"#,
+        ] {
+            p.revisions[0].json = bad.to_owned();
+            let before = p.to_json().unwrap();
+            assert!(p.restore_revision(0, "backup").is_err());
+            assert_eq!(before, p.to_json().unwrap());
         }
     }
 

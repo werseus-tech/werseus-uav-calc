@@ -5,6 +5,26 @@ Format [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) standardına day
 
 ## [Unreleased]
 
+### Added
+- **Revizyon geçmişi**: adlı revizyonlar proje dosyasında saklanır; iki revizyon ya da kayıtlı revizyon ile canlı tasarım yalnız farklı girdi alanları ve sonuçlarıyla karşılaştırılır. Geri yüklemeden önce mevcut tasarım otomatik olarak yeni bir revizyona alınır. JSON okumasından kaynaklanan son basamak ondalık farkları gösterilmez; tamsayı farkları her zaman gösterilir ve kayıtlı proje yuvarlanmaz.
+- **Kurtarma kayıtları ve son projeler**: kaydetme hedefinden bağımsız, doğrulanmış anlık kopyalar; son projeler listesi.
+- **Yarışma kuralı kaynakları**: her kurala kullanıcının girdiği kaynak ve sürüm bilgisi projede saklanır. Eşik değişince "kontrol edildi" tarihi temizlenir. Eksiksiz bir kaynak uygunluğu belgelemez ve uzak belgeyi doğrulamaz.
+- **Tek inceleme**: canlı panel ve tüm rapor biçimleri (JSON, HTML, Markdown) aynı yerelleştirilmiş incelemeyi kullanır.
+- **Komut satırı denetimi**: `werseus-uav-calc --check PROJE.json [--lang tr|en] [--report KLASÖR] [--template teknofest|sae|suas]` pencere açmadan gömülü kütüphaneyle hesaplar, uyarıları JSON olarak yazar ve istenirse rapor paketini oluşturur. Hatalı argüman ya da okunamayan dosyada çıkış kodu 2'dir; proje dosyası değiştirilmez.
+- **Çevrimdışı BIN/ULG okuma**: ArduPilot DataFlash (`.bin`) ve PX4 ULog (`.ulg`) kayıtları birimleri tahmin edilmeden SI sütunlarıyla okunur.
+- **BIN gaz ve motor devri**: ArduPilot DataFlash okuyucusu `CTUN.ThO` sütununu gaz yüzdesine, `ESC.RPM` sütununu motor devrine (rpm) çevirir. ThO birimi değerlerden tahmin edilmez: Copter (`ThH` var) 0–1 kesir, Plane (`NavRoll` var) yüzde olarak okunur; ikisi de yoksa gaz serisi oluşturulmaz, aralık dışı değerler (ör. ters itki) boşluk sayılır. Birden çok ESC kimliği varsa tek seri seçilmez ya da ortalanmaz, devir boş kalır. ULog okuma değişmedi. Fikir ve katkı: tensorust-ai, [PR #1](https://github.com/werseus-tech/werseus-uav-calc/pull/1).
+- **Ders 4**: Batarya temelleri (Wh, mAh, C değeri, enerji yoğunluğu, havada kalma süresi), Türkçe ve İngilizce.
+
+- **Bileşen kataloğu** — [KDE Direct](https://www.kdedirect.com/) ürün sayfalarına bağlantılarıyla 13 motor, 7 ESC ve 10 pervane eklendi. ESC akım değerlerine üreticinin belirttiği süre eşlik eder.
+- **Simülasyon** — Sakin hava, hafif esinti ve orta esinti önayarları rüzgâr yönünü koruyarak hız ve türbülansı değiştirir. Değerler eğitim amaçlıdır.
+- **Küçük ekranlar** — 1024 × 600 ve 1280 × 720 düzenlerinde çalışma alanı için daha fazla yer ayrıldı. Yarışma tabloları yatay kaydırılabiliyor. Revizyon penceresi araç çubukları arasına sığıyor. Durum metni gerektiğinde ikinci satıra geçiyor.
+- **Uçuş kayıtları** — PX4 ve ArduPilot projelerinden üç [açık örnekle içe aktarma testleri](docs/accuracy.md#external-flight-log-import) eklendi. Okuyucu, bütünlük denetiminden geçen DataFlash dosyasında son mesaj yarım kalmışsa bu mesajı atlayıp uyarı gösteriyor.
+- **Deneysel karşılaştırma** — [UIUC APC 9×4.7SF ölçümleri](docs/accuracy.md#independent-check-on-a-fifth-propeller) ile beşinci pervane örneği eklendi.
+
+### Bilinen sınırlamalar
+- Statik testte model, ölçülen itki katsayısını %14,9 ve güç katsayısını %19,3 düşük hesapladı. İleri uçuşta yüksek ilerleme oranında verim farkı büyüyebiliyor. Bu testler tüm hava aracının uçuş sonuçlarını doğrulamıyor.
+- Linux derleme ve test adımları Ubuntu 22.04 üzerinde CI iş akışında çalışır.
+
 ## [0.0.3] - 2026-11-21
 
 Optimizasyon, üç seviyeli formül açıklamaları, hesaplarla tutarlı uçuş simülatörü, yarışma desteği ve rapor paketi, ölçüm verisiyle kalibrasyon, geri al/yinele ve tasarım karşılaştırma araçları, kimyaya göre batarya modeli, rüzgârlı görev yarıçapı, gerçekçi 3D görünüm, gerçekçi parametrik CAD ve Linux sürümü.

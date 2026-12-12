@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
-  "updated": "2026-11-20",
+  "updated": "2026-12-12",
   "files": {
     "cells.json": {
-      "sha256": "44a9f10fce290abf604137c162b2a8f0dd013839bf84b887d3221b113aae7d5f",
-      "schema_version": 1
+      "sha256": "6a18061378bd1d87461d6989b60054a1166c6f795a1889caba129a5aa4d063b7",
+      "schema_version": 2
     },
     "packs.json": {
-      "sha256": "a8be4f64cf50694613c2e1807e84c02120441eb09c8591456e54abe31ab4a985",
-      "schema_version": 1
+      "sha256": "538bd873a003488baeb6265d96da5c572817a905789ce4e27f54942825fc258e",
+      "schema_version": 2
     },
     "motors.json": {
-      "sha256": "a8be4f64cf50694613c2e1807e84c02120441eb09c8591456e54abe31ab4a985",
-      "schema_version": 1
+      "sha256": "7c31899a8b164c3d73f75464cd1883bbb5712ea8932b8e8dc06a1108403d4362",
+      "schema_version": 2
     },
     "props.json": {
-      "sha256": "6b1132e01d64fd5f274ecf080ab3295a68405efdab19570c1c8068c05e0999e8",
-      "schema_version": 1
+      "sha256": "7ca5add2888f11869a5a59a889b33e5125629c1dc2611200facc2707b493089e",
+      "schema_version": 2
     },
     "escs.json": {
-      "sha256": "a8be4f64cf50694613c2e1807e84c02120441eb09c8591456e54abe31ab4a985",
-      "schema_version": 1
+      "sha256": "1d3e5fa88fa56db1de7248d8c094bbd7e8f895492ead958e8fdbcf883b4c1a80",
+      "schema_version": 2
     }
   }
 }

@@ -5,7 +5,9 @@
 pub mod check;
 pub mod compare;
 pub mod interop;
+mod sources;
 pub mod templates;
+pub use sources::RuleSource;
 
 use crate::i18n::Lang;
 use serde::{Deserialize, Serialize};
@@ -291,6 +293,8 @@ pub struct RuleOverride {
 pub struct TemplateCustomization {
     pub limit_overrides: HashMap<String, RuleOverride>,
     pub custom_rules: Vec<CompetitionRule>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub sources: HashMap<String, RuleSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -339,6 +343,29 @@ impl ProjectCompetitionConfig {
             .customizations
             .entry(template_id.to_string())
             .or_default();
+        // A changed threshold must be checked again against the cited edition.
+        if let Some(source) = cust.sources.get_mut(rule_id) {
+            let previous = cust
+                .custom_rules
+                .iter()
+                .find(|r| r.id == rule_id)
+                .map(|r| (r.limit, r.limit_max))
+                .or_else(|| {
+                    cust.limit_overrides
+                        .get(rule_id)
+                        .map(|r| (r.limit, r.limit_max))
+                })
+                .or_else(|| {
+                    templates::find_template(template_id)?
+                        .rules
+                        .iter()
+                        .find(|r| r.id == rule_id)
+                        .map(|r| (r.limit, r.limit_max))
+                });
+            if previous != Some((limit, limit_max)) {
+                source.checked_on.clear();
+            }
+        }
         if let Some(cr) = cust.custom_rules.iter_mut().find(|r| r.id == rule_id) {
             cr.limit = limit;
             cr.limit_max = limit_max;
@@ -366,6 +393,7 @@ impl ProjectCompetitionConfig {
     pub fn remove_custom_rule(&mut self, template_id: &str, rule_id: &str) {
         if let Some(cust) = self.customizations.get_mut(template_id) {
             cust.custom_rules.retain(|r| r.id != rule_id);
+            cust.sources.remove(rule_id);
         }
     }
 

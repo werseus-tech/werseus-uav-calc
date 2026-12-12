@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Uçuş logu CSV okuyucu: başlık tahmini (Betaflight / ArduPilot / PX4), sütun eşleme, birim
-//! dönüşümü ve satır satır (akış) okuma. İkili günlük dosyaları (.bbl/.bin/.ulg) okunmaz.
+//! dönüşümü ve satır satır (akış) okuma. BIN ve ULG akışlarını binary modülü okur.
 
 use std::io::BufRead;
 
@@ -187,6 +187,8 @@ pub struct Log {
     pub truncated: bool,
     /// Zaman sütunu eşlenmedi: 10 Hz varsayıldı.
     pub time_assumed: bool,
+    /// DataFlash yarım kalan tek son mesajla bitti; o mesaj atlandı.
+    pub partial_tail: bool,
 }
 
 impl Log {

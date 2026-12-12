@@ -139,6 +139,38 @@ What this shows:
   cruise on a low-pitch propeller will look worse in the model than in reality. The model was
   deliberately not tuned to this data; the test pins the found deviations.
 
+### Independent check on a fifth propeller
+
+The [UIUC static measurements](https://m-selig.ae.illinois.edu/props/volume-1/data/apcsf_9x4.7_static_kt1032.txt)
+for the APC 9×4.7 Slow Flyer at 4,942 rpm give CT = 0.1175 and CP = 0.0481.
+The unchanged model gives 0.1000 and 0.0388, underestimating these coefficients by
+14.9% and 19.3%. The regression test uses the same static tolerances as the first four propellers.
+
+The [6,029 rpm run](https://m-selig.ae.illinois.edu/props/volume-1/data/apcsf_9x4.7_kt1035_6029.txt)
+also shows the limit of the approximation. At J = 0.404, measured efficiency was 0.614
+and the model gave 0.654. At J = 0.512, measured efficiency was 0.528 and the model
+gave 0.241. The test reports all five sampled deviations. Passing the static check
+does not establish accuracy across the forward-flight envelope.
+
+Run `cargo test --locked --test uiuc_propeller_validation -- --nocapture` to see the comparison.
+
+### External flight log import
+
+The following public fixtures exercise binary decoding independently of the aerodynamic model.
+Keep the files outside the repository. Use the linked revisions and verify each SHA-256 digest.
+
+| File | Expected import | SHA-256 |
+| --- | --- | --- |
+| [sample.ulg](https://raw.githubusercontent.com/PX4/pyulog/07efc5ba91eea280fa48b6f8a061c9512c7b5c2b/test/sample.ulg) | No battery samples. The importer returns NoSamples. | `81952e6059bc095717e7911c010e07f85749d6b04d332a5ffc51575a3fd0a558` |
+| [sample.bin](https://raw.githubusercontent.com/ArduPilot/MethodicConfigurator/8685723c819d4439e686eb0943187f5e2baa54a8/ardupilot_methodic_configurator/vehicle_templates/ArduCopter/Tarot_X4/2024-08-05%2018-48-54.bin) | 1,419 samples over 141.8 s. The last incomplete message triggers a warning. | `a4dc00507cc8448c0ce320279e70040de3af3439dd4c3dd5363a7fa388609108` |
+| [sample_log_small.ulg](https://raw.githubusercontent.com/PX4/pyulog/07efc5ba91eea280fa48b6f8a061c9512c7b5c2b/test/sample_log_small.ulg) | 21 samples from the first battery over 6.0 s. The two batteries stay separate. | `68d1020f688109f027dba08d2950247cc0ae34aaefdcf37e4a7d60838f3e1aa3` |
+
+Set `WERSEUS_LOG_DIR` to the directory containing the three files and run
+`cargo test --locked --test external_logs -- --ignored --nocapture`.
+The two PX4 fixtures come from pyulog. The DataFlash recording comes from the
+ArduPilot MethodicConfigurator Tarot X4 template. These checks cover file handling.
+They do not measure prediction error for an aircraft.
+
 ## Control-surface effectiveness
 
 The AVL export now writes `CONTROL` blocks for the project's control surfaces (aileron,

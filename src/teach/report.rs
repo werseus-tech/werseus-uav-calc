@@ -84,7 +84,7 @@ pub fn generate_classroom_report(
                 let score_str = if answered == 0 {
                     "Çözülmedi".to_string()
                 } else {
-                    format!("{correct} / 3 Doğru")
+                    format!("{correct} / {} Doğru", l.quiz.len())
                 };
                 md.push_str(&format!(
                     "| {} | {} | {} | {} |\n",
@@ -106,7 +106,7 @@ pub fn generate_classroom_report(
                 let score_str = if answered == 0 {
                     "Not taken".to_string()
                 } else {
-                    format!("{correct} / 3 Correct")
+                    format!("{correct} / {} Correct", l.quiz.len())
                 };
                 md.push_str(&format!(
                     "| {} | {} | {} | {} |\n",
@@ -135,22 +135,38 @@ pub fn generate_classroom_report(
 
         match lang {
             Lang::Tr => md.push_str(&format!(
-                "### Ders {}: {} (Puan: {}/3)\n\n",
-                l.id, l.title, correct
+                "### Ders {}: {} (Puan: {}/{})\n\n",
+                l.id,
+                l.title,
+                correct,
+                l.quiz.len()
             )),
             Lang::En => md.push_str(&format!(
-                "### Lesson {}: {} (Score: {}/3)\n\n",
-                l.id, l.title, correct
+                "### Lesson {}: {} (Score: {}/{})\n\n",
+                l.id,
+                l.title,
+                correct,
+                l.quiz.len()
             )),
         }
 
         for q in &l.quiz {
             if let Some(chosen_idx) = teacher.get_answer(l.id, q.number) {
                 let is_ok = q.is_correct(chosen_idx);
-                let mark = if is_ok {
-                    "✓ (Doğru)"
-                } else {
-                    "✗ (Yanlış)"
+                let mark = match (lang, is_ok) {
+                    (Lang::Tr, true) => "✓ (Doğru)",
+                    (Lang::Tr, false) => "✗ (Yanlış)",
+                    (Lang::En, true) => "✓ (Correct)",
+                    (Lang::En, false) => "✗ (Incorrect)",
+                };
+                let (question, answer, expected, explanation) = match lang {
+                    Lang::Tr => ("Soru", "Öğrenci Yanıtı", "Doğru Yanıt", "Çözüm Açıklaması"),
+                    Lang::En => (
+                        "Question",
+                        "Student answer",
+                        "Correct answer",
+                        "Explanation",
+                    ),
                 };
                 let chosen_opt_text = q.options.get(chosen_idx).map(|s| s.as_str()).unwrap_or("—");
                 let correct_opt_text = q
@@ -159,21 +175,21 @@ pub fn generate_classroom_report(
                     .map(|s| s.as_str())
                     .unwrap_or("—");
 
-                md.push_str(&format!("**Soru {}.** {}\n\n", q.number, q.question));
+                md.push_str(&format!("**{question} {}.** {}\n\n", q.number, q.question));
                 md.push_str(&format!(
-                    "- **Öğrenci Yanıtı:** {}) {} — {}\n",
+                    "- **{answer}:** {}) {} — {}\n",
                     QuizQuestion::option_letter(chosen_idx),
                     chosen_opt_text,
                     mark
                 ));
                 if !is_ok {
                     md.push_str(&format!(
-                        "- **Doğru Yanıt:** {}) {}\n",
+                        "- **{expected}:** {}) {}\n",
                         QuizQuestion::option_letter(q.correct_index),
                         correct_opt_text
                     ));
                 }
-                md.push_str(&format!("- **Çözüm Açıklaması:** {}\n\n", q.explanation));
+                md.push_str(&format!("- **{explanation}:** {}\n\n", q.explanation));
             }
         }
     }

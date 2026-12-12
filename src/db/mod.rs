@@ -2,6 +2,8 @@
 //! Topluluk bileşen veritabanı (Community Component Database) yönetimi.
 //! GitHub raw üzerinden güncelleme, SHA-256 ve şema doğrulama, yerel kalıcılık (%APPDATA%\WerSeuS\db\).
 
+pub mod catalog;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -372,7 +374,7 @@ pub fn load_active_database_from_dir(
     if manifest_path.is_file() {
         if let Ok(manifest_bytes) = std::fs::read(&manifest_path) {
             if let Ok(manifest) = serde_json::from_slice::<Manifest>(&manifest_bytes) {
-                if manifest.schema_version == 1 {
+                if matches!(manifest.schema_version, 1 | 2) {
                     if let (Some(cells), Some(packs)) = (
                         validate_and_load_file::<DatabaseCell>(dir, "cells.json", &manifest),
                         validate_and_load_file::<DatabasePack>(dir, "packs.json", &manifest),
@@ -436,6 +438,9 @@ fn validate_and_load_file<T: serde::de::DeserializeOwned>(
     manifest: &Manifest,
 ) -> Option<Vec<T>> {
     let file_entry = manifest.files.get(filename)?;
+    if !matches!(file_entry.schema_version, 1 | 2) {
+        return None;
+    }
     let path = dir.join(filename);
     let bytes = std::fs::read(&path).ok()?;
 
@@ -561,7 +566,7 @@ pub fn update_database_with_fetcher(
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("Manifest ayrıştırma hatası (geçersiz JSON): {e}"))?;
 
-    if manifest.schema_version != 1 {
+    if !matches!(manifest.schema_version, 1 | 2) {
         return Err(format!(
             "Desteklenmeyen manifest şema sürümü: {}",
             manifest.schema_version
@@ -604,6 +609,9 @@ pub fn update_database_with_fetcher(
             ));
         }
 
+        if !matches!(entry.schema_version, 1 | 2) {
+            return Err(format!("{filename} şema sürümü desteklenmiyor"));
+        }
         // Şema doğrulaması
         if filename == "cells.json" {
             let cells_file: DataFile<DatabaseCell> = serde_json::from_slice(&file_bytes)

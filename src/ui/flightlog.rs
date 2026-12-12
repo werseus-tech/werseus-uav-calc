@@ -10,6 +10,7 @@ use crate::calibration::flightlog::{
     BatteryDischargeSummary, apply_flight_log_fit, fit_flight_log_from_analysis, summarize_battery,
 };
 use crate::calibration::{compare_predictions, current_date_utc};
+use crate::flightlog::binary::{Format, ImportError};
 use crate::flightlog::compare::{self, DesignPrediction, Metric};
 use crate::flightlog::csv::{
     self, AltUnit, CurUnit, Field, Log, Mapping, SpeedUnit, ThrottleUnit, TimeUnit, VoltUnit,
@@ -43,6 +44,7 @@ struct Loaded {
     bad_rows: usize,
     total_rows: usize,
     truncated: bool,
+    partial_tail: bool,
     time_assumed: bool,
     has_power: bool,
     has_speed: bool,
@@ -113,6 +115,7 @@ fn build_loaded(log: &Log) -> Loaded {
         bad_rows: log.bad_rows,
         total_rows: log.total_rows,
         truncated: log.truncated,
+        partial_tail: log.partial_tail,
         time_assumed: log.time_assumed,
         has_power: log.has_power(),
         has_speed: log.has_speed(),
@@ -132,9 +135,14 @@ fn start_load(st: &mut State, ctx: &egui::Context) {
         let slot = slot.clone();
         move || {
             let res = match std::fs::File::open(&path) {
-                Ok(f) => csv::read_log(BufReader::with_capacity(1 << 20, f), &map, csv::MAX_ROWS)
-                    .map(|l| build_loaded(&l))
-                    .map_err(log_error_text),
+                Ok(f) => match Format::from_path(&path) {
+                    Some(format) => format.read(f).map_err(import_error_text),
+                    None => {
+                        csv::read_log(BufReader::with_capacity(1 << 20, f), &map, csv::MAX_ROWS)
+                            .map_err(log_error_text)
+                    }
+                }
+                .map(|l| build_loaded(&l)),
                 Err(e) => Err(tf("flightlog.err_io", &[e.to_string()])),
             };
             if let Ok(mut g) = slot.lock() {
@@ -149,6 +157,15 @@ fn start_load(st: &mut State, ctx: &egui::Context) {
     }
 }
 
+fn import_error_text(err: ImportError) -> String {
+    match err {
+        ImportError::Io(e) => tf("flightlog.err_io", &[e.to_string()]),
+        ImportError::Invalid => t("flightlog.err_binary").to_owned(),
+        ImportError::TooLarge => t("flightlog.err_size").to_owned(),
+        ImportError::NoSamples => t("flightlog.err_battery").to_owned(),
+    }
+}
+
 /// CSV reader error as a user message (also used by the simulator's log replay).
 pub(crate) fn log_error_text(e: csv::LogError) -> String {
     match e {
@@ -158,10 +175,13 @@ pub(crate) fn log_error_text(e: csv::LogError) -> String {
     }
 }
 
-/// Reads a flight-log CSV with this tab's reader and automatic column mapping (used by the
+/// Reads a saved flight log with this tab's reader and automatic column mapping (used by the
 /// flight simulator's log replay, so both read the same files the same way).
 pub(crate) fn read_log_file(path: &std::path::Path) -> Result<Log, String> {
     let open = || std::fs::File::open(path).map_err(|e| tf("flightlog.err_io", &[e.to_string()]));
+    if let Some(format) = Format::from_path(path) {
+        return format.read(open()?).map_err(import_error_text);
+    }
     let headers = csv::read_headers(BufReader::new(open()?)).map_err(log_error_text)?;
     let map = csv::guess_mapping(&headers);
     csv::read_log(
@@ -194,16 +214,28 @@ fn poll(st: &mut State) {
 
 fn open_dialog(st: &mut State, ctx: &egui::Context) {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("CSV", &["csv", "txt", "tsv"])
+        .add_filter(
+            "CSV / ArduPilot / PX4",
+            &["csv", "txt", "tsv", "bin", "ulg"],
+        )
         .pick_file()
     else {
         return;
     };
+    if Format::from_path(&path).is_some() {
+        *st = State {
+            path: Some(path),
+            ..State::default()
+        };
+        start_load(st, ctx);
+        return;
+    }
     match std::fs::File::open(&path)
         .map_err(|e| e.to_string())
         .and_then(|f| csv::read_headers(BufReader::new(f)).map_err(|e| format!("{e:?}")))
     {
         Ok(h) => {
+            *st = State::default();
             st.map = csv::guess_mapping(&h);
             st.headers = h;
             st.path = Some(path);
@@ -282,6 +314,8 @@ fn show_state(ui: &mut Ui, p: &mut Project, m: &Model, lib: &Library, st: &mut S
     }
     if !st.headers.is_empty() {
         mapping_ui(ui, st);
+    } else if st.loaded.is_some() && st.path.as_deref().and_then(Format::from_path).is_some() {
+        ui.label(egui::RichText::new(t("flightlog.binary_info")).weak());
     }
     let Some(l) = st.loaded.clone() else {
         if !loading && st.error.is_none() {
@@ -688,6 +722,9 @@ fn warnings(ui: &mut Ui, l: &Loaded) {
             Status::Warn,
             &tf("flightlog.warn_trunc", &[csv::MAX_ROWS.to_string()]),
         );
+    }
+    if l.partial_tail {
+        components::banner(ui, Status::Warn, t("flightlog.warn_partial_tail"));
     }
     if l.time_assumed {
         components::banner(ui, Status::Warn, t("flightlog.warn_time"));

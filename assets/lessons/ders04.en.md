@@ -57,3 +57,11 @@ C) 80 minutes (approximately 1.34 hours)
 D) 150 minutes
 *Correct Answer:* C
 *Explanation:* Endurance is given by $t = E_{usable} / P = 96.7\text{ Wh} / 72.1\text{ W} \approx 1.34\text{ hours}$. Converting to minutes gives $1.34 \times 60 \approx 80.4\text{ minutes}$ (matches the Section 6 test vector).
+
+**4. In the graph, how much energy does a 10 W lamp use in 60 minutes?**
+A) 5 Wh
+B) 60 Wh
+C) 10 Wh
+D) 600 Wh
+*Correct Answer:* C
+*Explanation:* 60 minutes is one hour. 10 W × 1 hour = 10 Wh. Halving the time gives 5 Wh.

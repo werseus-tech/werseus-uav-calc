@@ -57,3 +57,11 @@ C) 80 dakika (yaklaşık 1.34 saat)
 D) 150 dakika
 *Doğru Cevap:* C
 *Açıklama:* Uçuş süresi $t = E_{usable} / P = 96.7\text{ Wh} / 72.1\text{ W} \approx 1.34\text{ saat}$'tir. $1.34 \times 60 \approx 80.4\text{ dakika}$ eder (Doğrulanmış spesifikasyon Bölüm 6 test vektörü).
+
+**4. Grafikte 10 W gücündeki bir lamba 60 dakika açık kalırsa ne kadar enerji tüketir?**
+A) 5 Wh
+B) 60 Wh
+C) 10 Wh
+D) 600 Wh
+*Doğru Cevap:* C
+*Açıklama:* 60 dakika bir saattir. 10 W × 1 saat = 10 Wh. Süreyi yarıya indirirsen tüketim 5 Wh olur.

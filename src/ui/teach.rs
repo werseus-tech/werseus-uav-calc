@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub struct TeacherUiState {
     pub is_open: bool,
     pub selected_lesson_id: u8,
+    lamp_watts: f64,
+    lamp_minutes: f64,
     pub why_dialog: Option<(ResultMetric, StaticExplanation)>,
     pub show_report_dialog: bool,
     pub report_content: String,
@@ -32,6 +34,8 @@ impl TeacherUiState {
         Self {
             is_open: false,
             selected_lesson_id: 1,
+            lamp_watts: 10.0,
+            lamp_minutes: 30.0,
             why_dialog: None,
             show_report_dialog: false,
             report_content: String::new(),
@@ -195,7 +199,7 @@ impl TeacherUiState {
                         let status_prefix = if is_done { "[OK]" } else { "[•]" };
                         let (correct, ans) = self.teacher_settings.quiz_score_for_lesson(l);
                         let score_tag = if ans > 0 {
-                            format!(" ({correct}/3)")
+                            format!(" ({correct}/{})", l.quiz.len())
                         } else {
                             String::new()
                         };
@@ -292,6 +296,11 @@ impl TeacherUiState {
                             ui.add_space(space::XS);
                         }
 
+                        if lesson.id == 4 {
+                            energy_lab(ui, &mut self.lamp_watts, &mut self.lamp_minutes);
+                            ui.add_space(space::S);
+                        }
+
                         // 4. Mini Deney
                         if !lesson.mini_experiment.is_empty() {
                             tinted_frame(tk, tk.success_soft).show(ui, |ui| {
@@ -320,7 +329,7 @@ impl TeacherUiState {
                         }
 
                         // 6. Etkileşimli Mini Test
-                        let (correct, _answered) =
+                        let (correct, answered) =
                             self.teacher_settings.quiz_score_for_lesson(&lesson);
                         let quiz_len = lesson.quiz.len();
                         components::section::section_header_with(ui, t("teach.sec_quiz"), |ui| {
@@ -334,6 +343,14 @@ impl TeacherUiState {
                         });
                         ui.add_space(space::XS / 2.0);
 
+                        ui.add(
+                            egui::ProgressBar::new(answered as f32 / quiz_len.max(1) as f32).text(
+                                tf(
+                                    "teach.lab.answered",
+                                    &[answered.to_string(), quiz_len.to_string()],
+                                ),
+                            ),
+                        );
                         for q in &lesson.quiz {
                             tinted_frame(tk, tk.surface_alt).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -538,5 +555,92 @@ impl TeacherUiState {
             .show(ui, |ui| {
                 ui.monospace(&self.report_content);
             });
+    }
+}
+
+/// Standalone classroom example. Never changes the design or the stored project.
+fn lamp_energy_wh(watts: f64, minutes: f64) -> f64 {
+    watts * minutes / 60.0
+}
+
+fn energy_lab(ui: &mut Ui, watts: &mut f64, minutes: &mut f64) {
+    use egui_plot::{Line, Plot, Points};
+    let tk = theme::tokens(ui);
+    ui.strong(t("teach.lab.title"));
+    ui.label(t("teach.lab.prompt"));
+    ui.add(
+        egui::Slider::new(watts, 1.0..=50.0)
+            .step_by(1.0)
+            .suffix(" W"),
+    );
+    ui.add(
+        egui::Slider::new(minutes, 0.0..=120.0)
+            .step_by(1.0)
+            .suffix(" min"),
+    );
+    let energy = lamp_energy_wh(*watts, *minutes);
+    ui.colored_label(
+        tk.accent,
+        format!("{watts:.0} W × {minutes:.0} min / 60 = {energy:.2} Wh"),
+    );
+    Plot::new("lamp_energy")
+        .height(164.0)
+        .allow_scroll(false)
+        .allow_drag(false)
+        .allow_zoom(false)
+        .include_y(100.0)
+        .x_axis_label(t("teach.lab.time"))
+        .y_axis_label(t("teach.lab.energy"))
+        .show(ui, |plot| {
+            plot.line(
+                Line::new(
+                    t("teach.lab.energy"),
+                    vec![[0.0, 0.0], [120.0, lamp_energy_wh(*watts, 120.0)]],
+                )
+                .color(tk.accent)
+                .width(2.0),
+            );
+            plot.points(
+                Points::new(t("teach.lab.selected"), vec![[*minutes, energy]])
+                    .color(tk.success)
+                    .radius(5.0),
+            );
+        });
+    ui.label(
+        RichText::new(t("teach.lab.source"))
+            .small()
+            .color(tk.text_weak),
+    );
+}
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    #[test]
+    fn lamp_time_and_power_have_independent_linear_effects() {
+        assert_eq!(lamp_energy_wh(10.0, 0.0), 0.0);
+        assert_eq!(lamp_energy_wh(10.0, 30.0), 5.0);
+        assert_eq!(lamp_energy_wh(10.0, 60.0), lamp_energy_wh(20.0, 30.0));
+        assert_eq!(lamp_energy_wh(50.0, 120.0), 100.0);
+    }
+
+    #[test]
+    fn graph_quiz_keeps_old_answers_and_round_trips_across_languages() {
+        let mut settings = TeacherSettings::default();
+        settings.set_answer(4, 1, 1);
+        let lesson = lesson_for_id(4, Lang::Tr).unwrap();
+        let (_, answered) = settings.quiz_score_for_lesson(&lesson);
+        assert_eq!(answered, 1);
+        assert_eq!(settings.get_answer(4, 4), None);
+        settings.set_answer(4, 4, 2);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: TeacherSettings = serde_json::from_str(&saved).unwrap();
+        for lang in [Lang::Tr, Lang::En] {
+            let lesson = lesson_for_id(4, lang).unwrap();
+            assert!(lesson.quiz[3].is_correct(2));
+            assert_eq!(restored.quiz_score_for_lesson(&lesson), (2, 2));
+            assert_eq!(restored.get_answer(4, 1), Some(1));
+        }
     }
 }

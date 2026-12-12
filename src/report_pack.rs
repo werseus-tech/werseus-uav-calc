@@ -10,7 +10,9 @@
 //! Bölüm düzeni üç şablondan biridir: TEKNOFEST tarzı teknik tasarım raporu, SAE Aero Design
 //! raporu ve AUVSI SUAS tarzı teknik tasarım raporu. Hepsi yalnız öğrenci takımlarına başlangıç
 //! iskeletidir; resmi biçim iddiası yoktur (resmi kural numarası da yazılmaz).
-use crate::calc::{Model, constraint};
+pub(crate) mod review;
+
+use crate::calc::{Library, Model, constraint};
 use crate::competition::check::{RuleStatus, check};
 use crate::i18n::{Lang, t_lang, tf_lang};
 use crate::project::{DroneType, Project};
@@ -1046,6 +1048,18 @@ pub fn build(
     tpl: ReportTemplate,
     bom_overrides: &std::collections::HashMap<String, f64>,
 ) -> ReportPack {
+    build_with_library(&Library::embedded(), p, m, lang, tpl, bom_overrides)
+}
+
+/// Pass the same library used to evaluate the current design for saved variants.
+pub fn build_with_library(
+    lib: &Library,
+    p: &Project,
+    m: &Model,
+    lang: Lang,
+    tpl: ReportTemplate,
+    bom_overrides: &std::collections::HashMap<String, f64>,
+) -> ReportPack {
     let tl = |k: &'static str| t_lang(k, lang).to_string();
     let wing = p.drone_type.has_wing();
     let (comp_name, rule_table, rule_json) = rules(p, m, lang);
@@ -1216,6 +1230,9 @@ pub fn build(
         }
         sections.push(sec);
     }
+    // Preserve template-specific numbering and keep the formula appendix last.
+    let index = sections.len().saturating_sub(1);
+    sections.insert(index, review::section(p, m, lib, lang));
     ReportPack {
         title: tf_lang("rp.title_fmt", lang, &[tpl.label(lang)]),
         project_name: p.name.clone(),
@@ -1244,7 +1261,7 @@ pub fn build(
 // ------------------------------------------------------------------------------------------
 
 fn md_cell(s: &str) -> String {
-    s.replace('|', "\\|").replace('\n', " ")
+    esc(s).replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
 /// Markdown (grafikler `charts/<id>.svg` dosyalarına bağlanır).
@@ -1424,7 +1441,20 @@ pub fn write_package(
     tpl: ReportTemplate,
     bom_overrides: &std::collections::HashMap<String, f64>,
 ) -> Result<PathBuf, String> {
-    let r = build(p, m, lang, tpl, bom_overrides);
+    write_package_with_library(&Library::embedded(), parent, p, m, lang, tpl, bom_overrides)
+}
+
+/// Export with the active design library, including locally installed catalogues.
+pub fn write_package_with_library(
+    lib: &Library,
+    parent: &Path,
+    p: &Project,
+    m: &Model,
+    lang: Lang,
+    tpl: ReportTemplate,
+    bom_overrides: &std::collections::HashMap<String, f64>,
+) -> Result<PathBuf, String> {
+    let r = build_with_library(lib, p, m, lang, tpl, bom_overrides);
     let dir = create_unique_dir(
         parent,
         &format!("{}_{}_report", safe_name(&p.name), tpl.slug()),

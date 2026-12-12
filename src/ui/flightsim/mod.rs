@@ -1069,6 +1069,14 @@ fn controls(ui: &mut Ui, p: &Project, m: &Model, st: &mut FlightSimState, tk: &t
     );
     let mut wind = st.wind;
     let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for p in &WIND_PRESETS {
+            if tool_button(ui, t(p.label), t("flightsim.preset.tip")).clicked() {
+                wind = p.apply(wind);
+                changed = true;
+            }
+        }
+    });
     changed |= ui
         .add(egui::Slider::new(&mut wind.speed, 0.0..=15.0).text(t("flightsim.wind_speed")))
         .changed();
@@ -1369,6 +1377,42 @@ fn compare_table(ui: &mut Ui, sim: &Sim, c: &CalcReference, tk: &theme::Tokens) 
     );
 }
 
+/// Illustrative teaching presets for the Scenarios panel. They only fill the
+/// wind speed and turbulence sliders; the direction stays as set.
+struct WindPreset {
+    label: &'static str,
+    speed: f64,
+    turbulence: f64,
+}
+
+impl WindPreset {
+    fn apply(&self, current: WindConfig) -> WindConfig {
+        WindConfig {
+            speed: self.speed,
+            turbulence: self.turbulence,
+            ..current
+        }
+    }
+}
+
+const WIND_PRESETS: [WindPreset; 3] = [
+    WindPreset {
+        label: "flightsim.preset.calm",
+        speed: 0.0,
+        turbulence: 0.0,
+    },
+    WindPreset {
+        label: "flightsim.preset.light_breeze",
+        speed: 3.0,
+        turbulence: 0.1,
+    },
+    WindPreset {
+        label: "flightsim.preset.moderate_breeze",
+        speed: 6.0,
+        turbulence: 0.3,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1397,6 +1441,25 @@ mod tests {
             }
         }
         assert!(n > 40, "found {n} keys");
+    }
+
+    #[test]
+    fn wind_presets_fit_sliders_and_keep_direction() {
+        let start = WindConfig {
+            from_deg: 123.0,
+            ..WindConfig::default()
+        };
+        let mut prev = -1.0;
+        for p in &WIND_PRESETS {
+            let w = p.apply(start);
+            assert_eq!(w.from_deg, 123.0);
+            assert!((0.0..=15.0).contains(&w.speed));
+            assert!((0.0..=1.0).contains(&w.turbulence));
+            assert!(w.speed > prev, "presets ordered by speed");
+            prev = w.speed;
+        }
+        assert_eq!(WIND_PRESETS[0].apply(start).speed, 0.0);
+        assert_eq!(WIND_PRESETS[0].apply(start).turbulence, 0.0);
     }
 
     fn replay_log() -> crate::flightlog::csv::Log {

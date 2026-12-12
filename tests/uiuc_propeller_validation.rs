@@ -17,6 +17,7 @@
 //! | APC 10x7 Thin Elec.  | `apce_10x7_static_pg0811.txt`     | `apce_10x7_pg0816_6015.txt`     |
 //! | APC 9x6 Thin Elec.   | `apce_9x6_static_rd0987.txt`      | `apce_9x6_rd0992_6015.txt`      |
 //! | APC 11x4.7 Slow Flyer| `apcsf_11x4.7_static_pg0526.txt`  | `apcsf_11x4.7_pg0532_6006.txt`  |
+//! | APC 9x4.7 Slow Flyer | `apcsf_9x4.7_static_kt1032.txt`   | `apcsf_9x4.7_kt1035_6029.txt`   |
 //!
 //! The model is used exactly as the app uses it: two blades, the nominal diameter and pitch,
 //! and the project's default figure of merit ([`FM_DEFAULT`]); it is **not** tuned to these
@@ -220,4 +221,78 @@ fn zero_crossing(pts: &[(f64, f64, f64, f64)]) -> f64 {
     let (jp, ctp, ..) = pts[pts.len() - 2];
     // Extrapolate the last two points linearly to CT = 0.
     j + (j - jp) * ct / (ctp - ct)
+}
+
+/// APC 9x4.7 Slow Flyer, kept out of [`PROPS`] so the four-prop checks above stay as found.
+/// Static point from `apcsf_9x4.7_static_kt1032.txt`, advance-ratio points from
+/// `apcsf_9x4.7_kt1035_6029.txt` (about 6000 rpm).
+const APCSF_9X4_7: Prop = Prop {
+    name: "APC 9x4.7SF",
+    d_in: 9.0,
+    pitch_in: 4.7,
+    static_pt: (4942.0, 0.1175, 0.0481),
+    j_pts: &[
+        (0.105, 0.1065, 0.0466, 0.240),
+        (0.216, 0.0899, 0.0441, 0.441),
+        (0.321, 0.0726, 0.0410, 0.568),
+        (0.404, 0.0564, 0.0371, 0.614),
+        (0.512, 0.0308, 0.0299, 0.528),
+    ],
+};
+
+#[test]
+fn apcsf_9x4_7_against_uiuc() {
+    let p = &APCSF_9X4_7;
+    let m = model(p);
+    let (rpm_u, ct_u, cp_u) = p.static_pt;
+    let (ct_m, cp_m) = m.coefficients(0.0, 1.0);
+    eprintln!(
+        "{} static ({rpm_u:.0} rpm): CT uiuc {ct_u:.4} model {ct_m:.4} ({:+.1} %), CP uiuc {cp_u:.4} model {cp_m:.4} ({:+.1} %), FM uiuc {:.3} model {:.3}",
+        p.name,
+        pct(ct_m, ct_u),
+        pct(cp_m, cp_u),
+        fm(ct_u, cp_u),
+        fm(ct_m, cp_m)
+    );
+    // Same static thresholds as `static_coefficients_against_uiuc`.
+    assert!(
+        (0.78..=0.95).contains(&(ct_m / ct_u)),
+        "{} CT {ct_m} vs {ct_u}",
+        p.name
+    );
+    assert!(
+        (0.70..=0.90).contains(&(cp_m / cp_u)),
+        "{} CP {cp_m} vs {cp_u}",
+        p.name
+    );
+    assert!(
+        (fm(ct_m, cp_m) - fm(ct_u, cp_u)).abs() <= 0.13,
+        "{} FM",
+        p.name
+    );
+
+    // Forward flight: reported only, no thresholds (the model is not tuned to this prop).
+    eprintln!("{} (J0 = {:.3})", p.name, m.j0());
+    eprintln!(
+        "   J     CT uiuc CT model    dCT %  CP uiuc CP model    dCP %  eta uiuc eta model  d eta"
+    );
+    for &(j, ct_u, cp_u, eta_u) in p.j_pts {
+        let (ct_m, cp_m, eta_m) = at_j(&m, j);
+        eprintln!(
+            "  {j:.3}  {ct_u:>7.4} {ct_m:>8.4} {:>+8.1}  {cp_u:>7.4} {cp_m:>8.4} {:>+8.1}  {eta_u:>8.3} {eta_m:>9.3} {:>+6.3}",
+            pct(ct_m, ct_u),
+            pct(cp_m, cp_u),
+            eta_m - eta_u
+        );
+    }
+    eprintln!(
+        "  zero-thrust J: uiuc {:.3} (extrapolated) model {:.3}",
+        zero_crossing(p.j_pts),
+        m.j0()
+    );
+}
+
+/// Relative deviation of `model` from `measured` in percent.
+fn pct(model: f64, measured: f64) -> f64 {
+    100.0 * (model - measured) / measured
 }

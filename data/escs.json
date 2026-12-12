@@ -1,5 +1,97 @@
 {
-  "schema_version": 1,
-  "updated": "2026-11-10",
-  "items": []
+  "schema_version": 2,
+  "updated": "2026-12-12",
+  "items": [
+    {
+      "id": "kde_uas125uvc_he",
+      "name": "KDE Direct KDE-UAS125UVC-HE",
+      "rated_current_a": 125,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS125UVC-HE product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas125uvc-he",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas35hvc",
+      "name": "KDE Direct KDE-UAS35HVC",
+      "rated_current_a": 35,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS35HVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas35hvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas40uvc",
+      "name": "KDE Direct KDE-UAS40UVC",
+      "rated_current_a": 40,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS40UVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas40uvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas55hvc",
+      "name": "KDE Direct KDE-UAS55HVC",
+      "rated_current_a": 55,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS55HVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas55hvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas75hvc",
+      "name": "KDE Direct KDE-UAS75HVC",
+      "rated_current_a": 75,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS75HVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas75hvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas85uvc",
+      "name": "KDE Direct KDE-UAS85UVC",
+      "rated_current_a": 85,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS85UVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas85uvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    },
+    {
+      "id": "kde_uas95hvc",
+      "name": "KDE Direct KDE-UAS95HVC",
+      "rated_current_a": 95,
+      "rating_duration_s": 180,
+      "source": "KDE Direct KDE-UAS95HVC product specifications",
+      "source_url": "https://www.kdedirect.com/products/kde-uas95hvc",
+      "source_date": "",
+      "verified_by": "maintainer",
+      "manufacturer": "KDE Direct",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
+    }
+  ]
 }

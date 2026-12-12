@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "updated": "2026-11-10",
+  "schema_version": 2,
+  "updated": "2026-12-12",
   "items": [
     {
       "id": "molicel_inr21700_p42a",
@@ -11,9 +11,12 @@
       "mass_g": 70.0,
       "max_cont_a": 45.0,
       "source": "Molicel INR-21700-P42A Technical Data Sheet",
-      "source_url": "",
+      "source_url": "https://www.molicel.com/wp-content/uploads/%E7%84%A6%E9%BB%9E%E7%94%A2%E5%93%81INR21700P42A_1.7_Product-Data-Sheet-of-INR-21700-P42A-80092.pdf",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Molicel",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
     },
     {
       "id": "molicel_inr21700_p45b",
@@ -24,9 +27,12 @@
       "mass_g": 70.0,
       "max_cont_a": 45.0,
       "source": "Molicel INR-21700-P45B Technical Data Sheet",
-      "source_url": "",
+      "source_url": "https://www.molicel.com/wp-content/uploads/INR21700P45B_1.4_Product-Data-Sheet-of-INR-21700-P45B-80109.pdf",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Molicel",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
     },
     {
       "id": "molicel_inr21700_p50b",
@@ -37,9 +43,12 @@
       "mass_g": 70.0,
       "max_cont_a": 60.0,
       "source": "Molicel INR-21700-P50B Technical Data Sheet",
-      "source_url": "",
+      "source_url": "https://www.molicel.com/wp-content/uploads/4.TR%E7%B0%A1%E6%98%93%E8%A6%8F%E6%A0%BC_INR21700P50B_1.1_Product-Data-Sheet-of-INR-21700-P50B-80122.pdf",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Molicel",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
     },
     {
       "id": "samsung_inr21700_50s",
@@ -52,7 +61,10 @@
       "source": "Samsung SDI INR21700-50S Specification Data Sheet",
       "source_url": "",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Samsung SDI",
+      "source_kind": "unconfirmed",
+      "checked_on": ""
     },
     {
       "id": "samsung_inr21700_40t",
@@ -65,7 +77,10 @@
       "source": "Samsung SDI INR21700-40T Specification Data Sheet",
       "source_url": "",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Samsung SDI",
+      "source_kind": "unconfirmed",
+      "checked_on": ""
     },
     {
       "id": "lg_inr21700_m50lt",
@@ -78,7 +93,10 @@
       "source": "LG Energy Solution INR21700-M50LT Product Specification",
       "source_url": "",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "LG Energy Solution",
+      "source_kind": "unconfirmed",
+      "checked_on": ""
     },
     {
       "id": "murata_us18650_vtc6",
@@ -89,9 +107,12 @@
       "mass_g": 46.6,
       "max_cont_a": 15.0,
       "source": "Murata US18650VTC6 Lithium-Ion Secondary Cell Data Sheet",
-      "source_url": "",
+      "source_url": "https://www.murata.com/-/media/webrenewal/products/batteries/cylindrical/datasheet/us18650vtc6-product-datasheet.ashx",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Murata",
+      "source_kind": "manufacturer_document",
+      "checked_on": "2026-12-12"
     },
     {
       "id": "samsung_inr18650_35e",
@@ -104,7 +125,10 @@
       "source": "Samsung SDI INR18650-35E Specification Data Sheet",
       "source_url": "",
       "source_date": "",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "Samsung SDI",
+      "source_kind": "unconfirmed",
+      "checked_on": ""
     },
     {
       "id": "generic_lipo_1s_5000mah",
@@ -117,7 +141,10 @@
       "source": "WerSeuS Generic LiPo 1S 5000 mAh Reference Specification",
       "source_url": "",
       "source_date": "2026-11-10",
-      "verified_by": "maintainer"
+      "verified_by": "maintainer",
+      "manufacturer": "",
+      "source_kind": "illustrative",
+      "checked_on": ""
     }
   ]
 }

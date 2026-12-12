@@ -59,6 +59,13 @@ pub struct PanelRects {
     pub inputs: Option<egui::Rect>,
     /// Çalışma alanı başlığındaki "İleri" düğmesi.
     pub next_button: Option<egui::Rect>,
+    /// Çalışma alanı kaydırma görüş alanı.
+    pub workspace: Option<egui::Rect>,
+    /// Alt durum çubuğu (revizyon penceresi bunun üstünde kalır).
+    pub status: Option<egui::Rect>,
+    /// Çalışma alanı kaydırması (offset.y, en büyük offset.y); gerçek ScrollAreaOutput'tan.
+    #[cfg(test)]
+    pub workspace_scroll: Option<(f32, f32)>,
 }
 
 impl ShellState {
@@ -393,6 +400,11 @@ impl App {
             }
             if ui.button(t("menu_save_as")).clicked() {
                 self.save(true);
+                ui.close();
+            }
+            self.project_files_menu(ui);
+            if ui.button(t("revisions.title")).clicked() {
+                self.revisions.open = true;
                 ui.close();
             }
             ui.separator();
@@ -762,6 +774,7 @@ impl App {
                 }
                 let areas = super::steps::warning_areas(screen);
                 let summary = screen == super::steps::Screen::Summary;
+                scorecard::show_review(ui, &self.project, model, &self.lib);
                 let a = analysis::show(
                     ui,
                     &self.project,
@@ -816,6 +829,7 @@ impl App {
                 );
             },
         );
+        super::schematic::take_battery_edit(ui.ctx(), &mut self.project);
         self.shell.show_sandbox = show_sandbox;
         if hide {
             self.shell.prefs.viewport_open = false;
@@ -1072,8 +1086,9 @@ impl App {
             let (def, min, max) = layout::outputs_viewport_limits(total_h);
             ("center_viewport_outputs", def, min, max)
         } else {
-            let h = layout::viewport_height(total_h, self.shell.prefs.viewport_frac, 200.0, 140.0);
-            ("center_viewport", h, 160.0, (total_h - 120.0).max(170.0))
+            let (h, lo, hi) =
+                layout::center_viewport_limits(total_h, self.shell.prefs.viewport_frac);
+            ("center_viewport", h, lo, hi)
         };
         let resp = egui::Panel::top(id)
             .resizable(true)
@@ -1103,9 +1118,14 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ui, |ui| {
-                egui::ScrollArea::both()
+                // egui 0.37 varsayılanı floating: görünmez kalıyordu; yerel olarak katı çubuk.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                let out = egui::ScrollArea::both()
                     .id_salt("workspace_scroll")
                     .auto_shrink([false, false])
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    )
                     .show(ui, |ui| {
                         if needs.any() {
                             self.workspace_body(ui, model, needs, act);
@@ -1117,6 +1137,14 @@ impl App {
                             );
                         }
                     });
+                self.shell.panel_rects.workspace = Some(out.inner_rect);
+                #[cfg(test)]
+                {
+                    self.shell.panel_rects.workspace_scroll = Some((
+                        out.state.clamped_offset().y,
+                        (out.content_size.y - out.inner_rect.height()).max(0.0),
+                    ));
+                }
             });
     }
 
@@ -1440,6 +1468,7 @@ impl App {
             )
             .show(ui, |ui| self.shell_top_bar(ui, model));
 
+        self.shell.panel_rects = PanelRects::default();
         self.status_bar(ui, model);
 
         let current_step_title = self.tab.label().to_string();
@@ -1478,7 +1507,6 @@ impl App {
             .fill(tk.surface)
             .inner_margin(egui::Margin::symmetric(10, 4))
             .stroke(egui::Stroke::new(1.0, tk.border));
-        self.shell.panel_rects = PanelRects::default();
         if lay.show_left {
             let panel = if lay.left_rail {
                 egui::Panel::left("shell_left_rail")
@@ -1487,7 +1515,7 @@ impl App {
             } else {
                 egui::Panel::left("shell_left")
                     .resizable(true)
-                    .default_size(layout::LEFT_DEFAULT.min(lay.left_max))
+                    .default_size(lay.left_default)
                     .size_range(layout::LEFT_MIN..=lay.left_max)
             };
             let resp = panel.frame(side_frame).show(ui, |ui| {
@@ -1499,7 +1527,7 @@ impl App {
         let mut right_expanded = lay.show_right;
         if let Some(resp) = egui::Panel::right("shell_right")
             .resizable(true)
-            .default_size(layout::RIGHT_DEFAULT.min(lay.right_max))
+            .default_size(lay.right_default)
             .size_range(layout::RIGHT_MIN..=lay.right_max)
             .frame(side_frame)
             .show_collapsible(ui, &mut right_expanded, |ui| {
@@ -1528,7 +1556,7 @@ impl App {
         let tk = theme::tokens(ui);
         let h_l = t("ui.unit.h");
         let min_l = t("ui.unit.min");
-        egui::Panel::bottom("status")
+        let resp = egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(tk.surface)
@@ -1536,7 +1564,6 @@ impl App {
                     .stroke(egui::Stroke::new(1.0, tk.border)),
             )
             .show(ui, |ui| {
-                let wide = ui.available_width() >= 960.0;
                 // Sabitlenmiş referansa göre farklar (yalnız referans varken BOM maliyeti hesaplanır).
                 let cur = self.baseline.as_ref().map(|_| {
                     let cost = baseline::bom_cost(&self.project, model, &self.bom_state.overrides);
@@ -1662,17 +1689,31 @@ impl App {
                                 .color(tk.text_weak),
                         );
                     }
-                    if wide {
+                    // Feragat yalnız sığarsa sağa yaslanır, sığmazsa alt satıra iner: hata/uyarı
+                    // sayıları hiçbir genişlikte örtülmez ve feragat de gizlenmez.
+                    let disc = RichText::new(t("status_disclaimer"))
+                        .size(font::CAPTION)
+                        .color(tk.text_weak);
+                    let w = egui::WidgetText::from(disc.clone())
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Small,
+                        )
+                        .size()
+                        .x;
+                    if ui.available_size_before_wrap().x >= w + 12.0 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(t("status_disclaimer"))
-                                    .size(font::CAPTION)
-                                    .color(tk.text_weak),
-                            );
+                            ui.label(disc)
                         });
+                    } else {
+                        ui.end_row();
+                        ui.add(egui::Label::new(disc).wrap());
                     }
                 });
             });
+        self.shell.panel_rects.status = Some(resp.response.rect);
     }
 
     /// Şeridin başı: "Mevcut tasarımı sabitle" / referansı kaldır ve (Gelişmiş+) varyant menüsü.

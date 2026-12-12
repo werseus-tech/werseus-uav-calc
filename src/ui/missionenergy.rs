@@ -516,6 +516,9 @@ fn chart(ui: &mut Ui, res: &MissionResult) {
             pos2(cx + bw / 2.0, plot.bottom()),
         );
         painter.rect_filled(bar, 2.0, color);
+        if l.kind == LegKind::Transition {
+            painter.rect_stroke(bar, 2.0, Stroke::new(2.0, tk.info), StrokeKind::Outside);
+        }
         painter.text(
             pos2(cx, bar.top() - 2.0),
             Align2::CENTER_BOTTOM,
@@ -530,6 +533,25 @@ fn chart(ui: &mut Ui, res: &MissionResult) {
             small.clone(),
             tk.text,
         );
+    }
+    for (i, leg) in res
+        .legs
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind == LegKind::Transition)
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(tk.info, format!("#{} · {}", i + 1, kind_label(leg.kind)));
+            ui.label(format!(
+                "{} s · {} W · {} Wh",
+                fmt(leg.time_s, 1),
+                fmt(leg.power_w, 1),
+                fmt(leg.energy_wh, 2)
+            ));
+            if !leg.feasible {
+                ui.colored_label(tk.warning, t("missionenergy.sum.infeasible"));
+            }
+        });
     }
 }
 

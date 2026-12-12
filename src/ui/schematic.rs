@@ -7,7 +7,7 @@ use crate::calc::geometry::TailKind;
 use crate::calc::multirotor::MultirotorLayout;
 use crate::control_surface::{ControlSurfaceKind, ControlSurfaceSide, ControlSurfaceSpec};
 use crate::i18n::t;
-use crate::project::{DroneType, Project};
+use crate::project::{DroneType, Link, Project};
 use crate::ui::panel_kit::tinted_frame;
 use crate::ui::theme::{self, Tokens, radius};
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, epaint::PathShape};
@@ -52,8 +52,11 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, height: f32) {
         // Hafif ızgara çizgileri
         draw_grid(&painter, rect);
 
-        match p.drone_type {
-            DroneType::Multirotor => draw_multirotor(&painter, rect, p, m),
+        let (vp, origin) = match p.drone_type {
+            DroneType::Multirotor => {
+                draw_multirotor(&painter, rect, p, m);
+                return;
+            }
             DroneType::FixedWingConventional => {
                 draw_fixed_wing(&painter, rect, p, m, TailKind::Conventional, false)
             }
@@ -62,8 +65,115 @@ pub fn show(ui: &mut Ui, p: &Project, m: &Model, height: f32) {
             }
             DroneType::FlyingWing => draw_flying_wing(&painter, rect, p, m),
             DroneType::VtolQuadplane => draw_fixed_wing(&painter, rect, p, m, p.tail_kind, true),
-        }
+        };
+        battery_handles(ui, &painter, rect, p, &vp, origin);
     });
+}
+
+// The drawing takes an immutable project. The shell consumes this edit immediately after
+// drawing so all UI changes go through the same project and undo tracking as numeric edits.
+#[derive(Clone, Copy, Default)]
+struct BatteryEdit {
+    row: usize,
+    previous: f64,
+    next: f64,
+}
+
+fn edit_id() -> egui::Id {
+    egui::Id::unique("schematic_battery_edit")
+}
+
+pub(super) fn take_battery_edit(ctx: &egui::Context, p: &mut Project) {
+    let edit = ctx.data_mut(|d| d.remove_temp::<BatteryEdit>(edit_id()));
+    if let Some(edit) = edit
+        && let Some(c) = p.components.get_mut(edit.row)
+        && c.link == Link::Battery
+        && c.x == edit.previous
+        && edit.next.is_finite()
+    {
+        c.x = edit.next;
+        ctx.request_repaint();
+    }
+}
+
+fn dragged_x(x: f64, dy: f32, scale: f32) -> Option<f64> {
+    if !x.is_finite() || !dy.is_finite() || !scale.is_finite() || scale <= 0.0 || dy == 0.0 {
+        return None;
+    }
+    // Same limits as the component table in the stability panel.
+    Some((x + f64::from(dy) / f64::from(scale)).clamp(-2.0, 3.0))
+}
+
+fn battery_handles(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    p: &Project,
+    vp: &Viewport,
+    origin: f64,
+) {
+    if !origin.is_finite() || vp.scale <= 0.0 || rect.height() < 52.0 || rect.width() < 132.0 {
+        return;
+    }
+    let tk = tk_of(painter);
+    for (n, (row, c)) in p
+        .components
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.link == Link::Battery)
+        .enumerate()
+    {
+        let pos = vp.to_screen(origin - c.x, c.y);
+        if !pos.is_finite() {
+            continue;
+        }
+        // Offset the grab label so it cannot hide the existing centre-of-gravity marker.
+        let direction = if n % 2 == 0 { -1.0 } else { 1.0 };
+        let side = (pos.x + direction * 92.0).clamp(rect.left() + 66.0, rect.right() - 66.0);
+        let center = Pos2::new(side, pos.y.clamp(rect.top() + 14.0, rect.bottom() - 30.0));
+        let handle = Rect::from_center_size(center, Vec2::new(126.0, 22.0));
+        let response = ui
+            .interact(
+                handle,
+                ui.scope_id().with(("battery_handle", row)),
+                Sense::drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+            .on_hover_text(format!("{} · {}", c.name, t("diagram.drag")));
+        let color = if response.hovered() || response.dragged() {
+            tk.accent
+        } else {
+            tk.info
+        };
+        painter.line_segment([rect.clamp(pos), center], Stroke::new(1.0, color));
+        if rect.contains(pos) {
+            painter.circle_stroke(pos, 5.0, Stroke::new(1.8, color));
+        }
+        painter.rect_filled(handle, 4.0, tk.surface);
+        painter.rect_stroke(
+            handle,
+            4.0,
+            Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            format!("↕ {} {:.0} mm", t("link.battery"), c.x * 1000.0),
+            FontId::proportional(11.0),
+            tk.text,
+        );
+        if response.dragged_by(egui::PointerButton::Primary)
+            && let Some(next) = dragged_x(c.x, response.drag_delta().y, vp.scale)
+        {
+            let edit = BatteryEdit {
+                row,
+                previous: c.x,
+                next,
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(edit_id(), edit));
+        }
+    }
 }
 
 fn draw_grid(painter: &egui::Painter, rect: Rect) {
@@ -208,29 +318,45 @@ fn draw_te_surfaces(
 }
 
 /// Kontrol yüzeyi göstergesi (sol alt köşe); yalnız en az bir yüzey çizildiyse.
-fn draw_surface_legend(painter: &egui::Painter, rect: Rect, drawn: usize) {
+fn draw_surface_legend(
+    painter: &egui::Painter,
+    rect: Rect,
+    drawn: usize,
+    specs: &[ControlSurfaceSpec],
+) {
     if drawn == 0 {
         return;
     }
     let tk = tk_of(painter);
-    let sw = Rect::from_min_size(
-        Pos2::new(rect.left() + 10.0, rect.bottom() - 18.0),
-        Vec2::new(12.0, 8.0),
-    );
-    painter.rect_filled(sw, 0.0, tk.warning.gamma_multiply(0.35));
-    painter.rect_stroke(
-        sw,
-        0.0,
-        Stroke::new(1.0, tk.warning),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        Pos2::new(sw.right() + 6.0, sw.center().y),
-        egui::Align2::LEFT_CENTER,
-        t("schematic_ctrl_surfaces"),
-        FontId::proportional(10.0),
-        tk.warning,
-    );
+    let flaps: usize = specs
+        .iter()
+        .filter(|s| s.kind == ControlSurfaceKind::Flap && s.validate().is_ok())
+        .map(|s| sides(s).len())
+        .sum();
+    let mut x = rect.left() + 10.0;
+    for (count, label, color) in [
+        (
+            drawn.saturating_sub(flaps),
+            t("schematic_ctrl_surfaces"),
+            tk.warning,
+        ),
+        (flaps, t("cad.part_flap"), tk.info),
+    ] {
+        if count == 0 {
+            continue;
+        }
+        let sw = Rect::from_min_size(Pos2::new(x, rect.bottom() - 18.0), Vec2::new(12.0, 8.0));
+        painter.rect_filled(sw, 0.0, color.gamma_multiply(0.35));
+        painter.rect_stroke(sw, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+        let text = painter.text(
+            Pos2::new(sw.right() + 6.0, sw.center().y),
+            egui::Align2::LEFT_CENTER,
+            format!("{label} · {count}"),
+            FontId::proportional(10.0),
+            color,
+        );
+        x = text.right() + 12.0;
+    }
 }
 
 // ============================================================================
@@ -438,7 +564,7 @@ fn draw_fixed_wing(
     m: &Model,
     tail_kind: TailKind,
     is_vtol: bool,
-) {
+) -> (Viewport, f64) {
     let tk = tk_of(painter);
     let b = if p.b > 0.2 { p.b } else { 1.6 };
     let c_r = if m.wing.c_r > 0.05 { m.wing.c_r } else { 0.25 };
@@ -747,14 +873,20 @@ fn draw_fixed_wing(
         tk.success,
     );
 
-    draw_surface_legend(painter, rect, drawn);
+    draw_surface_legend(painter, rect, drawn, &specs);
+    (vp, x_root_le)
 }
 
 // ============================================================================
 // UÇAN KANAT ÇİZİMİ
 // ============================================================================
 
-fn draw_flying_wing(painter: &egui::Painter, rect: Rect, p: &Project, m: &Model) {
+fn draw_flying_wing(
+    painter: &egui::Painter,
+    rect: Rect,
+    p: &Project,
+    m: &Model,
+) -> (Viewport, f64) {
     let tk = tk_of(painter);
     let b = if p.b > 0.2 { p.b } else { 1.2 };
     let c_r = if m.wing.c_r > 0.05 { m.wing.c_r } else { 0.28 };
@@ -803,10 +935,11 @@ fn draw_flying_wing(painter: &egui::Painter, rect: Rect, p: &Project, m: &Model)
         half_span: half_b,
         y_min: 0.0,
     };
+    let specs = p.effective_control_surfaces();
     let drawn = draw_te_surfaces(
         painter,
         &vp,
-        &p.effective_control_surfaces(),
+        &specs,
         &[
             ControlSurfaceKind::Elevon,
             ControlSurfaceKind::Aileron,
@@ -862,7 +995,8 @@ fn draw_flying_wing(painter: &egui::Painter, rect: Rect, p: &Project, m: &Model)
         tk.info,
     );
 
-    draw_surface_legend(painter, rect, drawn);
+    draw_surface_legend(painter, rect, drawn, &specs);
+    (vp, m.stab.cg_nose.x - m.stab.x_cg_rel)
 }
 
 // ============================================================================
@@ -979,6 +1113,92 @@ mod tests {
             half_span: 0.8,
             y_min: 0.05,
         }
+    }
+
+    #[test]
+    fn drag_uses_canvas_scale_and_component_limits() {
+        assert_eq!(dragged_x(0.25, 50.0, 200.0), Some(0.5));
+        assert_eq!(dragged_x(0.25, -50.0, 200.0), Some(0.0));
+        assert_eq!(dragged_x(2.9, 100.0, 100.0), Some(3.0));
+        assert_eq!(dragged_x(-1.9, -100.0, 100.0), Some(-2.0));
+        assert_eq!(dragged_x(0.25, 50.0, 0.0), None);
+        assert_eq!(dragged_x(f64::NAN, 1.0, 100.0), None);
+    }
+
+    #[test]
+    fn primary_drag_edits_the_same_component_as_the_numeric_table() {
+        let ctx = egui::Context::default();
+        let mut p = Project::default();
+        let row = p
+            .components
+            .iter()
+            .position(|c| c.link == Link::Battery)
+            .unwrap();
+        let x = p.components[row].x;
+        p.components[row].y = 0.0;
+        let vp = Viewport {
+            center: Pos2::new(200.0, 100.0),
+            scale: 200.0,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let start = Pos2::new(108.0, 100.0);
+        let end = start + Vec2::new(0.0, 10.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(start)],
+            vec![button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let painter = ui.painter_at(rect);
+                battery_handles(ui, &painter, rect, &p, &vp, x);
+            });
+            out.textures_delta.clear();
+            take_battery_edit(&ctx, &mut p);
+        }
+        assert!((p.components[row].x - (x + 0.05)).abs() < 1e-8);
+    }
+
+    #[test]
+    fn battery_edit_is_consumed_once_and_ignores_stale_rows() {
+        let ctx = egui::Context::default();
+        let mut p = Project::default();
+        let row = p
+            .components
+            .iter()
+            .position(|c| c.link == Link::Battery)
+            .unwrap();
+        let previous = p.components[row].x;
+        let y = p.components[row].y;
+        let edit = BatteryEdit {
+            row,
+            previous,
+            next: previous + 0.02,
+        };
+        ctx.data_mut(|d| d.insert_temp(edit_id(), edit));
+        take_battery_edit(&ctx, &mut p);
+        assert_eq!(p.components[row].x, edit.next);
+        assert_eq!(p.components[row].y, y);
+        assert!(
+            ctx.data_mut(|d| d.get_temp::<BatteryEdit>(edit_id()))
+                .is_none()
+        );
+        p.components[row].x = previous + 0.1;
+        ctx.data_mut(|d| d.insert_temp(edit_id(), edit));
+        take_battery_edit(&ctx, &mut p);
+        assert_eq!(p.components[row].x, previous + 0.1);
     }
 
     /// Every corner of a surface lies on the planform: the trailing-edge corners on the

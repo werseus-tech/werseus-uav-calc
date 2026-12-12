@@ -34,8 +34,10 @@ pub mod outputs;
 pub mod panel_kit;
 pub mod propcurves;
 pub mod propulsion;
+mod recovery;
 pub mod regulation;
 pub mod reliability;
+mod revisions;
 pub mod rfemi;
 pub mod schematic;
 pub mod sensitivity;
@@ -83,6 +85,7 @@ fn danger_button_text(tk: &theme::Tokens) -> Color32 {
 }
 
 pub struct App {
+    recovery: recovery::Recovery,
     project: Project,
     lib: Library,
     tab: Tab,
@@ -162,6 +165,7 @@ pub struct App {
     pub baseline: Option<baseline::Baseline>,
     /// Varyant menüsündeki ad kutusu.
     pub variant_name: String,
+    revisions: revisions::RevisionUi,
     /// "Ne en çok etkiler?" duyarlılık penceresi.
     pub sens_state: sensitivity::SensState,
     /// Yeni projede tür penceresinde "Görevden başla" bölümü gösterilsin mi?
@@ -217,6 +221,11 @@ impl App {
 
         let mut app = App {
             project: Project::default(),
+            recovery: if start_uninstall {
+                Default::default()
+            } else {
+                recovery::Recovery::start(crate::support::app_data_dir().join("recovery"))
+            },
             lib: Library::load(),
             tab: Tab::Mission,
             path: None,
@@ -277,6 +286,7 @@ impl App {
             prev_design_key: String::new(),
             baseline: None,
             variant_name: String::new(),
+            revisions: Default::default(),
             sens_state: Default::default(),
             starter_offer: !start_uninstall,
             starter: crate::starter::StarterInput::defaults_for(
@@ -316,6 +326,7 @@ impl App {
         theme::install(ctx, theme::ThemeChoice::Dark);
         App {
             project,
+            recovery: Default::default(),
             lib: Library::embedded(),
             tab: Tab::Mission,
             path: None,
@@ -368,6 +379,7 @@ impl App {
             prev_design_key: String::new(),
             baseline: None,
             variant_name: String::new(),
+            revisions: Default::default(),
             sens_state: Default::default(),
             starter_offer: false,
             starter: crate::starter::StarterInput::defaults_for(
@@ -378,6 +390,8 @@ impl App {
 
     /// Geri al / yinele geçmişini sıfırlar (yeni proje, proje açma, örnek yükleme).
     fn reset_history(&mut self) {
+        self.recovery.reset(&self.project);
+        self.revisions = Default::default();
         self.changes.reset();
         self.prev_design_key.clear();
         self.history.clear();
@@ -506,7 +520,8 @@ impl App {
             return;
         };
         let lang = crate::i18n::current_lang();
-        match crate::report_pack::write_package(
+        match crate::report_pack::write_package_with_library(
+            &self.lib,
             &parent,
             &self.project,
             model,
@@ -557,6 +572,9 @@ impl App {
     fn load_example_project(&mut self, filename: &str, label: &'static str) {
         match crate::project::load_example(filename) {
             Ok(p) => {
+                if !self.protect_work() {
+                    return;
+                }
                 self.project = p;
                 if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
                     .contains(&self.tab)
@@ -577,6 +595,9 @@ impl App {
     }
 
     fn new_project(&mut self) {
+        if !self.protect_work() {
+            return;
+        }
         self.project = Project::default();
         self.path = None;
         self.show_type_modal = true;
@@ -593,11 +614,26 @@ impl App {
         else {
             return;
         };
+        self.open_path(path, false);
+    }
+
+    fn protect_work(&mut self) -> bool {
+        if let Err(e) = self.recovery.flush(&self.project) {
+            self.status = format!("{} {e}", t("recovery.failed"));
+            return false;
+        }
+        true
+    }
+
+    fn open_path(&mut self, path: PathBuf, recovered: bool) {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|s| Project::from_json(&s))
         {
             Ok(p) => {
+                if !self.protect_work() {
+                    return;
+                }
                 self.project = p;
                 if !Tab::tabs_for_level(self.project.drone_type, self.project.ui_level)
                     .contains(&self.tab)
@@ -606,9 +642,21 @@ impl App {
                 }
                 self.show_type_modal = false;
                 self.starter_offer = false;
-                self.status = tf("status_opened", &[path.display().to_string()]);
-                self.path = Some(path);
+                if recovered {
+                    self.status = t("recovery.opened").into();
+                    self.path = None;
+                    self.recovery.open = false;
+                } else {
+                    self.status = tf("status_opened", &[path.display().to_string()]);
+                    if let Err(e) = self.recovery.remember(&path) {
+                        self.status = format!("{} {e}", t("recovery.failed"));
+                    }
+                    self.path = Some(path.clone());
+                }
                 self.reset_history();
+                if recovered {
+                    self.recovery.restored = Some(path);
+                }
             }
             Err(e) => self.status = tf("status_open_failed", std::slice::from_ref(&e)),
         }
@@ -628,13 +676,12 @@ impl App {
                 p
             }
         };
-        match self
-            .project
-            .to_json()
-            .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()))
-        {
+        match recovery::save_project(&path, &self.project) {
             Ok(()) => {
                 self.status = tf("status_saved", &[path.display().to_string()]);
+                if let Err(e) = self.recovery.saved(&path, &self.project) {
+                    self.status = format!("{} {e}", t("recovery.failed"));
+                }
                 self.path = Some(path);
             }
             Err(e) => self.status = tf("status_save_failed", std::slice::from_ref(&e)),
@@ -646,6 +693,9 @@ impl eframe::App for App {
     /// Kapanış: süren CAD üretimi varsa iptal edilir ve FreeCAD süreci (ağacıyla) en çok ~3 sn
     /// beklenerek sonlandırılır; böylece yetim `FreeCADCmd` kalmaz. Kapanış asla kilitlenmez.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(e) = self.recovery.flush(&self.project) {
+            crate::support::log_error(&e);
+        }
         self.outputs_ui.shutdown(crate::ui::outputs::SHUTDOWN_WAIT);
     }
 
@@ -755,6 +805,8 @@ impl App {
             }
         }
 
+        self.recovery_window(ui.ctx());
+        self.show_revisions(ui.ctx());
         self.project.sync_ui_level_fields();
         let model: Model = calc::evaluate(&self.project, &self.lib);
 
@@ -1267,6 +1319,7 @@ impl App {
         // Üç panelli kabuk: üst çubuk, sol adımlar, merkez görünüm + çalışma alanı, sağ analiz.
         let actions = self.shell_ui(ui, &model);
         self.apply_shell_actions(actions, &model);
+        self.autosave(ui.ctx());
     }
 }
 

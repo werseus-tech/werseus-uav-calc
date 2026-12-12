@@ -225,7 +225,7 @@ pub fn results(ui: &mut Ui, p: &mut Project, m: &Model) {
             .s(step_ui::ok(s.in_band)),
         ],
     );
-    sm_bar(ui, s.sm, s.band, p.tail_kind);
+    sm_bar(ui, s.sm, p.sm_target, s.band, p.tail_kind);
     if p.tail_kind == TailKind::FlyingWing {
         step_ui::note(ui, t("stab.flying_wing_note"));
     }
@@ -286,7 +286,7 @@ pub fn results(ui: &mut Ui, p: &mut Project, m: &Model) {
     }
 }
 
-fn sm_bar(ui: &mut Ui, sm: f64, band: (f64, f64), kind: TailKind) {
+fn sm_bar(ui: &mut Ui, sm: f64, target: f64, band: (f64, f64), kind: TailKind) {
     let tk = theme::tokens(ui);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().min(700.0), 46.0),
@@ -322,9 +322,22 @@ fn sm_bar(ui: &mut Ui, sm: f64, band: (f64, f64), kind: TailKind) {
             tk.text_weak,
         );
     }
+    if target.is_finite() {
+        let at = x(target);
+        let y = bar.bottom();
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(at - 5.0, y),
+                egui::pos2(at + 5.0, y),
+                egui::pos2(at, y - 7.0),
+            ],
+            tk.info,
+            Stroke::new(1.0, tk.bg),
+        ));
+    }
     if sm.is_finite() {
-        let top = egui::pos2(x(sm), bar.top() - 8.0);
-        let bot = egui::pos2(x(sm), bar.bottom() + 2.0);
+        let top = egui::pos2(x(sm), bar.top());
+        let bot = egui::pos2(x(sm), bar.bottom() - 7.0);
         painter.line_segment([top, bot], Stroke::new(3.0, tk.bg));
         painter.line_segment([top, bot], Stroke::new(1.5, tk.text));
     }
@@ -339,6 +352,13 @@ fn sm_bar(ui: &mut Ui, sm: f64, band: (f64, f64), kind: TailKind) {
         tf("stab.sm_band_label", &[kind_str]),
         FontId::proportional(11.0),
         tk.text_weak,
+    );
+    step_ui::note(
+        ui,
+        &tf(
+            "diagram.margin",
+            &[fmt(sm * 100.0, 1), fmt(target * 100.0, 1)],
+        ),
     );
 }
 

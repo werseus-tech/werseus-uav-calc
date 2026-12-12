@@ -187,6 +187,8 @@ fn every_step_fits_panels_and_has_left_inputs_for_every_type_mode_and_width() {
                 let mut app = app_for(dt, &ctx);
                 // Çok uyarılı durum (adım kilidini bozmadan): uyarı satırları ve rozetler de
                 // ölçülür.
+                #[cfg(debug_assertions)]
+                ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = false);
                 app.project.p_max_elec = 30.0;
                 app.project.set_ui_level(level);
                 // Core design tabs (those with step inputs); the analysis tabs are measured in
@@ -289,5 +291,100 @@ fn default_layout_shows_analysis_and_top_bar_fits() {
                 "{tag}: üst çubuk taşıyor {top_bar_overflow:?}"
             );
         }
+    }
+}
+
+const SMALL: [egui::Vec2; 2] = [vec2(1024.0, 600.0), vec2(1280.0, 720.0)];
+
+/// Durum çubuğunda hiçbir metin üst üste binmez; hata sayısı ve feragat ikisi de görünür.
+#[test]
+fn status_bar_texts_never_overlap_on_small_screens() {
+    for size in SMALL {
+        let ctx = egui::Context::default();
+        let mut app = app_for(DroneType::FixedWingConventional, &ctx);
+        #[cfg(debug_assertions)]
+        ctx.all_styles_mut(|s| s.debug.show_interactive_widgets = false);
+        app.project.p_max_elec = 30.0;
+        let m = run(&mut app, &ctx, size, 4);
+        let bar = app.shell.panel_rects.status.expect("durum çubuğu");
+        let texts: Vec<(String, Rect)> = m
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if bar.contains(t.visual_bounding_rect().center()) => {
+                    Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        let disc = super::t("status_disclaimer").to_string();
+        assert!(
+            texts.iter().any(|(s, _)| *s == disc),
+            "{size:?}: feragat yok"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|(s, _)| (0..500)
+                    .any(|n| *s == super::tf("status_err_count", &[n.to_string()]))),
+            "{size:?}: hata sayısı gizlendi"
+        );
+        for (i, (sa, a)) in texts.iter().enumerate() {
+            assert!(
+                a.max.x <= size.x + TOL && bar.expand(TOL).contains_rect(*a),
+                "{size:?}: '{sa}' taşıyor"
+            );
+            for (sb, b) in &texts[i + 1..] {
+                assert!(
+                    !a.shrink(0.5).intersects(b.shrink(0.5)),
+                    "{size:?}: '{sa}' ile '{sb}' çakışıyor"
+                );
+            }
+        }
+    }
+}
+
+/// Gerçek tekerlek olayları: çalışma alanının en alttaki içeriği kaydırınca görüş alanına girer.
+#[test]
+fn workspace_wheel_scroll_reaches_last_content() {
+    for size in SMALL {
+        let ctx = egui::Context::default();
+        let mut app = app_for(DroneType::FixedWingConventional, &ctx);
+        app.project.set_ui_level(UiLevel::Advanced);
+        app.tab = Tab::Competition;
+        let _ = run(&mut app, &ctx, size, 3);
+        let ws = app.shell.panel_rects.workspace.expect("çalışma alanı");
+        let (y0, max) = app
+            .shell
+            .panel_rects
+            .workspace_scroll
+            .expect("kaydırma ölçümü");
+        assert!(max > TOL, "{size:?}: içerik taşmıyor, test anlamsız");
+        assert!(y0 <= TOL, "{size:?}: kaydırma baştan başlamalı ({y0})");
+        for _ in 0..40 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), size));
+            input.time = Some(ctx.input(|i| i.time) + 0.1);
+            input.events = vec![
+                egui::Event::PointerMoved(ws.center()),
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Wheel,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -300.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                },
+            ];
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+        }
+        let _ = run(&mut app, &ctx, size, 6);
+        let (y, max) = app
+            .shell
+            .panel_rects
+            .workspace_scroll
+            .expect("kaydırma ölçümü");
+        assert!(max > TOL, "{size:?}: içerik taşmıyor ({max})");
+        assert!(y >= max - TOL, "{size:?}: tekerlek sona ulaşmadı {y}/{max}");
     }
 }
